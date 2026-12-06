@@ -1,0 +1,32 @@
+---
+name: nav-gates
+description: Use before proposing or finishing any nav-rs change: the exact checks to run (fmt, clippy, tests per feature set, rustdoc, deny, semver, denylist, bench hash, maturin and pytest) and the 0.x semver rule.
+---
+
+# nav-rs gates
+
+Run from the repo root.
+
+```sh
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo clippy -p nav-rs --all-targets --no-default-features -- -D warnings
+cargo test --workspace
+cargo test -p nav-rs --no-default-features
+cargo test -p nav-rs --features serde --test serde_params
+RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
+cargo deny check
+cargo semver-checks check-release -p nav-core -p nav-rs -p nav-odometry
+scripts/denylist.sh            # --strict needs the extra list; --history scans every commit
+```
+
+The denylist's generic classes live in the script. Optional extra patterns are read from
+`$NAV_RS_DENYLIST` or `.git/info/denylist` (CI: the `DENYLIST_PATTERNS` secret). Without them the
+script says it ran the generic classes only.
+
+`just gates` bundles most of these. For MPPI or guard changes also run `just bench` and compare the
+decision hash and the evaluated/free/fell_back sums to the previous run (timings vary; decisions must not).
+For Python changes: `maturin develop` then `pytest` (see the nav-python skill).
+
+Semver on 0.x: removing or changing any public item, signature, trait bound or the meaning of an
+argument is breaking and bumps MINOR. Never ship it in a PATCH. Record it in `docs/removed-api.md`.

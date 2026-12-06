@@ -1,0 +1,26 @@
+[package]
+name = "nav-rs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+description = "Navigation stack: costmap, A*, regulated pure pursuit, MPPI, safety guard, goal state machine, command mux, behaviors, frontiers and a kinematic simulator"
+
+[lib]
+name = "nav_rs"
+
+[features]
+default = ["parallel"]
+# MPPI scores rollouts on helper threads when `MppiParams::threads > 1`. Without it every solve
+# runs on the caller's thread; the commands are the same either way.
+parallel = []
+# `Serialize` / `Deserialize` on the parameter types. Additive: no type or field changes with it.
+serde = ["dep:serde", "nav-core/serde"]
+
+[dependencies]
+nav-core = { workspace = true }
+serde = { workspace = true, optional = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }
