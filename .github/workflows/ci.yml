@@ -1,0 +1,75 @@
+name: ci
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTDOCFLAGS: -D warnings
+
+jobs:
+  rust:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo clippy -p nav-rs --all-targets --no-default-features -- -D warnings
+      - run: cargo test --workspace
+      - run: cargo test -p nav-rs --no-default-features
+      - run: cargo test -p nav-rs --features serde --test serde_params
+      - run: cargo doc --workspace --no-deps
+      # Optional extra patterns come from a secret. Without it (forks), the script runs its
+      # generic classes only and says so.
+      - name: denylist
+        env:
+          DENYLIST_PATTERNS: ${{ secrets.DENYLIST_PATTERNS }}
+        run: |
+          if [ -n "$DENYLIST_PATTERNS" ]; then
+            printf '%s\n' "$DENYLIST_PATTERNS" > "$RUNNER_TEMP/denylist"
+            export NAV_RS_DENYLIST="$RUNNER_TEMP/denylist"
+          fi
+          scripts/denylist.sh
+
+  deny:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: EmbarkStudios/cargo-deny-action@v2
+
+  semver:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+      # Compared against the last release tag; there is none before the first release, so the
+      # job is skipped until one exists.
+      - id: base
+        run: echo "tag=$(git describe --tags --abbrev=0 2>/dev/null || true)" >> "$GITHUB_OUTPUT"
+      - if: steps.base.outputs.tag != ''
+        uses: obi1kenobi/cargo-semver-checks-action@v2
+        with:
+          baseline-rev: ${{ steps.base.outputs.tag }}
+
+  python:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      # The same steps as `just py`.
+      - run: |
+          python -m venv .venv
+          .venv/bin/pip install maturin pytest numpy
+          VIRTUAL_ENV="$PWD/.venv" PATH="$PWD/.venv/bin:$PATH" maturin develop -m crates/nav-py/Cargo.toml
+          .venv/bin/pytest crates/nav-py/tests
+          .venv/bin/python crates/nav-py/examples/python_controller.py

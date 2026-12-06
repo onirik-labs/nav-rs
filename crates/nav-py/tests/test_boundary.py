@@ -1,0 +1,127 @@
+"""Nothing non-finite crosses into the stack, and no query scans without bound under the GIL.
+
+The guard does not screen its input: it admits a NaN twist and never returns on an infinite
+one. The bindings refuse both with `ValueError` before the stack sees them.
+"""
+
+import numpy as np
+import pytest
+
+import nav_rs
+from conftest import BOX, straight_path
+
+NAN, INF = float("nan"), float("inf")
+BAD = [NAN, INF, -INF]
+
+
+@pytest.mark.parametrize("bad", BAD)
+def test_the_guard_refuses_a_non_finite_twist_pose_heading_or_keepout(open_crop, bad):
+    pose = (-1.0, 0.0, 0.0)
+    for call in [
+        lambda: nav_rs.guard((bad, 0.0), pose, open_crop),
+        lambda: nav_rs.guard((0.1, bad), pose, open_crop),
+        lambda: nav_rs.guard((0.1, 0.0), (bad, 0.0, 0.0), open_crop),
+        lambda: nav_rs.guard((0.0, 0.5), pose, open_crop, turn_to=bad),
+        lambda: nav_rs.guard((0.1, 0.0), pose, open_crop, keepouts=[(0.0, bad, 0.5)]),
+    ]:
+        with pytest.raises(ValueError, match="finite"):
+            call()
+
+
+@pytest.mark.parametrize("bad", BAD)
+def test_a_controller_refuses_non_finite_input(open_crop, bad):
+    f = nav_rs.Follower(footprint=BOX)
+    path = straight_path()
+    with pytest.raises(ValueError, match="finite"):
+        f.step((bad, 0.0, 0.0), path, 0.0, open_crop)
+    with pytest.raises(ValueError, match="finite"):
+        f.step((-1.0, 0.0, 0.0), path, bad, open_crop)
+    with pytest.raises(ValueError, match="finite"):
+        f.step((-1.0, 0.0, 0.0), path, 0.0, open_crop, movers=[(0.0, 0.0, bad, 0.0, 0.3)])
+    broken = path.copy()
+    broken[3, 1] = bad
+    with pytest.raises(ValueError, match="finite"):
+        f.step((-1.0, 0.0, 0.0), broken, 0.0, open_crop)
+
+
+@pytest.mark.parametrize("bad", BAD)
+def test_the_sim_refuses_a_non_finite_twist_start_goal_or_duration(world, bad):
+    with pytest.raises(ValueError, match="finite"):
+        nav_rs.Sim(world, (bad, 0.0, 0.0))
+    sim = nav_rs.Sim(world, (-2.0, 0.0, 0.0))
+    with pytest.raises(ValueError, match="finite"):
+        sim.step_with((bad, 0.0))
+    with pytest.raises(ValueError, match="finite"):
+        sim.teleop((0.0, bad))
+    with pytest.raises(ValueError, match="finite"):
+        sim.set_goal((2.0, 0.0, bad))
+    with pytest.raises(ValueError, match="finite"):
+        sim.run(bad)
+    assert sim.pose == (-2.0, 0.0, 0.0) and sim.time_s == 0.0
+
+
+def test_a_negative_mppi_budget_is_refused_not_read_as_zero():
+    with pytest.raises(ValueError):
+        nav_rs.Mppi({"budget": -1.0})
+
+
+def test_grid_queries_refuse_non_finite_and_bound_a_huge_reach(world):
+    with pytest.raises(ValueError, match="finite"):
+        nav_rs.nearest_free(world, 0.0, 0.0, NAN, 1.0)
+    with pytest.raises(ValueError, match="finite"):
+        nav_rs.known_free(world, NAN, 0.0, 0.3)
+    with pytest.raises(ValueError, match=">= 0"):
+        nav_rs.occupied_within(world, 0.0, 0.0, -1.0)
+    # A reach far past the grid is clamped to its diagonal: same answer, bounded scan.
+    assert nav_rs.nearest_free(world, -2.0, 0.0, 0.3, 1e12) == nav_rs.nearest_free(
+        world, -2.0, 0.0, 0.3, 10.0
+    )
+    assert nav_rs.known_free(world, -2.0, 0.0, 1e12) is False
+    assert nav_rs.occupied_within(world, -2.0, 0.0, 1e12) == nav_rs.occupied_within(world, -2.0, 0.0, 10.0)
+    assert isinstance(nav_rs.frontiers(world, (-2.0, 0.0, 0.0), clearance=1e12), list)
+
+
+def test_a_path_with_a_non_finite_point_is_refused(cost):
+    with pytest.raises(ValueError, match="finite"):
+        nav_rs.path_length(np.array([[0.0, 0.0], [NAN, 1.0]]))
+
+
+def test_a_path_point_far_past_any_map_is_refused(cost):
+    # The path checks walk a segment cell by cell: a point at 1e300 m would never return.
+    far = np.array([[0.0, 0.0], [1e300, 0.0]])
+    with pytest.raises(ValueError, match="within"):
+        nav_rs.first_blocked(far, cost, BOX)
+    with pytest.raises(ValueError, match="within"):
+        nav_rs.unknown_m(nav_rs.room(6.0, 0.05), far)
+
+
+def test_a_crop_is_bounded_and_centred_on_a_finite_point(world):
+    with pytest.raises(ValueError, match="cells"):
+        nav_rs.crop_costmap(world, 0.0, 0.0, 10**9)
+    with pytest.raises(ValueError, match="cells"):
+        nav_rs.crop_costmap(world, 0.0, 0.0, 0)
+    with pytest.raises(ValueError, match="finite"):
+        nav_rs.crop_costmap(world, NAN, 0.0, 40)
+    with pytest.raises(ValueError, match="cells"):
+        nav_rs.Sim(world, (-2.0, 0.0, 0.0), {"crop_cells": 10**9})
+    assert nav_rs.crop_costmap(world, 0.0, 0.0, 40).width == 40
+
+
+def test_a_footprint_the_checks_cannot_use_is_refused(cost):
+    bad = {"x_min_m": 0.1, "x_max_m": 0.3, "y_min_m": -0.2, "y_max_m": 0.2}
+    with pytest.raises(ValueError, match="footprint"):
+        nav_rs.first_blocked(straight_path(), cost, bad)
+    with pytest.raises(ValueError, match="footprint"):
+        nav_rs.ZoneLayer([[(0, 0), (1, 0), (0, 1)]]).distance_m(bad, 0.0, 0.0, 0.0)
+
+
+def test_a_pose_or_point_far_past_any_map_is_refused(world):
+    with pytest.raises(ValueError, match="within"):
+        nav_rs.crop_costmap(world, -1e300, 0.0, 40)
+    with pytest.raises(ValueError, match="within"):
+        nav_rs.Sim(world, (-1e300, 0.0, 0.0))
+    sim = nav_rs.Sim(world, (-2.0, 0.0, 0.0))
+    with pytest.raises(ValueError, match="within"):
+        sim.set_goal((1e300, 0.0, 0.0))
+    with pytest.raises(ValueError, match="within"):
+        nav_rs.nearest_free(world, 1e300, 0.0, 0.3, 1.0)

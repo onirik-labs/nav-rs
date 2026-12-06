@@ -1,0 +1,23 @@
+# nav-rs
+
+> A navigation stack in plain Rust: costmap, A*, regulated pure pursuit, MPPI, safety guard, goal
+> state machine, command mux, frontiers, odometry and a kinematic simulator. Python bindings and an
+> MCP server. Pre-release.
+
+## Docs
+
+- [README](README.md): what it is, quick starts, crate table
+- [Architecture](docs/architecture.md): data flow, feature flags, concept table for Nav2 users
+- [Learned navigation](docs/learned-navigation.md): where learned controllers, planners and policies plug in
+- [Agents](docs/agents.md): MCP server, skills
+- [Removed API](docs/removed-api.md): public items removed or moved
+- [AGENTS.md](AGENTS.md): layout, commands, invariants, how to add a planner or controller
+- [CONTRIBUTING](CONTRIBUTING.md)
+
+## Code
+
+- [nav-core](crates/nav-core/src/lib.rs): Pose2, Twist2, Grid, cell encoding
+- [nav-rs](crates/nav-rs/src/lib.rs): the stack
+- [guard](crates/nav-rs/src/guard.rs): the safety envelope every command passes
+- [sim](crates/nav-rs/src/sim.rs): the closed loop
+- [nav-odometry](crates/nav-odometry/src/lib.rs): wheel kinematics and dead reckoning

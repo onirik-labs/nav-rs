@@ -1,0 +1,42 @@
+---
+name: nav-python
+description: Use to build, test or extend the nav-rs Python bindings (module nav_rs): maturin build, numpy grid conventions, GIL behavior and input checks.
+---
+
+# nav-py
+
+The crate is `crates/nav-py` (cdylib `_nav_rs`, installed as `nav_rs._nav_rs` and re-exported by
+`python/nav_rs/__init__.py`). Signatures live in `python/nav_rs/_nav_rs.pyi`; `tests/test_stubs.py`
+fails when the stub and the module's exports differ.
+
+Build and test into a repo-local venv (the `just py` recipe):
+
+```sh
+python3 -m venv .venv && .venv/bin/pip install maturin numpy pytest
+VIRTUAL_ENV="$PWD/.venv" PATH="$PWD/.venv/bin:$PATH" maturin develop -m crates/nav-py/Cargo.toml
+.venv/bin/pytest crates/nav-py/tests
+.venv/bin/python crates/nav-py/examples/python_controller.py
+maturin build --release -m crates/nav-py/Cargo.toml     # abi3 wheel
+```
+
+Conventions:
+- Grids are `LogitGrid` (int8; unknown is `GRID_UNKNOWN`, -128) and `CostGrid` (uint8), built from a
+  2-D numpy array of exactly that dtype, shape `(height, width)`, `data[iy, ix]`, row 0 the lowest y,
+  plus `res` and `origin`. A wrong dtype or ndim raises `TypeError`.
+- Poses are `(x, y, theta)` in metres and radians; twists are `(v, w)`, m/s forward and rad/s
+  counter-clockwise; paths are `(N, 2)` arrays.
+- Parameters are dicts through the Rust serde derives: an unknown key raises, a missing key keeps
+  its default (`default_params(name)` shows them).
+- Non-finite poses, twists, paths, movers and keep-outs raise `ValueError` before reaching the
+  stack (the guard does not screen NaN or infinity itself). Grid query radii are clamped to the
+  grid's diagonal so no scan is unbounded. Path points, pose and query `(x, y)` and crop centres
+  farther than 1e5 m from the origin (a georeferenced frame must be shifted to a local origin
+  first), crop sides over 4096 cells (`crop_costmap`, a `Sim`'s `crop_cells`) and footprints that
+  fail `validate()` raise `ValueError`.
+- `costmap`, `crop_costmap`, `plan`, `first_blocked`, `Controller.step`, `nearest_free`, `frontiers`
+  and the `Sim` steps release the GIL; do not hold Python locks across them.
+- A Python policy drives the sim through `Sim.step_with((v, w))`, which guards it like any other
+  twist. There is no unguarded path to the base model.
+- Keep the layer thin: behaviour stays in Rust.
+
+Rust-side gates still apply (nav-gates skill).

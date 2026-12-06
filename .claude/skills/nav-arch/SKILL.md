@@ -1,0 +1,20 @@
+---
+name: nav-arch
+description: Use when you need the map of the nav-rs workspace: which crate or module owns what, the data flow from grid to base command, feature flags, and how Nav2 concepts map to modules.
+---
+
+# nav-rs architecture
+
+Crates: `nav-core` (Pose2, Twist2, Grid, cell constants) <- `nav-rs` (the stack) and
+`nav-odometry` (kinematics, dead reckoning); `nav-py` and `nav-mcp` sit on top.
+
+Flow: grid (`Grid<i8>` logits) -> `denoise`/`zones` -> `costmap` (`Grid<u8>`) -> crop -> `planner`
+-> `controller` (`follow` RPP or `mppi`) -> `guard` -> `mux` -> base. `sim` runs the whole loop.
+
+Where things live in `crates/nav-rs/src`: `state.rs` goal lifecycle, `behaviors.rs` guarded
+relative move, `blocked/` what blocks a path, `explore.rs` frontiers and grid queries.
+
+Features: `parallel` (default, MPPI helper threads), `serde` (additive).
+
+Read `docs/architecture.md` for the full table and the Nav2 concept mapping. Module paths are
+stable; check `docs/removed-api.md` before assuming an old item still exists.

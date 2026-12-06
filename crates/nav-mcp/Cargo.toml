@@ -1,0 +1,27 @@
+[package]
+name = "nav-mcp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+description = "MCP server (stdio) over the nav-rs stack: plan, preview and drive a base in the kinematic simulator, every motion through the guard"
+
+[lib]
+name = "nav_mcp"
+
+[[bin]]
+name = "nav-mcp"
+path = "src/main.rs"
+
+[dependencies]
+nav-core = { workspace = true }
+nav-rs = { workspace = true }
+rmcp = { workspace = true }
+tokio = { workspace = true, features = ["rt", "macros"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+rmcp = { workspace = true, features = ["client", "transport-child-process"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "process"] }

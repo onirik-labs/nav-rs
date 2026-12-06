@@ -1,0 +1,25 @@
+[package]
+name = "nav-py"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+description = "Python bindings for nav-rs (module nav_rs), built with maturin"
+
+[lib]
+# Not `nav_rs`: that is the Rust library's name. maturin installs this as `nav_rs._nav_rs`.
+name = "_nav_rs"
+crate-type = ["cdylib"]
+# Python symbols only resolve inside an interpreter, so a Rust test binary cannot link: pytest is the suite.
+test = false
+doctest = false
+
+[dependencies]
+nav-core = { workspace = true, features = ["serde"] }
+nav-rs = { workspace = true, features = ["serde"] }
+nav-odometry = { workspace = true }
+pyo3 = { version = "0.30", features = ["abi3-py39"] }
+numpy = "0.30"
+serde = { workspace = true }
+serde_json = { workspace = true }

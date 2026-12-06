@@ -1,0 +1,1383 @@
+//! The last check before a twist reaches the mux: the footprint swept over the time it takes to
+//! stop must stay off obstacles in the local crop, the speed drops near cost, and a costmap that
+//! is old or missing stops the base. It judges the command, never the plan.
+//!
+//! A box footprint is checked at every sample pose, heading included; a turn in place must also
+//! find its circumscribed circle free of occupied cells (Nav2's rule: a corner swings through
+//! all of it), or, where it stops is known ([`Aimed`]), the outline swept over that arc alone.
+//! A circle footprint is judged on the crop's inscribed cells alone.
+
+use crate::Grid;
+use crate::Pose2;
+use crate::costmap::{
+    Circle, INSCRIBED, MAX_NON_INSCRIBED, UnknownPolicy, centre_blocked, nearest_lethal_m,
+};
+use crate::follow::{Base, DiffTwist};
+use crate::footprint::Footprint;
+
+/// Where to look for the obstacle a centre inside the inscribed ring is pressed against: past
+/// any footprint radius this base could have.
+const INSIDE_REACH_M: f64 = 1.0;
+/// Sliding along a wall moves the nearest cell CENTRE by under 1 mm at 0.05 m cells; an approach
+/// is judged against the START's distance, so even a creep accumulates past it.
+const SHRINK_EPS_M: f64 = 1e-3;
+/// Under this forward speed a twist with any turn is a turn in place: `follow` sends exactly 0.
+pub(crate) const SPIN_V_EPS: f64 = 1e-3;
+/// A trim's sweep runs this much past both ends: the yaw estimate's error. 3 deg moves the box's
+/// corner (0.4714 m out) 2.5 cm, on top of the padding, which only covers whole cells.
+/// The planner sweeps the turns it plans with it too, so a plan the guard would hold is not made.
+pub(crate) const TRIM_MARGIN_RAD: f64 = 3.0 * std::f64::consts::PI / 180.0;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(default, deny_unknown_fields))]
+pub struct GuardParams {
+    /// A crop older than this stops the base: the world may have changed under it.
+    pub max_costmap_age_ms: u64,
+    /// Seconds swept past the stop time: the control loop's own latency and a tick of
+    /// margin.
+    pub extra_horizon_s: f64,
+    /// Sweep sample period.
+    pub sample_s: f64,
+    /// Above this cost anywhere on the sweep the speed scales down...
+    pub slow_cost_start: u8,
+    /// ...to this fraction at the inscribed cost.
+    pub slow_min_frac: f64,
+    /// Under `Forbid` a sweep sample off the crop is a stop. Unknown cells INSIDE the crop stop
+    /// through the crop's own cost: build it with the same policy.
+    pub unknown_policy: UnknownPolicy,
+    /// The outline swept; the crop must be inflated to its inscribed radius (the crop builder supplies both).
+    pub footprint: Footprint,
+}
+
+impl Default for GuardParams {
+    fn default() -> Self {
+        Self {
+            max_costmap_age_ms: 1500,
+            extra_horizon_s: 0.3,
+            sample_s: 0.05,
+            slow_cost_start: 180,
+            slow_min_frac: 0.5,
+            unknown_policy: UnknownPolicy::Traverse,
+            footprint: Footprint::default(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StopReason {
+    NoCostmap,
+    StaleCostmap,
+    /// The sweep reaches an obstacle.
+    Collision,
+    /// A turn in place with an occupied cell inside the circumscribed circle (or, aimed, inside
+    /// the outline's own sweep to where it stops): a corner would swing into it. Distinct, so a
+    /// held turn is reported as that and not as a sweep.
+    TurnBlocked,
+    /// The sweep takes the centre into, or deeper into, a person's keep-out.
+    Keepout,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Verdict {
+    Admit,
+    Slowed,
+    Stopped(StopReason),
+}
+
+/// A twist and, for a turn in place, the heading it stops at (`Controller::turning_to`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Aimed {
+    pub cmd: DiffTwist,
+    pub turn_to: Option<f64>,
+}
+
+/// Admit, slow or stop `cmd` from `pose`. A stop is [`DiffTwist::ZERO`]. `keepouts` are checked on
+/// every sample before cost: the crop they are painted into can be a publish old.
+pub fn guard(
+    cmd: DiffTwist,
+    pose: Pose2,
+    crop: Option<&Grid<u8>>,
+    age_ms: u64,
+    keepouts: &[Circle],
+    base: &impl Base,
+    p: &GuardParams,
+) -> (DiffTwist, Verdict) {
+    let aimed = Aimed { cmd, turn_to: None };
+    guard_aimed(aimed, pose, crop, age_ms, keepouts, base, p)
+}
+
+/// [`guard`], told where a turn in place stops: one whose circumscribed circle is blocked is
+/// still admitted when the outline swept from the heading now to `turn_to`, the way `cmd` turns,
+/// covers no occupied cell. A trim of a few degrees in a doorway (a controller may arrive
+/// several degrees off) sweeps little of the circle.
+pub fn guard_aimed(
+    aimed: Aimed,
+    pose: Pose2,
+    crop: Option<&Grid<u8>>,
+    age_ms: u64,
+    keepouts: &[Circle],
+    base: &impl Base,
+    p: &GuardParams,
+) -> (DiffTwist, Verdict) {
+    let cmd = aimed.cmd;
+    let stop = |r| (DiffTwist::ZERO, Verdict::Stopped(r));
+    let Some(crop) = crop else {
+        return stop(StopReason::NoCostmap);
+    };
+    if age_ms > p.max_costmap_age_ms {
+        return stop(StopReason::StaleCostmap);
+    }
+    if cmd.is_zero() {
+        return (cmd, Verdict::Admit);
+    }
+    // Off the crop is unknown: free under Traverse (as always), a stop under Forbid (checked in
+    // the sweep below).
+    let cost_at = |q: Pose2| crop.at_xy(q.x_m, q.y_m).unwrap_or(0);
+    let fp = &p.footprint;
+    let boxed = !fp.is_circle();
+    if boxed && cmd.v.abs() < SPIN_V_EPS && fp.turn_hit(crop, pose.x_m, pose.y_m).is_some() {
+        let trim_clear = aimed.turn_to.is_some_and(|to| {
+            turn_clear(fp, crop, pose, turn_arc(pose.theta_rad, to, cmd.w), cmd.w)
+        });
+        if !trim_clear {
+            return stop(StopReason::TurnBlocked);
+        }
+    }
+    // A box judges each cell it is already on: none may go deeper, and a new one may come under
+    // it only along the left or right side where a contact runs, no deeper ([`Footprint::keeps_off`]).
+    let pressed = if boxed {
+        fp.pressed(crop, pose.x_m, pose.y_m, pose.theta_rad)
+    } else {
+        Default::default()
+    };
+    // Inside the ring every cell reads INSCRIBED, so cost cannot tell toward from away: from
+    // there a circle's sample may not bring the centre closer to the nearest obstacle.
+    let inside = cost_at(pose) >= INSCRIBED || !pressed.is_empty();
+    let d0 = if inside && !boxed {
+        nearest_lethal_m(crop, pose.x_m, pose.y_m, INSIDE_REACH_M)
+    } else {
+        0.0
+    };
+    let deeper = |q: Pose2| !fp.keeps_off(&pressed, crop, q.x_m, q.y_m, q.theta_rad);
+    // In collision at `q`: the centre in the inscribed ring, or the outline on an occupied cell.
+    let hit = |q: Pose2, c: u8| {
+        c >= INSCRIBED || (boxed && fp.first_hit(crop, q.x_m, q.y_m, q.theta_rad).is_some())
+    };
+    let horizon = base.stop_time(cmd) + p.extra_horizon_s;
+    let n = (horizon / p.sample_s).ceil().max(1.0) as usize;
+    let mut worst = 0u8;
+    let mut q = pose;
+    let mut left_ring = !inside;
+    let to = |c: &Circle, q: Pose2| (q.x_m - c.x).hypot(q.y_m - c.y);
+    for _ in 0..n {
+        q = base.step(q, cmd, p.sample_s);
+        // Inside a disc only a sample that does not close on its centre passes: leaving is fine.
+        if keepouts
+            .iter()
+            .any(|c| c.contains(q.x_m, q.y_m) && to(c, q) < to(c, pose) - SHRINK_EPS_M)
+        {
+            return stop(StopReason::Keepout);
+        }
+        if p.unknown_policy == UnknownPolicy::Forbid && crop.cell_of(q.x_m, q.y_m).is_none() {
+            return stop(StopReason::Collision);
+        }
+        let c = cost_at(q);
+        let blocked = if left_ring {
+            hit(q, c)
+        } else if !hit(q, c) {
+            left_ring = true;
+            false
+        } else if boxed {
+            centre_blocked(c) || deeper(q)
+        } else {
+            centre_blocked(c) || nearest_lethal_m(crop, q.x_m, q.y_m, d0 + 0.1) < d0 - SHRINK_EPS_M
+        };
+        if blocked {
+            return stop(StopReason::Collision);
+        }
+        worst = worst.max(c);
+    }
+    let k = if inside {
+        // Pressed against something: whatever may leave leaves slowly.
+        p.slow_min_frac
+    } else if worst > p.slow_cost_start && worst < INSCRIBED {
+        let f = f64::from(worst - p.slow_cost_start)
+            / f64::from(MAX_NON_INSCRIBED - p.slow_cost_start).max(1.0);
+        1.0 - f.min(1.0) * (1.0 - p.slow_min_frac)
+    } else {
+        1.0
+    };
+    if k < 1.0 {
+        return (
+            DiffTwist {
+                v: cmd.v * k,
+                w: cmd.w * k,
+            },
+            Verdict::Slowed,
+        );
+    }
+    (cmd, Verdict::Admit)
+}
+
+/// The first occupied cell `fp` covers turning in place at `(x, y)` from `from` through `by`
+/// radians (signed; `w` says which way a zero turn goes), the sweep run [`TRIM_MARGIN_RAD`] past
+/// both ends. What the guard admits a known turn on and the planner plans one on.
+pub(crate) fn arc_hit(
+    fp: &Footprint,
+    cost: &Grid<u8>,
+    x: f64,
+    y: f64,
+    from: f64,
+    by: f64,
+    w: f64,
+) -> Option<crate::footprint::Hit> {
+    let m = TRIM_MARGIN_RAD.copysign(if by == 0.0 { w } else { by });
+    fp.sweep_hit(cost, x, y, from - m, by + 2.0 * m)
+}
+
+/// Whether a turn in place at `pose` through `by` radians (`w` says which way a zero turn goes)
+/// sweeps no occupied cell: what the guard admits a turn with a target on where the corner circle
+/// is blocked, and what MPPI hands RPP only when it holds.
+pub(crate) fn turn_clear(fp: &Footprint, crop: &Grid<u8>, pose: Pose2, by: f64, w: f64) -> bool {
+    arc_hit(fp, crop, pose.x_m, pose.y_m, pose.theta_rad, by, w).is_none()
+}
+
+/// The signed turn from `from` to `to` the way `w` turns: the long way round if `w` points so.
+fn turn_arc(from: f64, to: f64, w: f64) -> f64 {
+    let d = crate::wrap(to - from);
+    if d * w < 0.0 {
+        d - std::f64::consts::TAU.copysign(d)
+    } else {
+        d
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::costmap::{CostParams, costmap};
+    use crate::follow::{DiffDriveBase, Limits};
+    use crate::test_support::base;
+
+    /// 4 x 4 m at 0.05, centred on the origin, with a wall cell at `(x, 0)`.
+    fn crop_with_wall_at(x: f64) -> Grid<u8> {
+        let mut g = Grid::new(-2.0, -2.0, 0.05, 80, 80, -10i8);
+        let (ix, _) = g.cell_of(x, 0.0).unwrap();
+        for iy in 30..50 {
+            g.data[iy * 80 + ix] = 54;
+        }
+        costmap(&g, &CostParams::default())
+    }
+
+    #[test]
+    fn a_twist_into_a_wall_inside_the_stop_sweep_is_stopped() {
+        let fwd = DiffTwist { v: 0.3, w: 0.0 };
+        // Stop time 0.375 s + 0.3 s at 0.3 m/s sweeps 0.2 m; the inscribed ring starts 0.42 m
+        // before the wall.
+        let near = crop_with_wall_at(0.55);
+        let (out, v) = guard(
+            fwd,
+            Pose2::default(),
+            Some(&near),
+            0,
+            &[],
+            &base(),
+            &GuardParams::default(),
+        );
+        assert_eq!(v, Verdict::Stopped(StopReason::Collision));
+        assert_eq!(out, DiffTwist::ZERO);
+        let far = crop_with_wall_at(1.5);
+        let (out, v) = guard(
+            fwd,
+            Pose2::default(),
+            Some(&far),
+            0,
+            &[],
+            &base(),
+            &GuardParams::default(),
+        );
+        assert_eq!(v, Verdict::Admit);
+        assert_eq!(out, fwd);
+        // Backing away from the near wall is fine.
+        let back = DiffTwist { v: -0.2, w: 0.0 };
+        assert_eq!(
+            guard(
+                back,
+                Pose2::default(),
+                Some(&near),
+                0,
+                &[],
+                &base(),
+                &GuardParams::default()
+            )
+            .1,
+            Verdict::Admit
+        );
+    }
+
+    /// Centre 0.40 m from a wall, inside the 0.42 m ring: every cell of a sweep toward it reads
+    /// 253, so cost alone admitted it at full speed.
+    #[test]
+    fn from_inside_the_ring_only_motion_that_does_not_close_on_the_obstacle_is_admitted() {
+        let c = crop_with_wall_at(0.40);
+        assert_eq!(c.at_xy(0.0, 0.0), Some(INSCRIBED));
+        let p = GuardParams::default();
+        let fwd = DiffTwist { v: 0.3, w: 0.0 };
+        assert_eq!(
+            guard(fwd, Pose2::default(), Some(&c), 0, &[], &base(), &p),
+            (DiffTwist::ZERO, Verdict::Stopped(StopReason::Collision))
+        );
+        // A slow creep is caught too: the distance is judged against the start's.
+        let creep = DiffTwist { v: 0.02, w: 0.0 };
+        assert_eq!(
+            guard(creep, Pose2::default(), Some(&c), 0, &[], &base(), &p).1,
+            Verdict::Stopped(StopReason::Collision)
+        );
+        // An arc that still closes on the wall is refused.
+        let arc = DiffTwist { v: 0.3, w: 0.4 };
+        assert_eq!(
+            guard(arc, Pose2::default(), Some(&c), 0, &[], &base(), &p).1,
+            Verdict::Stopped(StopReason::Collision)
+        );
+        // Backing away and turning in place leave, at the slow fraction.
+        let back = DiffTwist { v: -0.2, w: 0.0 };
+        assert_eq!(
+            guard(back, Pose2::default(), Some(&c), 0, &[], &base(), &p),
+            (DiffTwist { v: -0.1, w: 0.0 }, Verdict::Slowed)
+        );
+        let spin = DiffTwist { v: 0.0, w: 0.6 };
+        assert_eq!(
+            guard(spin, Pose2::default(), Some(&c), 0, &[], &base(), &p),
+            (DiffTwist { v: 0.0, w: 0.3 }, Verdict::Slowed)
+        );
+        // Sliding along the wall (facing +y) neither closes nor is refused.
+        let along = Pose2 {
+            theta_rad: std::f64::consts::FRAC_PI_2,
+            ..Pose2::default()
+        };
+        assert_eq!(
+            guard(
+                DiffTwist { v: 0.1, w: 0.0 },
+                along,
+                Some(&c),
+                0,
+                &[],
+                &base(),
+                &p
+            )
+            .1,
+            Verdict::Slowed
+        );
+    }
+
+    #[test]
+    fn a_stale_or_missing_costmap_stops_the_base() {
+        let fwd = DiffTwist { v: 0.3, w: 0.0 };
+        let far = crop_with_wall_at(1.5);
+        let p = GuardParams::default();
+        assert_eq!(
+            guard(fwd, Pose2::default(), Some(&far), 1501, &[], &base(), &p).1,
+            Verdict::Stopped(StopReason::StaleCostmap)
+        );
+        assert_eq!(
+            guard(fwd, Pose2::default(), Some(&far), 1500, &[], &base(), &p).1,
+            Verdict::Admit
+        );
+        assert_eq!(
+            guard(fwd, Pose2::default(), None, 0, &[], &base(), &p).1,
+            Verdict::Stopped(StopReason::NoCostmap)
+        );
+    }
+
+    #[test]
+    fn a_sweep_into_a_keepout_is_stopped_and_one_leaving_it_admitted() {
+        let free = crop_with_wall_at(1.9);
+        let p = GuardParams::default();
+        let fwd = DiffTwist { v: 0.3, w: 0.0 };
+        let ahead = Circle {
+            x: 0.5,
+            y: 0.0,
+            r: 0.4,
+        };
+        // The sweep (0.2 m) reaches the disc's edge at 0.1 m: stopped, though the cost is free.
+        assert_eq!(
+            guard(fwd, Pose2::default(), Some(&free), 0, &[ahead], &base(), &p),
+            (DiffTwist::ZERO, Verdict::Stopped(StopReason::Keepout))
+        );
+        // A disc behind is not in the way.
+        let behind = Circle { x: -0.5, ..ahead };
+        assert_eq!(
+            guard(
+                fwd,
+                Pose2::default(),
+                Some(&free),
+                0,
+                &[behind],
+                &base(),
+                &p
+            )
+            .1,
+            Verdict::Admit
+        );
+        // Already inside (an operator drove in): backing out passes, going deeper does not.
+        let around = Circle { x: 0.2, ..ahead };
+        let back = DiffTwist { v: -0.2, w: 0.0 };
+        assert_eq!(
+            guard(
+                back,
+                Pose2::default(),
+                Some(&free),
+                0,
+                &[around],
+                &base(),
+                &p
+            )
+            .1,
+            Verdict::Admit
+        );
+        assert_eq!(
+            guard(
+                fwd,
+                Pose2::default(),
+                Some(&free),
+                0,
+                &[around],
+                &base(),
+                &p
+            )
+            .1,
+            Verdict::Stopped(StopReason::Keepout)
+        );
+    }
+
+    #[test]
+    fn the_speed_drops_near_cost() {
+        // The wall cell centred at 0.675 m: the 0.21 m sweep ends 0.45 m from it, in its
+        // inflation (cost 223) but short of its inscribed ring.
+        let c = crop_with_wall_at(0.68);
+        let fwd = DiffTwist { v: 0.3, w: 0.1 };
+        let (out, v) = guard(
+            fwd,
+            Pose2::default(),
+            Some(&c),
+            0,
+            &[],
+            &base(),
+            &GuardParams::default(),
+        );
+        assert_eq!(v, Verdict::Slowed);
+        assert!(out.v < 0.3 && out.v >= 0.15, "{out:?}");
+        assert!(
+            (out.w / out.v - fwd.w / fwd.v).abs() < 1e-9,
+            "curvature kept"
+        );
+    }
+
+    /// A 4 x 4 m crop with nothing in it but an unknown strip at x in [0.2, 0.4).
+    fn crop_with_unknown_strip(policy: crate::costmap::UnknownPolicy) -> Grid<u8> {
+        let mut g = Grid::new(-2.0, -2.0, 0.05, 80, 80, -10i8);
+        for iy in 0..80 {
+            for ix in 44..48 {
+                g.data[iy * 80 + ix] = nav_core::cells::GRID_UNKNOWN;
+            }
+        }
+        costmap(
+            &g,
+            &CostParams {
+                unknown_policy: policy,
+                ..CostParams::default()
+            },
+        )
+    }
+
+    #[test]
+    fn unknown_ahead_stops_only_under_forbid() {
+        use crate::costmap::UnknownPolicy::{Forbid, Traverse};
+        let fwd = DiffTwist { v: 0.3, w: 0.0 };
+        let run = |policy| {
+            let crop = crop_with_unknown_strip(policy);
+            let p = GuardParams {
+                unknown_policy: policy,
+                ..GuardParams::default()
+            };
+            guard(fwd, Pose2::default(), Some(&crop), 0, &[], &base(), &p).1
+        };
+        assert_eq!(run(Forbid), Verdict::Stopped(StopReason::Collision));
+        assert_ne!(run(Traverse), Verdict::Stopped(StopReason::Collision));
+    }
+
+    #[test]
+    fn leaving_the_crop_stops_only_under_forbid() {
+        use crate::costmap::UnknownPolicy::{Forbid, Traverse};
+        let fwd = DiffTwist { v: 0.3, w: 0.0 };
+        // A 1 m crop, the base 0.1 m from its +x edge: the sweep (about 0.2 m) leaves it.
+        let crop = Grid::new(-0.9, -0.5, 0.05, 20, 20, 0u8);
+        let run = |policy| {
+            let p = GuardParams {
+                unknown_policy: policy,
+                ..GuardParams::default()
+            };
+            guard(fwd, Pose2::default(), Some(&crop), 0, &[], &base(), &p).1
+        };
+        assert_eq!(run(Forbid), Verdict::Stopped(StopReason::Collision));
+        assert_eq!(run(Traverse), Verdict::Admit);
+    }
+
+    /// The planner's 0.7 m corridor as a crop: wall cells' centres 0.375 m either side of y = 0.
+    fn corridor_crop(fp: Footprint) -> Grid<u8> {
+        let mut g = Grid::new(-2.0, -2.0, 0.05, 80, 80, -10i8);
+        for iy in (0..33).chain(47..80) {
+            for ix in 0..80 {
+                g.data[iy * 80 + ix] = 54;
+            }
+        }
+        costmap(
+            &g,
+            &CostParams {
+                footprint: fp,
+                ..CostParams::default()
+            },
+        )
+    }
+
+    fn boxed() -> GuardParams {
+        GuardParams {
+            footprint: crate::footprint::REFERENCE_BOX,
+            ..GuardParams::default()
+        }
+    }
+
+    /// Jambs along x at y = +-0.425 m, as in a 0.8 m doorway, and `extra` cells: the corner
+    /// circle (0.4714 m) at the origin reaches the jambs, the box (half-width 0.315 m) does not.
+    fn doorway_crop(extra: &[(f64, f64)]) -> Grid<u8> {
+        let mut g = Grid::new(-2.0, -2.0, 0.05, 80, 80, -10i8);
+        for ix in 34..46 {
+            g.data[48 * 80 + ix] = 54;
+            g.data[31 * 80 + ix] = 54;
+        }
+        for &(x, y) in extra {
+            let (ix, iy) = g.cell_of(x, y).unwrap();
+            g.data[iy * 80 + ix] = 54;
+        }
+        costmap(
+            &g,
+            &CostParams {
+                footprint: crate::footprint::REFERENCE_BOX,
+                ..CostParams::default()
+            },
+        )
+    }
+
+    /// The trim onto the goal's heading in a doorway, 0.15 rad back to 0: admitted when the box
+    /// swept over that arc is clear though the circle is not; refused with no known stop, and when
+    /// a cell (centre (0.325, -0.275)) is under the box at the end of the arc but not at its start.
+    #[test]
+    fn a_trim_turn_needs_only_its_own_arc_clear() {
+        let p = boxed();
+        let trim = DiffTwist { v: 0.0, w: -0.2 };
+        let pose = Pose2 {
+            theta_rad: 0.15,
+            ..Pose2::default()
+        };
+        let aimed = Aimed {
+            cmd: trim,
+            turn_to: Some(0.0),
+        };
+        let clear = doorway_crop(&[]);
+        let bx = crate::footprint::REFERENCE_BOX;
+        assert!(
+            bx.turn_hit(&clear, 0.0, 0.0).is_some(),
+            "the circle reaches the jambs"
+        );
+        assert_eq!(
+            guard_aimed(aimed, pose, Some(&clear), 0, &[], &base(), &p),
+            (trim, Verdict::Admit)
+        );
+        assert_eq!(
+            guard(trim, pose, Some(&clear), 0, &[], &base(), &p).1,
+            Verdict::Stopped(StopReason::TurnBlocked)
+        );
+        let speck = doorway_crop(&[(0.33, -0.27)]);
+        assert!(
+            bx.first_hit(&speck, 0.0, 0.0, 0.15).is_none(),
+            "clear at the start"
+        );
+        assert!(
+            bx.first_hit(&speck, 0.0, 0.0, 0.0).is_some(),
+            "on it at the end"
+        );
+        assert_eq!(
+            guard_aimed(aimed, pose, Some(&speck), 0, &[], &base(), &p).1,
+            Verdict::Stopped(StopReason::TurnBlocked)
+        );
+        // A cell the box would cover 3 deg past the target (centre (0.325, -0.325)): inside the
+        // margin for the yaw estimate's error, so the trim is refused.
+        let past = doorway_crop(&[(0.33, -0.33)]);
+        assert!(
+            bx.first_hit(&past, 0.0, 0.0, 0.0).is_none(),
+            "clear at the target"
+        );
+        assert!(bx.first_hit(&past, 0.0, 0.0, -TRIM_MARGIN_RAD).is_some());
+        assert_eq!(
+            guard_aimed(aimed, pose, Some(&past), 0, &[], &base(), &p).1,
+            Verdict::Stopped(StopReason::TurnBlocked)
+        );
+        // The other way round the arc is the long one, through both jambs.
+        let wrong = Aimed {
+            cmd: DiffTwist { v: 0.0, w: 0.2 },
+            ..aimed
+        };
+        assert_eq!(
+            guard_aimed(wrong, pose, Some(&clear), 0, &[], &base(), &p).1,
+            Verdict::Stopped(StopReason::TurnBlocked)
+        );
+    }
+
+    #[test]
+    fn the_box_drives_down_a_corridor_it_fits_but_may_not_turn_in_it() {
+        let c = corridor_crop(crate::footprint::REFERENCE_BOX);
+        let p = boxed();
+        let fwd = DiffTwist { v: 0.2, w: 0.0 };
+        assert_eq!(
+            guard(fwd, Pose2::default(), Some(&c), 0, &[], &base(), &p),
+            (fwd, Verdict::Admit)
+        );
+        // Wall cells 0.375 m away, inside the 0.471 m circle a corner sweeps.
+        let spin = DiffTwist { v: 0.0, w: 0.4 };
+        assert_eq!(
+            guard(spin, Pose2::default(), Some(&c), 0, &[], &base(), &p),
+            (DiffTwist::ZERO, Verdict::Stopped(StopReason::TurnBlocked))
+        );
+        // Facing the wall the side is clear but the nose is on it.
+        let across = Pose2 {
+            theta_rad: std::f64::consts::FRAC_PI_2,
+            ..Pose2::default()
+        };
+        assert_eq!(
+            guard(fwd, across, Some(&c), 0, &[], &base(), &p).1,
+            Verdict::Stopped(StopReason::Collision)
+        );
+    }
+
+    /// A keep-out set arrives with a zone just ahead of a box driving at it: painted into the
+    /// crop's logits (`ZoneLayer::paint`), the next twist is stopped as a collision; the crop
+    /// before the set, or with the zone out of reach, admits the same twist.
+    #[test]
+    fn the_guard_stops_a_twist_into_a_new_zone() {
+        let fp = crate::footprint::REFERENCE_BOX;
+        let params = CostParams {
+            footprint: fp,
+            ..CostParams::default()
+        };
+        let logits = Grid::new(-2.0, -2.0, 0.05, 80, 80, -10i8);
+        let crop_with = |near_x: f64| {
+            let mut l = logits.clone();
+            crate::zones::ZoneLayer::new(
+                vec![vec![
+                    [near_x, -0.3],
+                    [near_x + 0.4, -0.3],
+                    [near_x + 0.4, 0.3],
+                    [near_x, 0.3],
+                ]],
+                crate::zones::DEFAULT_MARGIN_M,
+                1,
+            )
+            .unwrap()
+            .paint(&mut l);
+            costmap(&l, &params)
+        };
+        let fwd = DiffTwist { v: 0.2, w: 0.0 };
+        let p = boxed();
+        let before = costmap(&logits, &params);
+        assert_eq!(
+            guard(fwd, Pose2::default(), Some(&before), 0, &[], &base(), &p),
+            (fwd, Verdict::Admit)
+        );
+        // The zone's edge 0.15 m past the 0.3507 m nose: its margin cells start at x 0.35.
+        assert_eq!(
+            guard(
+                fwd,
+                Pose2::default(),
+                Some(&crop_with(0.5)),
+                0,
+                &[],
+                &base(),
+                &p
+            ),
+            (DiffTwist::ZERO, Verdict::Stopped(StopReason::Collision))
+        );
+        assert_eq!(
+            guard(
+                fwd,
+                Pose2::default(),
+                Some(&crop_with(1.5)),
+                0,
+                &[],
+                &base(),
+                &p
+            ),
+            (fwd, Verdict::Admit)
+        );
+    }
+
+    /// A spin with a wall 0.425 m ahead: past the box's 0.3507 m nose, inside its 0.4714 m
+    /// circumscribed circle. Refused for the box as a blocked turn, admitted for the default
+    /// 0.42 m circle (the circle sweeps nothing new).
+    #[test]
+    fn a_turn_in_place_needs_the_circumscribed_circle_clear() {
+        let c = crop_with_wall_at(0.43);
+        let spin = DiffTwist { v: 0.0, w: 0.4 };
+        assert_eq!(
+            guard(spin, Pose2::default(), Some(&c), 0, &[], &base(), &boxed()).1,
+            Verdict::Stopped(StopReason::TurnBlocked)
+        );
+        let far = crop_with_wall_at(0.55);
+        assert_ne!(
+            guard(
+                spin,
+                Pose2::default(),
+                Some(&far),
+                0,
+                &[],
+                &base(),
+                &boxed()
+            )
+            .1,
+            Verdict::Stopped(StopReason::TurnBlocked)
+        );
+        assert_ne!(
+            guard(
+                spin,
+                Pose2::default(),
+                Some(&c),
+                0,
+                &[],
+                &base(),
+                &GuardParams::default()
+            )
+            .1,
+            Verdict::Stopped(StopReason::Collision)
+        );
+    }
+
+    /// A box already on a cell beside it (a speck under the side): driving away is admitted,
+    /// driving the side further onto it is not.
+    #[test]
+    fn a_box_pressed_against_a_cell_may_only_leave_it() {
+        let mut g = Grid::new(-2.0, -2.0, 0.05, 80, 80, -10i8);
+        let (ix, iy) = g.cell_of(0.0, 0.26).unwrap();
+        g.data[iy * 80 + ix] = 54;
+        let c = costmap(
+            &g,
+            &CostParams {
+                footprint: crate::footprint::REFERENCE_BOX,
+                ..CostParams::default()
+            },
+        );
+        let p = boxed();
+        let away = Pose2 {
+            theta_rad: -std::f64::consts::FRAC_PI_2,
+            ..Pose2::default()
+        };
+        assert_ne!(
+            guard(
+                DiffTwist { v: 0.2, w: 0.0 },
+                away,
+                Some(&c),
+                0,
+                &[],
+                &base(),
+                &p
+            )
+            .1,
+            Verdict::Stopped(StopReason::Collision)
+        );
+        let toward = Pose2 {
+            theta_rad: std::f64::consts::FRAC_PI_2,
+            ..Pose2::default()
+        };
+        assert_eq!(
+            guard(
+                DiffTwist { v: 0.2, w: 0.0 },
+                toward,
+                Some(&c),
+                0,
+                &[],
+                &base(),
+                &p
+            )
+            .1,
+            Verdict::Stopped(StopReason::Collision)
+        );
+    }
+
+    /// Two cases, closed loop: the base already has a cell under its left side at y 0.275 (one
+    /// cell, or a long strip), and a post sits 0.035 m past its nose at the right front corner.
+    /// Driving on must never bring the post under the box. Judging by the nearest cell's centre
+    /// distance alone would, since the nearest cell stays the side one.
+    fn pressed_drive(strip: bool, v: f64) {
+        let mut g = Grid::new(-2.0, -2.0, 0.05, 80, 80, -10i8);
+        let mut post = g.clone();
+        let (px, py) = g.cell_of(0.425, -0.275).unwrap();
+        g.data[py * 80 + px] = 54;
+        post.data[py * 80 + px] = 54;
+        let (sx, sy) = g.cell_of(0.025, 0.275).unwrap();
+        if strip {
+            for x in 0..80 {
+                g.data[sy * 80 + x] = 54;
+            }
+        } else {
+            g.data[sy * 80 + sx] = 54;
+        }
+        let fp = crate::footprint::REFERENCE_BOX;
+        let params = CostParams {
+            footprint: fp,
+            ..CostParams::default()
+        };
+        let (c, post) = (costmap(&g, &params), costmap(&post, &params));
+        let p = boxed();
+        // Nose 0.3507 m ahead: 0.035 m short of the post's centre at 0.425; the side cell just
+        // behind the axle, so driving on moves the centre AWAY from it.
+        let mut pose = Pose2 {
+            x_m: 0.425 - 0.3507 - 0.035,
+            ..Pose2::default()
+        };
+        assert!(
+            fp.first_hit(&c, pose.x_m, pose.y_m, 0.0).is_some(),
+            "pressed"
+        );
+        for _ in 0..200 {
+            assert!(
+                fp.first_hit(&post, pose.x_m, pose.y_m, 0.0).is_none(),
+                "strip {strip} v {v}: post under the box at x {:.3}",
+                pose.x_m
+            );
+            let (out, _) = guard(DiffTwist { v, w: 0.0 }, pose, Some(&c), 0, &[], &base(), &p);
+            if out.is_zero() {
+                break;
+            }
+            pose = base().step(pose, out, 0.05);
+        }
+        // Never past the post: its cell centre enters at a 0.035 m advance.
+        let moved = pose.x_m - (0.425 - 0.3507 - 0.035);
+        assert!(moved < 0.035, "strip {strip} v {v}: moved {moved:.3}");
+    }
+
+    /// A strip under the left side, 0.04 m in (a wall 4 cm inside the padded side), and nothing
+    /// else: a box on it may slide along it either way, but neither close on it nor turn.
+    fn on_a_wall() -> (Grid<u8>, Pose2) {
+        let mut g = Grid::new(-2.0, -2.0, 0.05, 80, 80, -10i8);
+        let (_, sy) = g.cell_of(0.0, 0.275).unwrap();
+        for x in 0..80 {
+            g.data[sy * 80 + x] = 54;
+        }
+        let params = CostParams {
+            footprint: crate::footprint::REFERENCE_BOX,
+            ..CostParams::default()
+        };
+        (costmap(&g, &params), Pose2::default())
+    }
+
+    /// Closed loop at 0.05 s: how far `cmd` carries the base before the guard stops it.
+    fn travel(c: &Grid<u8>, start: Pose2, cmd: DiffTwist, ticks: usize) -> f64 {
+        let mut pose = start;
+        for _ in 0..ticks {
+            let (out, _) = guard(cmd, pose, Some(c), 0, &[], &base(), &boxed());
+            if out.is_zero() {
+                break;
+            }
+            pose = base().step(pose, out, 0.05);
+        }
+        (pose.x_m - start.x_m).hypot(pose.y_m - start.y_m)
+    }
+
+    #[test]
+    fn a_box_on_a_wall_at_its_side_slides_along_it_but_never_closes_on_it() {
+        let (c, pose) = on_a_wall();
+        let fp = crate::footprint::REFERENCE_BOX;
+        assert!(fp.first_hit(&c, 0.0, 0.0, 0.0).is_some(), "pressed");
+        // Pressed, so slowed to half: 40 ticks at 0.1 m/s is 0.2 m.
+        let fwd = travel(&c, pose, DiffTwist { v: 0.2, w: 0.0 }, 40);
+        assert!(fwd > 0.19, "forward {fwd:.3}");
+        let back = travel(&c, pose, DiffTwist { v: -0.1, w: 0.0 }, 40);
+        assert!(back > 0.09, "reverse {back:.3}");
+        // Toward the wall the nose closes on it, away from it the rear does; a spin sweeps it.
+        for w in [0.3, -0.3] {
+            assert_eq!(
+                guard(
+                    DiffTwist { v: 0.2, w },
+                    pose,
+                    Some(&c),
+                    0,
+                    &[],
+                    &base(),
+                    &boxed()
+                )
+                .1,
+                Verdict::Stopped(StopReason::Collision),
+                "arc w {w}"
+            );
+        }
+        assert_eq!(
+            guard(
+                DiffTwist { v: 0.0, w: 0.3 },
+                pose,
+                Some(&c),
+                0,
+                &[],
+                &base(),
+                &boxed()
+            )
+            .1,
+            Verdict::Stopped(StopReason::TurnBlocked)
+        );
+    }
+
+    /// The wall leans in by one cell ahead: the slide stops before the deeper cell comes under.
+    #[test]
+    fn a_slide_stops_where_the_wall_comes_deeper() {
+        let mut g = Grid::new(-2.0, -2.0, 0.05, 80, 80, -10i8);
+        let (_, sy) = g.cell_of(0.0, 0.275).unwrap();
+        for x in 0..80 {
+            g.data[sy * 80 + x] = 54;
+        }
+        // From x 0.6 the wall is one cell further in (centre y 0.225).
+        for x in 52..80 {
+            g.data[(sy - 1) * 80 + x] = 54;
+        }
+        let params = CostParams {
+            footprint: crate::footprint::REFERENCE_BOX,
+            ..CostParams::default()
+        };
+        let c = costmap(&g, &params);
+        let d = travel(&c, Pose2::default(), DiffTwist { v: 0.2, w: 0.0 }, 200);
+        // The deeper cell's centre (x 0.625) is under the 0.3507 m nose after 0.27 m; the sweep's
+        // look-ahead stops the base short of that.
+        assert!(d > 0.1 && d < 0.275, "slid {d:.3}");
+    }
+
+    #[test]
+    fn a_pressed_box_creeping_on_is_stopped_before_a_post_at_its_nose() {
+        pressed_drive(false, 0.05);
+    }
+
+    #[test]
+    fn a_box_sliding_along_a_wall_is_stopped_before_a_post_at_its_far_corner() {
+        pressed_drive(true, 0.2);
+    }
+
+    /// Two 3-cell runs in contact along the left side, 0.01 m in at the rear and 0.06 m ahead:
+    /// an arc swinging the rear toward the wall is refused although the rear cell would stay
+    /// shallower than the front one. A cell already under the box may not deepen at all.
+    #[test]
+    fn a_contact_cell_may_not_deepen_even_within_the_sides_deepest() {
+        let mut g = Grid::new(-2.0, -2.0, 0.05, 80, 80, -10i8);
+        for (x, y) in [
+            (-0.075, 0.275),
+            (-0.025, 0.275),
+            (0.025, 0.275),
+            (0.175, 0.225),
+            (0.225, 0.225),
+            (0.275, 0.225),
+        ] {
+            let (ix, iy) = g.cell_of(x, y).unwrap();
+            g.data[iy * 80 + ix] = 54;
+        }
+        let params = CostParams {
+            footprint: crate::footprint::REFERENCE_BOX,
+            ..CostParams::default()
+        };
+        let c = costmap(&g, &params);
+        let pose = Pose2 {
+            y_m: -0.03,
+            ..Pose2::default()
+        };
+        assert_eq!(
+            guard(
+                DiffTwist { v: 0.05, w: -0.3 },
+                pose,
+                Some(&c),
+                0,
+                &[],
+                &base(),
+                &boxed()
+            )
+            .1,
+            Verdict::Stopped(StopReason::Collision)
+        );
+        assert_ne!(
+            travel(&c, pose, DiffTwist { v: 0.1, w: 0.0 }, 10),
+            0.0,
+            "a straight slide is still admitted"
+        );
+    }
+
+    /// A box costmap with occupied cells at `cells` (world centres).
+    fn box_crop(cells: &[(f64, f64)]) -> Grid<u8> {
+        let mut g = Grid::new(-2.0, -2.0, 0.05, 80, 80, -10i8);
+        for &(x, y) in cells {
+            let (ix, iy) = g.cell_of(x, y).unwrap();
+            g.data[iy * 80 + ix] = 54;
+        }
+        costmap(
+            &g,
+            &CostParams {
+                footprint: crate::footprint::REFERENCE_BOX,
+                ..CostParams::default()
+            },
+        )
+    }
+
+    /// A cell at the rear-left corner, 0.02 m past the rear edge and 0.04 m past the left side.
+    /// An arc swinging the rear toward the wall shrinks its rear depth while
+    /// it goes deeper past the left: refused, although its depth to the nearest side shrinks.
+    #[test]
+    fn a_corner_cell_may_not_go_deeper_past_the_contact_side_on_an_arc() {
+        let c = box_crop(&[(-0.075, 0.275)]);
+        let pose = Pose2 {
+            x_m: 0.0157,
+            ..Pose2::default()
+        };
+        assert!(
+            crate::footprint::REFERENCE_BOX
+                .first_hit(&c, pose.x_m, 0.0, 0.0)
+                .is_some()
+        );
+        assert_eq!(
+            guard(
+                DiffTwist { v: 0.1, w: -0.5 },
+                pose,
+                Some(&c),
+                0,
+                &[],
+                &base(),
+                &boxed()
+            )
+            .1,
+            Verdict::Stopped(StopReason::Collision)
+        );
+    }
+
+    /// In contact at the left side (0.04 m) and a post just outside it near the nose.
+    /// An arc toward the post swings the nose onto it no deeper than the contact: closing on
+    /// it, not sliding, so refused; driving straight on is still a slide.
+    #[test]
+    fn a_new_cell_comes_under_the_side_only_on_a_straight_slide() {
+        let c = box_crop(&[
+            (-0.075, 0.275),
+            (-0.025, 0.275),
+            (0.025, 0.275),
+            (0.325, 0.325),
+        ]);
+        let pose = Pose2::default();
+        assert_eq!(
+            guard(
+                DiffTwist { v: 0.1, w: 0.3 },
+                pose,
+                Some(&c),
+                0,
+                &[],
+                &base(),
+                &boxed()
+            )
+            .1,
+            Verdict::Stopped(StopReason::Collision)
+        );
+        assert_ne!(
+            guard(
+                DiffTwist { v: 0.1, w: 0.0 },
+                pose,
+                Some(&c),
+                0,
+                &[],
+                &base(),
+                &boxed()
+            )
+            .1,
+            Verdict::Stopped(StopReason::Collision)
+        );
+    }
+
+    /// A spurious strip 0.14 m inside the left side (deeper than the padding plus a cell)
+    /// and a post 0.09 m inside, 0.3 m ahead: a straight slide must not
+    /// bring the post under the box.
+    #[test]
+    fn a_deep_spurious_strip_sets_no_slide_depth_for_a_post() {
+        let mut cells: Vec<(f64, f64)> = (0..80)
+            .map(|i| (-2.0 + 0.025 + i as f64 * 0.05, 0.175))
+            .collect();
+        cells.push((0.675, 0.225));
+        let c = box_crop(&cells);
+        let fp = crate::footprint::REFERENCE_BOX;
+        // Centres: strip at y 0.175 (0.14 m inside 0.315), post at y 0.225 (0.09 m inside).
+        let post = box_crop(&[(0.675, 0.225)]);
+        let mut pose = Pose2::default();
+        for _ in 0..200 {
+            assert!(
+                fp.first_hit(&post, pose.x_m, pose.y_m, 0.0).is_none(),
+                "post under the box at x {:.3}",
+                pose.x_m
+            );
+            let (out, _) = guard(
+                DiffTwist { v: 0.2, w: 0.0 },
+                pose,
+                Some(&c),
+                0,
+                &[],
+                &base(),
+                &boxed(),
+            );
+            if out.is_zero() {
+                break;
+            }
+            pose = base().step(pose, out, 0.05);
+        }
+    }
+
+    /// One speck is no contact run, 0.19 m in or 0.04 m in: nothing new may come under the
+    /// box, a post in line with the speck included.
+    #[test]
+    fn a_lone_speck_sets_no_slide_depth() {
+        for speck in [(0.025, 0.125), (0.025, 0.275)] {
+            lone_speck_then_post(speck);
+        }
+    }
+
+    fn lone_speck_then_post(speck: (f64, f64)) {
+        let c = box_crop(&[speck, (0.425, 0.275)]);
+        let post = box_crop(&[(0.425, 0.275)]);
+        let fp = crate::footprint::REFERENCE_BOX;
+        let mut pose = Pose2::default();
+        for _ in 0..200 {
+            assert!(
+                fp.first_hit(&post, pose.x_m, pose.y_m, 0.0).is_none(),
+                "post under the box at x {:.3}",
+                pose.x_m
+            );
+            let (out, _) = guard(
+                DiffTwist { v: 0.2, w: 0.0 },
+                pose,
+                Some(&c),
+                0,
+                &[],
+                &base(),
+                &boxed(),
+            );
+            if out.is_zero() {
+                break;
+            }
+            pose = base().step(pose, out, 0.05);
+        }
+    }
+
+    /// A crop with occupied cells at these centres, costed for the box.
+    fn cells_crop(cells: &[(f64, f64)]) -> Grid<u8> {
+        let mut g = Grid::new(-2.0, -2.0, 0.05, 80, 80, -10i8);
+        for &(x, y) in cells {
+            let (ix, iy) = g.cell_of(x, y).unwrap();
+            g.data[iy * 80 + ix] = 54;
+        }
+        costmap(
+            &g,
+            &CostParams {
+                footprint: crate::footprint::REFERENCE_BOX,
+                ..CostParams::default()
+            },
+        )
+    }
+
+    fn stopped(v: Verdict) -> bool {
+        matches!(v, Verdict::Stopped(_))
+    }
+
+    /// A path that opens with a quarter turn left: a cell behind, inside the corner circle but off
+    /// the arc, admits it; one on the arc, or within 3 deg past its end, holds it.
+    #[test]
+    fn an_opening_turn_is_judged_on_its_own_arc() {
+        use crate::follow::{FollowParams, Follower};
+        use std::f64::consts::FRAC_PI_2;
+        let (p, b, bx) = (boxed(), base(), crate::footprint::REFERENCE_BOX);
+        let mut f = Follower::new(FollowParams::default());
+        let path = [(0.0, 0.0), (0.0, 2.0)];
+        let at = Pose2::default();
+        let cmd = f.step(at, &path, FRAC_PI_2, 0, &b.limits, 0.05);
+        let aimed = Aimed {
+            cmd,
+            turn_to: f.turning_to(),
+        };
+        let behind = cells_crop(&[(-0.425, -0.025)]);
+        assert!(
+            bx.turn_hit(&behind, 0.0, 0.0).is_some(),
+            "inside the circle"
+        );
+        assert_eq!(
+            guard(cmd, at, Some(&behind), 0, &[], &b, &p).1,
+            Verdict::Stopped(StopReason::TurnBlocked)
+        );
+        let (_, v) = guard_aimed(aimed, at, Some(&behind), 0, &[], &b, &p);
+        assert!(!stopped(v), "{v:?}");
+        // The arc's direction: the same target turned right is the long way, through the cell.
+        let wrong = Aimed {
+            cmd: DiffTwist { v: 0.0, w: -cmd.w },
+            ..aimed
+        };
+        assert_eq!(
+            guard_aimed(wrong, at, Some(&behind), 0, &[], &b, &p).1,
+            Verdict::Stopped(StopReason::TurnBlocked)
+        );
+        let on_arc = cells_crop(&[(0.175, 0.375)]);
+        assert!(
+            bx.first_hit(&on_arc, 0.0, 0.0, 0.0).is_none(),
+            "clear at the start"
+        );
+        assert_eq!(
+            guard_aimed(aimed, at, Some(&on_arc), 0, &[], &b, &p).1,
+            Verdict::Stopped(StopReason::TurnBlocked)
+        );
+        let past = cells_crop(&[(-0.325, 0.325)]);
+        assert!(
+            bx.first_hit(&past, 0.0, 0.0, FRAC_PI_2).is_none(),
+            "clear at the target"
+        );
+        assert!(
+            bx.first_hit(&past, 0.0, 0.0, FRAC_PI_2 + TRIM_MARGIN_RAD)
+                .is_some()
+        );
+        assert_eq!(
+            guard_aimed(aimed, at, Some(&past), 0, &[], &b, &p).1,
+            Verdict::Stopped(StopReason::TurnBlocked)
+        );
+    }
+
+    /// RPP realigning in place at a 132 deg vertex: judged on that turn's arc, a cell behind it
+    /// inside the corner circle lets it through with no hold; one on the arc, or within the
+    /// margin past it, holds the turn.
+    #[test]
+    fn a_turn_in_place_mid_path_is_judged_on_its_own_arc() {
+        use crate::follow::{Base, FollowParams, Follower};
+        let (p, b, bx) = (boxed(), base(), crate::footprint::REFERENCE_BOX);
+        let path = [(-1.0, 0.0), (0.0, 0.0), (-0.8, 0.9)];
+        let goal_yaw = 0.9f64.atan2(-0.8);
+        let start = Pose2 {
+            x_m: -1.0,
+            ..Pose2::default()
+        };
+        // Where, with nothing about, the first turn in place after driving starts and stops.
+        let mut f = Follower::new(FollowParams::default());
+        let (mut q, mut drove) = (start, false);
+        let (at, cmd, to) = loop {
+            let cmd = f.step(q, &path, goal_yaw, 0, &b.limits, 0.05);
+            if drove && cmd.v == 0.0 && cmd.w != 0.0 {
+                break (q, cmd, f.turning_to().expect("a mid-path turn's target"));
+            }
+            drove |= cmd.v > 0.0;
+            assert!(!f.done(), "no turn in place mid-path");
+            q = b.step(q, cmd, 0.05);
+        };
+        assert!(cmd.w > 0.0 && at.x_m > -0.5, "{at:?} {cmd:?}");
+        let rel = |r: f64, deg: f64| {
+            let a = at.theta_rad + deg.to_radians();
+            (at.x_m + r * a.cos(), at.y_m + r * a.sin())
+        };
+        let aimed = Aimed {
+            cmd,
+            turn_to: Some(to),
+        };
+        // Behind on the right, clear of the box on the way in and out.
+        let right = cells_crop(&[rel(0.43, -142.0)]);
+        assert!(
+            bx.turn_hit(&right, at.x_m, at.y_m).is_some(),
+            "inside the circle"
+        );
+        assert_eq!(
+            guard(cmd, at, Some(&right), 0, &[], &b, &p).1,
+            Verdict::Stopped(StopReason::TurnBlocked)
+        );
+        let on_arc = cells_crop(&[rel(0.42, 75.0)]);
+        assert!(
+            bx.first_hit(&on_arc, at.x_m, at.y_m, at.theta_rad)
+                .is_none()
+        );
+        assert_eq!(
+            guard_aimed(aimed, at, Some(&on_arc), 0, &[], &b, &p).1,
+            Verdict::Stopped(StopReason::TurnBlocked)
+        );
+        // A cell the exact arc misses and the box covers 2 deg past its end.
+        let by = turn_arc(at.theta_rad, to, cmd.w);
+        let mut one = Grid::new(-2.0, -2.0, 0.05, 80, 80, 0u8);
+        let near = (0..80 * 80).find(|&i| {
+            let (x, y) = one.center(i % 80, i / 80);
+            if (x - at.x_m).hypot(y - at.y_m) > bx.circumscribed_m() {
+                return false;
+            }
+            one.data.fill(0);
+            one.data[i] = crate::costmap::LETHAL;
+            bx.sweep_hit(&one, at.x_m, at.y_m, at.theta_rad, by)
+                .is_none()
+                && bx
+                    .first_hit(&one, at.x_m, at.y_m, to + 2f64.to_radians())
+                    .is_some()
+        });
+        let i = near.expect("a cell just past the arc");
+        let past = cells_crop(&[one.center(i % 80, i / 80)]);
+        assert_eq!(
+            guard_aimed(aimed, at, Some(&past), 0, &[], &b, &p).1,
+            Verdict::Stopped(StopReason::TurnBlocked)
+        );
+        // Closed loop past the right-hand cell: through the turn and on to the goal, never held.
+        let mut f = Follower::new(FollowParams::default());
+        let (mut q, mut blocked_turns) = (start, 0);
+        for _ in 0..2000 {
+            let cmd = f.step(q, &path, goal_yaw, 0, &b.limits, 0.05);
+            if f.done() {
+                break;
+            }
+            let spin = cmd.v == 0.0 && cmd.w != 0.0;
+            blocked_turns += usize::from(spin && bx.turn_hit(&right, q.x_m, q.y_m).is_some());
+            let aimed = Aimed {
+                cmd,
+                turn_to: f.turning_to(),
+            };
+            let (out, v) = guard_aimed(aimed, q, Some(&right), 0, &[], &b, &p);
+            assert!(!stopped(v), "held at {q:?}: {v:?}");
+            q = b.step(q, out, 0.05);
+        }
+        assert!(f.done(), "never arrived: {q:?}");
+        assert!(blocked_turns > 0, "never turned with the circle blocked");
+    }
+
+    /// The final trim in the doorway at a slow 0.5 rad/s^2: the ticks winding it down after it
+    /// is done are admitted on their own short arc, though the circle reaches both jambs.
+    #[test]
+    fn a_trim_winding_down_in_a_doorway_is_admitted() {
+        use crate::follow::{Base, FollowParams, Follower};
+        let b = DiffDriveBase {
+            limits: Limits {
+                a_ang: 0.5,
+                ..Limits::default()
+            },
+        };
+        let p = boxed();
+        let clear = doorway_crop(&[]);
+        let mut f = Follower::new(FollowParams::default());
+        let path = [(0.0, 0.0), (0.01, 0.0)];
+        let mut q = Pose2 {
+            theta_rad: 0.15,
+            ..Pose2::default()
+        };
+        let mut wind_down = 0;
+        for _ in 0..200 {
+            let cmd = f.step(q, &path, 0.0, 0, &b.limits, 0.05);
+            wind_down += usize::from(f.done() && !cmd.is_zero());
+            let aimed = Aimed {
+                cmd,
+                turn_to: f.turning_to(),
+            };
+            let (out, v) = guard_aimed(aimed, q, Some(&clear), 0, &[], &b, &p);
+            assert!(!stopped(v), "held at {q:?}: {v:?}");
+            q = b.step(q, out, 0.05);
+        }
+        assert!(f.done() && wind_down >= 2, "{wind_down}");
+    }
+}

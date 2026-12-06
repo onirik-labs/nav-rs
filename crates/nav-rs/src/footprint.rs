@@ -1,0 +1,513 @@
+//! The base's footprint, Nav2's way: an oriented box checked cell by cell along a path and in
+//! the guard's sweep, its inscribed circle for the costmap's lethal ring and its circumscribed
+//! circle for a turn in place. A [`Footprint::Circle`] is the one-radius model.
+
+use crate::Grid;
+use crate::costmap::LETHAL;
+
+/// What a footprint check found in the way: the occupied cell's centre.
+pub type Hit = (f64, f64);
+
+/// The base outline in its own frame (x forward, y left, origin on the axle midpoint, the turn
+/// centre), padding included.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum Footprint {
+    Circle {
+        radius_m: f64,
+    },
+    Rect {
+        x_min_m: f64,
+        x_max_m: f64,
+        y_min_m: f64,
+        y_max_m: f64,
+    },
+}
+
+/// A reference outline, unpadded, that the tests, the bench and the examples share: x -0.0757 to
+/// +0.3157 (mostly ahead of the turn centre), y -0.28 to +0.28. A real base supplies its own.
+/// [`REFERENCE_BOX`] adds [`REFERENCE_PADDING_M`].
+pub const REFERENCE_BOX_M: [f64; 4] = [-0.0757, 0.3157, -0.28, 0.28];
+
+/// Half a 0.05 m cell's diagonal: a check tests occupied cell CENTRES, so a cell overlapping the
+/// bare box at any heading is still inside the padded one.
+pub const REFERENCE_PADDING_M: f64 = 0.035;
+
+/// [`REFERENCE_BOX_M`] padded: what the checks use. Inscribed 0.1107 m (the rear edge, 0.11 m behind
+/// the axle), circumscribed 0.4714 m (a front corner, (0.3507, 0.315)).
+pub const REFERENCE_BOX: Footprint = Footprint::Rect {
+    x_min_m: REFERENCE_BOX_M[0] - REFERENCE_PADDING_M,
+    x_max_m: REFERENCE_BOX_M[1] + REFERENCE_PADDING_M,
+    y_min_m: REFERENCE_BOX_M[2] - REFERENCE_PADDING_M,
+    y_max_m: REFERENCE_BOX_M[3] + REFERENCE_PADDING_M,
+};
+
+impl Default for Footprint {
+    /// A 0.42 m circle, the footprint `CostParams::default()` uses.
+    fn default() -> Self {
+        Footprint::Circle { radius_m: 0.42 }
+    }
+}
+
+impl Footprint {
+    /// Refuse an outline the checks cannot use: the turn centre must be inside it.
+    pub fn validate(&self) -> Result<(), String> {
+        match *self {
+            Footprint::Circle { radius_m } => (radius_m > 0.0 && radius_m.is_finite())
+                .then_some(())
+                .ok_or(format!("footprint radius {radius_m} must be > 0")),
+            Footprint::Rect {
+                x_min_m,
+                x_max_m,
+                y_min_m,
+                y_max_m,
+            } => {
+                let ok = [x_min_m, x_max_m, y_min_m, y_max_m]
+                    .iter()
+                    .all(|v| v.is_finite() && v.abs() < 3.0)
+                    && x_min_m < 0.0
+                    && x_max_m > 0.0
+                    && y_min_m < 0.0
+                    && y_max_m > 0.0;
+                ok.then_some(()).ok_or(format!(
+                    "footprint box x [{x_min_m}, {x_max_m}] y [{y_min_m}, {y_max_m}] must hold \
+                     the turn centre (0, 0) strictly inside, every side under 3 m"
+                ))
+            }
+        }
+    }
+
+    /// Whether the outline is a circle round the turn centre: then a turn in place sweeps nothing
+    /// new and the costmap's inscribed ring is the whole check.
+    pub fn is_circle(&self) -> bool {
+        matches!(self, Footprint::Circle { .. })
+    }
+
+    /// The largest circle round the turn centre inside the outline: the costmap's lethal ring.
+    pub fn inscribed_m(&self) -> f64 {
+        match *self {
+            Footprint::Circle { radius_m } => radius_m,
+            Footprint::Rect {
+                x_min_m,
+                x_max_m,
+                y_min_m,
+                y_max_m,
+            } => (-x_min_m).min(x_max_m).min(-y_min_m).min(y_max_m),
+        }
+    }
+
+    /// The smallest circle round the turn centre holding the outline: what a turn in place sweeps.
+    pub fn circumscribed_m(&self) -> f64 {
+        match *self {
+            Footprint::Circle { radius_m } => radius_m,
+            Footprint::Rect {
+                x_min_m,
+                x_max_m,
+                y_min_m,
+                y_max_m,
+            } => (x_min_m.abs().max(x_max_m)).hypot(y_min_m.abs().max(y_max_m)),
+        }
+    }
+
+    /// Whether a point in the base frame is inside the outline.
+    pub fn contains_local(&self, x: f64, y: f64) -> bool {
+        match *self {
+            Footprint::Circle { radius_m } => x.hypot(y) <= radius_m,
+            Footprint::Rect {
+                x_min_m,
+                x_max_m,
+                y_min_m,
+                y_max_m,
+            } => x >= x_min_m && x <= x_max_m && y >= y_min_m && y <= y_max_m,
+        }
+    }
+
+    /// The first [`LETHAL`] (occupied) cell of `cost` whose centre is inside the outline at
+    /// `(x, y, theta)`. Never-observed cells are not obstacles here: under `Forbid` they stop the
+    /// CENTRE only (their own cost), or a ring the sensors never saw beside the base would hold
+    /// it after every restart.
+    pub fn first_hit(&self, cost: &Grid<u8>, x: f64, y: f64, theta: f64) -> Option<Hit> {
+        let r = self.circumscribed_m();
+        let (s, c) = theta.sin_cos();
+        let n = (r / cost.res).ceil() as isize + 1;
+        let cx = ((x - cost.origin_x) / cost.res).floor() as isize;
+        let cy = ((y - cost.origin_y) / cost.res).floor() as isize;
+        for iy in (cy - n).max(0)..(cy + n + 1).min(cost.height as isize) {
+            for ix in (cx - n).max(0)..(cx + n + 1).min(cost.width as isize) {
+                if cost.at(ix as usize, iy as usize) != LETHAL {
+                    continue;
+                }
+                let (px, py) = cost.center(ix as usize, iy as usize);
+                let (dx, dy) = (px - x, py - y);
+                // Into the base frame: the heading's inverse rotation.
+                if self.contains_local(c * dx + s * dy, -s * dx + c * dy) {
+                    return Some((px, py));
+                }
+            }
+        }
+        None
+    }
+
+    /// Every [`LETHAL`] cell whose centre is inside the outline at `(x, y, theta)`, as `(index into
+    /// cost.data, depth)`: how far the centre is inside, metres to the nearest side (a circle:
+    /// to its rim). What a base already on something may not deepen.
+    pub fn hits(&self, cost: &Grid<u8>, x: f64, y: f64, theta: f64) -> Vec<(usize, f64)> {
+        let mut out = Vec::new();
+        let r = self.circumscribed_m();
+        let (s, c) = theta.sin_cos();
+        let n = (r / cost.res).ceil() as isize + 1;
+        let cx = ((x - cost.origin_x) / cost.res).floor() as isize;
+        let cy = ((y - cost.origin_y) / cost.res).floor() as isize;
+        for iy in (cy - n).max(0)..(cy + n + 1).min(cost.height as isize) {
+            for ix in (cx - n).max(0)..(cx + n + 1).min(cost.width as isize) {
+                let (ix, iy) = (ix as usize, iy as usize);
+                if cost.at(ix, iy) != LETHAL {
+                    continue;
+                }
+                let (px, py) = cost.center(ix, iy);
+                let (dx, dy) = (px - x, py - y);
+                let (lx, ly) = (c * dx + s * dy, -s * dx + c * dy);
+                if let Some(d) = self.depth_local(lx, ly) {
+                    out.push((iy * cost.width + ix, d));
+                }
+            }
+        }
+        out
+    }
+
+    /// How far inside the outline a base-frame point is, `None` outside.
+    fn depth_local(&self, x: f64, y: f64) -> Option<f64> {
+        if !self.contains_local(x, y) {
+            return None;
+        }
+        Some(match *self {
+            Footprint::Circle { radius_m } => radius_m - x.hypot(y),
+            Footprint::Rect {
+                x_min_m,
+                x_max_m,
+                y_min_m,
+                y_max_m,
+            } => (x - x_min_m)
+                .min(x_max_m - x)
+                .min(y - y_min_m)
+                .min(y_max_m - y),
+        })
+    }
+
+    /// Every [`LETHAL`] cell under the outline at `(x, y, theta)`: its index into `cost.data`, its
+    /// depth (to the nearest side) and, for a box, its depth to each side (x min, x max, y min,
+    /// y max).
+    fn sided_hits(
+        &self,
+        cost: &Grid<u8>,
+        x: f64,
+        y: f64,
+        theta: f64,
+    ) -> Vec<(usize, f64, Option<[f64; 4]>)> {
+        let (s, c) = theta.sin_cos();
+        self.hits(cost, x, y, theta)
+            .into_iter()
+            .map(|(i, d)| {
+                let (px, py) = cost.center(i % cost.width, i / cost.width);
+                let (dx, dy) = (px - x, py - y);
+                (i, d, self.side_depths(c * dx + s * dy, -s * dx + c * dy))
+            })
+            .collect()
+    }
+
+    /// A base-frame point's depth past each side of a box: x min, x max, y min, y max.
+    fn side_depths(&self, x: f64, y: f64) -> Option<[f64; 4]> {
+        match *self {
+            Footprint::Circle { .. } => None,
+            Footprint::Rect {
+                x_min_m,
+                x_max_m,
+                y_min_m,
+                y_max_m,
+            } => Some([x - x_min_m, x_max_m - x, y - y_min_m, y_max_m - y]),
+        }
+    }
+
+    /// What the base at `(x, y, theta)` is already on: see [`Footprint::keeps_off`].
+    pub fn pressed(&self, cost: &Grid<u8>, x: f64, y: f64, theta: f64) -> Pressed {
+        let cells = self.sided_hits(cost, x, y, theta);
+        let mut band_m = [0.0f64; 2];
+        // A contact a slide may follow: at least CONTACT_RUN cells nearest the left (or right)
+        // side, adjacent along it, and no deeper than the padding plus a cell. A lone speck, or a
+        // spurious strip deep under the base, sets none: honouring either would also let a real
+        // post that far under the box through.
+        let cap = REFERENCE_PADDING_M + cost.res;
+        for (k, side) in [2, 3].into_iter().enumerate() {
+            let mut along: Vec<(f64, f64)> = cells
+                .iter()
+                .filter_map(|(_, d, sides)| {
+                    let sd = (*sides)?;
+                    ((sd[side] - d).abs() < 1e-12 && *d <= cap).then_some((sd[0], *d))
+                })
+                .collect();
+            along.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let mut run = 0;
+            let mut deepest = 0.0f64;
+            for (n, &(at, d)) in along.iter().enumerate() {
+                let joined = n > 0 && at - along[n - 1].0 <= CONTACT_STEP_CELLS * cost.res;
+                (run, deepest) = if joined {
+                    (run + 1, deepest.max(d))
+                } else {
+                    (1, d)
+                };
+                if run >= CONTACT_RUN {
+                    band_m[k] = band_m[k].max(deepest);
+                }
+            }
+        }
+        Pressed {
+            cells,
+            band_m,
+            theta,
+        }
+    }
+
+    /// Whether the outline at `(x, y, theta)` stays off every occupied cell except as `pressed`
+    /// (taken where the motion starts) allows: a cell already under it goes no deeper, and a new
+    /// one may come under it only along the left or right side where a contact runs, no deeper past that side
+    /// than the deepest contact there. So a base may slide along a wall at its side but never
+    /// close on it, and nothing may come under its nose or far side.
+    pub fn keeps_off(
+        &self,
+        pressed: &Pressed,
+        cost: &Grid<u8>,
+        x: f64,
+        y: f64,
+        theta: f64,
+    ) -> bool {
+        // A new cell only on a pure slide: turned, the nose swings sideways onto whatever stands
+        // just outside the contact side, and that is closing on it.
+        let sliding = crate::wrap(theta - pressed.theta).abs() < SLIDE_YAW_EPS_RAD;
+        self.sided_hits(cost, x, y, theta)
+            .into_iter()
+            .all(|(i, d, sides)| {
+                let start = pressed.cells.iter().find(|s| s.0 == i);
+                // Past the left or right side a cell under the box may not deepen, even while its depth
+                // to the nearest side shrinks (a rear corner cell on an arc closes on the wall).
+                let no_deeper_past_bands = |s: &(usize, f64, Option<[f64; 4]>)| match (sides, s.2) {
+                    (Some(sd), Some(s0)) => [2, 3]
+                        .into_iter()
+                        .all(|side| sd[side] <= s0[side] + DEEPEN_EPS_M),
+                    _ => true,
+                };
+                if start.is_some_and(|s| d <= s.1 + DEEPEN_EPS_M && no_deeper_past_bands(s)) {
+                    return true;
+                }
+                let Some(sd) = sides else { return false };
+                (start.is_some() || sliding)
+                    && [2, 3].into_iter().enumerate().any(|(k, side)| {
+                        let band = pressed.band_m[k];
+                        band > 0.0
+                            && sd[side] <= band + DEEPEN_EPS_M
+                            && start.is_none_or(|s| {
+                                s.2.is_some_and(|s0| sd[side] <= s0[side] + DEEPEN_EPS_M)
+                            })
+                    })
+            })
+    }
+
+    /// The first occupied cell within the circumscribed circle at `(x, y)`: what a turn in place
+    /// could swing a corner into.
+    pub fn turn_hit(&self, cost: &Grid<u8>, x: f64, y: f64) -> Option<Hit> {
+        occupied_within(cost, x, y, self.circumscribed_m())
+    }
+
+    /// The first occupied cell the outline covers turning in place at `(x, y)` from `from`
+    /// through `by` radians (signed), sampled so a corner moves at most a quarter cell between
+    /// headings: inside the padding ([`REFERENCE_PADDING_M`]). The arc only, not the full circle.
+    pub fn sweep_hit(&self, cost: &Grid<u8>, x: f64, y: f64, from: f64, by: f64) -> Option<Hit> {
+        let n = (by.abs() * self.circumscribed_m() / (0.25 * cost.res))
+            .ceil()
+            .max(1.0) as usize;
+        (0..=n).find_map(|k| self.first_hit(cost, x, y, from + by * k as f64 / n as f64))
+    }
+}
+
+/// A cell already under the outline may not go deeper than this: float noise only.
+const DEEPEN_EPS_M: f64 = 1e-4;
+/// A contact a slide may follow is at least this many cells along the left or right side...
+const CONTACT_RUN: usize = 3;
+/// ...each within this many cells of the next along it (a wall at 45 deg steps 1.41 cells).
+const CONTACT_STEP_CELLS: f64 = 1.5;
+/// A motion turned less than this from where it started is a slide along a contact side.
+const SLIDE_YAW_EPS_RAD: f64 = 1e-3;
+
+/// The cells a base is already on where a motion starts, and how deep a contact run under its
+/// right and left sides reaches (0 none). Built by [`Footprint::pressed`].
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Pressed {
+    cells: Vec<(usize, f64, Option<[f64; 4]>)>,
+    band_m: [f64; 2],
+    /// The heading it was taken at: new cells come under only on a slide at it.
+    theta: f64,
+}
+
+impl Pressed {
+    /// Nothing under the outline.
+    pub fn is_empty(&self) -> bool {
+        self.cells.is_empty()
+    }
+}
+
+/// The first [`LETHAL`] cell whose centre is within `r` of `(x, y)`.
+pub fn occupied_within(cost: &Grid<u8>, x: f64, y: f64, r: f64) -> Option<Hit> {
+    let n = (r / cost.res).ceil() as isize + 1;
+    let cx = ((x - cost.origin_x) / cost.res).floor() as isize;
+    let cy = ((y - cost.origin_y) / cost.res).floor() as isize;
+    for iy in (cy - n).max(0)..(cy + n + 1).min(cost.height as isize) {
+        for ix in (cx - n).max(0)..(cx + n + 1).min(cost.width as isize) {
+            if cost.at(ix as usize, iy as usize) != LETHAL {
+                continue;
+            }
+            let (px, py) = cost.center(ix as usize, iy as usize);
+            if (px - x).hypot(py - y) <= r {
+                return Some((px, py));
+            }
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The sweep includes its final heading: a cell the box first covers at `to` is hit, though
+    /// the arc is short enough to be one step.
+    #[test]
+    fn a_sweep_covers_its_last_heading() {
+        let mut g = Grid::new(-2.0, -2.0, 0.05, 80, 80, 0u8);
+        let (ix, iy) = g.cell_of(0.2, 0.4).unwrap();
+        g.data[iy * 80 + ix] = LETHAL;
+        let first = (0..1000)
+            .map(|k| k as f64 * 1e-3)
+            .find(|&th| REFERENCE_BOX.first_hit(&g, 0.0, 0.0, th).is_some())
+            .expect("the corner reaches it");
+        let from = first - 0.02;
+        assert!(REFERENCE_BOX.first_hit(&g, 0.0, 0.0, from).is_none());
+        assert!(REFERENCE_BOX.sweep_hit(&g, 0.0, 0.0, from, 0.02).is_some());
+        assert!(REFERENCE_BOX.sweep_hit(&g, 0.0, 0.0, from, -0.02).is_none());
+    }
+
+    #[test]
+    fn the_reference_box_has_the_radii_its_numbers_give() {
+        let f = REFERENCE_BOX;
+        assert!(f.validate().is_ok());
+        // Rear edge 0.0757 + 0.035 behind the axle; front corner (0.3507, 0.315).
+        assert!(
+            (f.inscribed_m() - 0.1107).abs() < 1e-9,
+            "{}",
+            f.inscribed_m()
+        );
+        assert!(
+            (f.circumscribed_m() - 0.471_394).abs() < 1e-5,
+            "{}",
+            f.circumscribed_m()
+        );
+        assert!(!f.is_circle());
+        let c = Footprint::Circle { radius_m: 0.42 };
+        assert_eq!((c.inscribed_m(), c.circumscribed_m()), (0.42, 0.42));
+    }
+
+    #[test]
+    fn a_box_that_does_not_hold_the_turn_centre_is_refused() {
+        let bad = Footprint::Rect {
+            x_min_m: 0.05,
+            x_max_m: 0.4,
+            y_min_m: -0.3,
+            y_max_m: 0.3,
+        };
+        assert!(bad.validate().is_err());
+        assert!(Footprint::Circle { radius_m: 0.0 }.validate().is_err());
+    }
+
+    /// One occupied cell 0.30 m left of the axle: outside the box facing +x (y half-width 0.315),
+    /// inside it facing +y (the rear edge is 0.1107 m, the front 0.3507 m, so 0.30 m ahead is
+    /// in), and outside facing -y (0.30 m behind the axle is past the rear edge).
+    #[test]
+    fn the_box_turns_with_the_heading() {
+        let mut g = Grid::new(-1.0, -1.0, 0.05, 40, 40, 0u8);
+        let (ix, iy) = g.cell_of(0.0, 0.30).unwrap();
+        g.data[iy * 40 + ix] = LETHAL;
+        let (px, py) = g.center(ix, iy);
+        assert!((px - 0.025).abs() < 1e-9 && (py - 0.325).abs() < 1e-9);
+        // The cell centre is (0.025, 0.325): 0.325 > 0.315 facing +x, so outside.
+        assert_eq!(REFERENCE_BOX.first_hit(&g, 0.0, 0.0, 0.0), None);
+        // Facing +y it is 0.325 ahead (< 0.3507) and 0.025 right: inside.
+        assert_eq!(
+            REFERENCE_BOX.first_hit(&g, 0.0, 0.0, std::f64::consts::FRAC_PI_2),
+            Some((px, py))
+        );
+        // Facing -y it is 0.325 behind (> 0.1107): outside.
+        assert_eq!(
+            REFERENCE_BOX.first_hit(&g, 0.0, 0.0, -std::f64::consts::FRAC_PI_2),
+            None
+        );
+        // Every heading's turn sweeps it: 0.326 m < 0.471 m.
+        assert_eq!(REFERENCE_BOX.turn_hit(&g, 0.0, 0.0), Some((px, py)));
+    }
+
+    /// A 2 x 2 m grid at 0.05 m with [`LETHAL`] cells at these centres.
+    fn lethal_at(cells: &[(f64, f64)]) -> Grid<u8> {
+        let mut g = Grid::new(-1.0, -1.0, 0.05, 40, 40, 0u8);
+        for &(x, y) in cells {
+            let (ix, iy) = g.cell_of(x, y).unwrap();
+            g.data[iy * 40 + ix] = LETHAL;
+        }
+        g
+    }
+
+    /// A 3-cell wall 0.04 m inside the left side, all ahead of the axle, and a post just outside
+    /// that side behind them. Turned 0.15 rad right the wall cells come out shallower and the post
+    /// comes under the rear-left 2 mm deep, inside the wall's band: a new cell on a turn, refused.
+    #[test]
+    fn a_new_cell_on_a_turn_is_refused_whatever_the_band() {
+        let wall = [(0.125, 0.275), (0.175, 0.275), (0.225, 0.275)];
+        let post = (-0.025, 0.325);
+        let g = lethal_at(&[wall[0], wall[1], wall[2], post]);
+        let pressed = REFERENCE_BOX.pressed(&g, 0.0, 0.0, 0.0);
+        assert!(
+            (pressed.band_m[1] - 0.04).abs() < 1e-9,
+            "{:?}",
+            pressed.band_m
+        );
+        let alone = lethal_at(&[post]);
+        assert_eq!(REFERENCE_BOX.first_hit(&alone, 0.0, 0.0, 0.0), None);
+        assert!(REFERENCE_BOX.first_hit(&alone, 0.03, 0.0, -0.15).is_some());
+        assert!(!REFERENCE_BOX.keeps_off(&pressed, &g, 0.03, 0.0, -0.15));
+        assert!(
+            REFERENCE_BOX.keeps_off(&pressed, &g, 0.03, 0.0, 0.0),
+            "a straight slide"
+        );
+    }
+
+    /// Three cells 0.04 m inside the left side and a fourth ahead of the nose in line with them:
+    /// adjacent, they are a wall the base may slide on to the fourth; two cells apart they are
+    /// three specks, which set no band, and the fourth may not come under.
+    #[test]
+    fn a_contact_run_needs_adjacent_cells() {
+        for (step, slides) in [(0.05, true), (0.1, false)] {
+            let g = lethal_at(&[
+                (0.025, 0.275),
+                (0.025 + step, 0.275),
+                (0.025 + 2.0 * step, 0.275),
+                (0.375, 0.275),
+            ]);
+            let pressed = REFERENCE_BOX.pressed(&g, 0.0, 0.0, 0.0);
+            assert_eq!(pressed.band_m[1] > 0.0, slides, "step {step}");
+            let ahead = lethal_at(&[(0.375, 0.275)]);
+            assert_eq!(REFERENCE_BOX.first_hit(&ahead, 0.0, 0.0, 0.0), None);
+            assert!(REFERENCE_BOX.first_hit(&ahead, 0.03, 0.0, 0.0).is_some());
+            assert_eq!(
+                REFERENCE_BOX.keeps_off(&pressed, &g, 0.03, 0.0, 0.0),
+                slides,
+                "step {step}"
+            );
+        }
+    }
+}

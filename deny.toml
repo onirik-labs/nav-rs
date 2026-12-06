@@ -1,0 +1,29 @@
+# cargo-deny policy: `cargo deny check` (or `just deny`).
+#
+# The workspace depends on crates.io only, under permissive licenses, one version of each crate.
+
+[graph]
+all-features = true
+
+[advisories]
+version = 2
+yanked = "deny"
+
+[licenses]
+version = 2
+# BSD-2-Clause: numpy (rust-numpy). The LLVM exception: target-lexicon, which pyo3 builds with.
+allow = ["Apache-2.0", "Apache-2.0 WITH LLVM-exception", "BSD-2-Clause", "MIT", "Unicode-3.0"]
+confidence-threshold = 0.9
+
+[bans]
+multiple-versions = "deny"
+# rmcp-macros builds with syn 3 while tracing-attributes (under rmcp) still uses syn 2: both are
+# proc-macro build dependencies only.
+skip = [{ name = "syn", version = "=3.0.10" }]
+wildcards = "deny"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []
