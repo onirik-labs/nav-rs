@@ -1,44 +1,60 @@
 # AGENTS.md
 
 nav-rs: a navigation stack in plain Rust (costmap, A*, RPP, MPPI, guard, state machine, mux,
-simulator), with Python bindings and an MCP server. Pre-release.
+simulator), with Python bindings and an MCP server. Version 0.1.x, tagged; the API is still moving.
 
 ## Layout
 
 - `crates/nav-core`: `Pose2`, `Twist2`, `wrap_pi`, `Grid<T>`, `cells` constants.
 - `crates/nav-rs`: lib `nav_rs`. Modules: costmap, denoise, footprint, zones, planner, follow, mppi,
-  controller, guard, state, mux, behaviors, blocked, explore, sim. `tests/` (scenarios, paths,
-  sim_loop, serde_params), `examples/mppi_bench.rs`.
-- `crates/nav-odometry`: kinematics, tick integrator, gyro yaw. `tests/paths.rs`.
-- `crates/nav-py`: Python bindings. `crates/nav-mcp`: MCP server (stdio) over `nav_rs::sim`; the only
-  crate with tokio and rmcp, so `cargo tree -p nav-rs` must stay free of both. `tests/stdio.rs` drives it as a child process.
-- `docs/`: architecture, learned navigation, agents, removed-api. `scripts/denylist.sh`.
+  controller, guard, state, mux, behaviors, blocked, explore, sim. `planner/` (`mod.rs`: `PlanError`
+  and the `Planner` trait; `astar.rs`, `turning.rs`, `zones.rs`, `check.rs`) and `mppi/` (`mod.rs`,
+  `params.rs`, `rollout.rs`, `cost.rs`, `pool.rs`, `follower.rs`) are directories. `tests/`
+  (scenarios, paths, sim_loop, serde_params). `examples/`: quickstart, bring_your_own_loop,
+  custom_controller, keepout_zones, explore, mppi_bench.
+- `crates/nav-odometry`: kinematics, tick integrator, gyro yaw. `tests/paths.rs`,
+  `examples/wheel_odometry.rs`.
+- `crates/nav-py`: Python bindings, `examples/` (quickstart, python_controller, plot_plan).
+  `crates/nav-mcp`: MCP server (stdio) over `nav_rs::sim`; the only crate with tokio and rmcp, so
+  `cargo tree -p nav-rs` must stay free of both. `tests/stdio.rs` drives it as a child process.
+- Each crate has a `README.md`. `nav-core`, `nav-rs`, `nav-odometry` and `nav-mcp` include theirs
+  as the crate docs, so their Rust blocks are doctests.
+- `tools/media` (`nav-media`, not published): renders `docs/media` from seeded simulator runs.
+- `docs/`: architecture, learned navigation, agents, roadmap, `media/`. At the root:
+  `CHANGELOG.md`, `CONTRIBUTING.md`, `SECURITY.md`, `CODE_OF_CONDUCT.md`. `scripts/denylist.sh`.
 - `.claude/skills/`: task recipes.
 
 ## Commands
 
 ```sh
-just gates                       # everything below but semver-checks (no release tag yet)
+just gates                       # denylist, lint, test, examples, doc, deny, wasm, py (not semver, bench, media)
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
+cargo clippy -p nav-rs --all-targets --no-default-features -- -D warnings
+cargo clippy -p nav-rs --all-targets --features serde -- -D warnings
+cargo test --workspace           # the examples' smoke tests included
 cargo test -p nav-rs --no-default-features
 cargo test -p nav-rs --features serde --test serde_params
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
 cargo deny check
-cargo semver-checks check-release -p nav-core -p nav-rs -p nav-odometry
+cargo semver-checks check-release -p nav-core -p nav-rs -p nav-odometry --baseline-rev <last tag>
 scripts/denylist.sh
+just examples                    # the six Rust examples (not mppi_bench) to the end; each asserts what it prints
+just py                          # Python bindings, pytest, Python examples; then `just clean-py`
 just bench                       # MPPI decision hash must not change
+just media                       # re-render docs/media; `just media-check` fails when it differs
 ```
 
 ## Invariants
 
-1. Every command that can move a base passes through `guard`. Never add a path around it.
+1. Every command that can move a base passes through `guard`. Never add a path around it. A
+   command the guard cannot sweep (non-finite twist, pose or stop time, an unbounded sweep) is a stop.
 2. Dependencies run one way. `nav-rs` depends on `nav-core` and optional `serde` only: no async, no I/O.
-3. Frozen values: `u8` codes in `state.rs` and `planner.rs`, cost constants in `costmap.rs`, caps in
+3. Frozen values: `u8` codes in `state.rs` and `planner/mod.rs`, cost constants in `costmap.rs`, caps in
    `zones.rs`, cell constants in `nav_core::cells`. Do not renumber.
 4. Seeded MPPI is deterministic; a refactor must keep `mppi_bench`'s decision hash.
-5. 0.x semver: a breaking public change bumps MINOR, never PATCH. Record removals in `docs/removed-api.md`.
+5. 0.x semver: a breaking public change bumps MINOR, never PATCH. Record every public change in
+   `CHANGELOG.md`; a moved item keeps a `pub use` at its old path (`tests/paths.rs` imports them).
 6. `scripts/denylist.sh` exits 0: no addresses, home paths, emails, dated notes, issue numbers,
    changelog or incident wording, or build artifacts. It also reads optional extra patterns kept
    outside the tree (`$NAV_RS_DENYLIST` or `.git/info/denylist`).
@@ -47,10 +63,11 @@ just bench                       # MPPI decision hash must not change
 ## Add a planner
 
 Implement `planner::Planner<Map>` (`fn plan(&mut self, map, start: Pose2, goal: Pose2) -> Result<Vec<(f64, f64)>, PlanError>`)
-in `planner.rs` or a new module. Honour the unknown policy and the footprint. Test: the result passes
-`plan_valid` on the same costmap; a goal inside a wall returns an error from `PlanError`; add a case
-beside the existing ones in `tests/scenarios.rs`; if `serde` is on, params derive it. Register it in
-`Sim` only if it should be selectable (see `sim.rs`).
+in a new file under `crates/nav-rs/src/planner/` (the trait is in `planner/mod.rs`) or a new module.
+Honour the unknown policy and the footprint. Test: the result passes `plan_valid` on the same
+costmap; a goal inside a wall returns an error from `PlanError`; add a case beside the existing ones
+in `tests/scenarios.rs`; if `serde` is on, params derive it. Register it in `Sim` only if it should
+be selectable (see `sim.rs`).
 
 ## Add a controller
 
@@ -59,3 +76,4 @@ Implement `controller::Controller` (`new_path`, `note_stopped`, `done`, `remaini
 caller then calls `note_stopped`. To make it selectable, add a `ControllerSpec` and `LocalController`
 variant only if the RPP and MPPI paths stay a plain `match` with no cost. Test it through
 `Sim` in `tests/sim_loop.rs` (reaches the goal, and the guard stops it when the path is blocked).
+`crates/nav-rs/examples/custom_controller.rs` is a complete one driven through the guard.

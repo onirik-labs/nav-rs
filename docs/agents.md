@@ -25,6 +25,9 @@ Suggested tool order:
 Invariant: every motion goes through `guard`. There is no raw-twist tool, and a goal behind a wall
 is refused at planning time.
 
+[`crates/nav-mcp/README.md`](../crates/nav-mcp/README.md) has each tool's arguments and reply, a
+client configuration and a sample session.
+
 ## Skills
 
 Under `.claude/skills/`, one directory per skill with a `SKILL.md`:
@@ -42,4 +45,5 @@ Under `.claude/skills/`, one directory per skill with a `SKILL.md`:
 ## AGENTS.md
 
 Layout, build and test commands, invariants and the recipes for adding a planner or controller.
-`CLAUDE.md` is a one-line pointer to it.
+`CLAUDE.md` is a one-line pointer to it. [`llms.txt`](../llms.txt) lists the docs, the crate
+READMEs and the examples.

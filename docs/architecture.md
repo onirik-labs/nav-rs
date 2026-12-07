@@ -25,16 +25,17 @@ time and transport.
 | Cost | `costmap` | `i8` logits to `u8` costs: `FREE` 0 up to `LETHAL` 254, `NO_INFORMATION` 255, inflation by the footprint. `UnknownPolicy` is `Traverse` or `Forbid`. |
 | Plan | `planner` | `plan`, `plan_turning`, `plan_with_zones`; the `Planner` trait. `plan_valid` and `first_blocked` check a path against a newer costmap. |
 | Control | `follow` (regulated pure pursuit), `mppi`, `controller` | The `Controller` trait; `LocalController` is the enum the loop holds. MPPI falls back to RPP when no rollout is drivable. |
-| Guard | `guard` | Sweeps the outline along the command over a stopping horizon; returns `Verdict::{Admit, Slowed, Stopped(reason)}`. |
+| Guard | `guard` | Sweeps the outline along the command over a stopping horizon; returns `Verdict::{Admit, Slowed, Stopped(reason)}`. A command it cannot sweep (a non-finite twist or pose, a sweep too long to sample) is stopped. |
 | Mux | `mux` | One owner rule: estop, then a fresh operator stick, then autonomy, then nobody. |
 | State | `state` | Goal lifecycle (`Idle`, `Planning`, `Following`, `Succeeded`, `Aborted`, `Canceled`, `PausedTeleop`, `Blocked`, `Acting`) and its transition function. |
 | Behaviors | `behaviors` | `MoveRun`: one guarded relative move with contact accounting. |
 | Blocked | `blocked` | Reasoning about what blocks a path: blocker, options, person. |
 | Explore | `explore` | Frontiers and grid queries: `known_free`, `nearest_free`, `occupied_within`, `unknown_m`. |
-| Sim | `sim` | The whole loop above over a world grid and a no-slip diff-drive base. Deterministic. Shared by tests, the Python example, the MCP server and the docs. |
+| Sim | `sim` | The whole loop above over a world grid and a no-slip diff-drive base. Deterministic. Shared by tests, the examples, the MCP server and the pictures in `docs/media`. `Sim::controller` and `Mppi::rollouts` expose what the controller decided, for inspection. |
 
 `nav-odometry` sits beside this: wheel rates to a body twist (`Kinematics`), a tick integrator
-(`TickIntegrator`), and `gyro_yaw` to fuse a gyro into the heading. Its output is a `Pose2`.
+(`TickIntegrator`), and `gyro_yaw` to fuse a gyro into the heading. Its output is a `Pose2`
+(`crates/nav-odometry/examples/wheel_odometry.rs`).
 
 Dependencies run one way: `nav-core` <- `nav-rs`, `nav-odometry`; `nav-py` and `nav-mcp` depend on
 those and nothing depends on them. `nav-rs` pulls no async runtime, no I/O and nothing but

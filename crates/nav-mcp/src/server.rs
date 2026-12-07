@@ -414,7 +414,7 @@ impl Server {
 
 #[tool_handler(
     name = "nav-mcp",
-    version = "0.1.0",
+    version = "0.1.1",
     instructions = "A navigation stack on a simulated base. Typical order: load_map, map_view, \
         preview_goal, nav_goto_pose, then step_sim and nav_status until the state is Succeeded \
         or Aborted. Time stands still between step_sim calls. The base moves only toward a pose \

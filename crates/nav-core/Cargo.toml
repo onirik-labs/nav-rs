@@ -4,8 +4,15 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 authors.workspace = true
+rust-version.workspace = true
 publish.workspace = true
 description = "SE(2) pose, body twist, exact exponential step, angle wrapping, the row-major grid and its cell encoding"
+readme = "README.md"
+keywords = ["robotics", "navigation", "pose", "grid", "se2"]
+categories = ["science::robotics", "mathematics"]
+
+[package.metadata.docs.rs]
+all-features = true
 
 [features]
 # `Serialize` / `Deserialize` on `Pose2`, `Twist2` and `Grid`. Additive.

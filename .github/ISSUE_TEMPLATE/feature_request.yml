@@ -1,0 +1,46 @@
+name: Feature request
+description: A capability the nav-rs crates do not have.
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: The problem
+      description: What you are trying to do, and what stops you today.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: The proposal
+    validations:
+      required: true
+  - type: dropdown
+    id: layer
+    attributes:
+      label: Which layer
+      multiple: true
+      options:
+        - costmap
+        - planner
+        - controller
+        - guard
+        - state
+        - sim
+        - odometry
+        - Python
+        - MCP
+        - other
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+  - type: textarea
+    id: compatibility
+    attributes:
+      label: Compatibility
+      description: >
+        Does it change a public path or a signature (a breaking change bumps the minor version), or
+        a decision hash printed by `just bench`?

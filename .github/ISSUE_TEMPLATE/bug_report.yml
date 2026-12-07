@@ -1,0 +1,52 @@
+name: Bug report
+description: Something in the nav-rs crates does not do what its docs say.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        A way round the guard (a command admitted into an obstacle, or a guard call that does not
+        return) is a security problem: report it privately, see SECURITY.md.
+  - type: textarea
+    id: happened
+    attributes:
+      label: What happened
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+    validations:
+      required: true
+  - type: textarea
+    id: minimal-example
+    attributes:
+      label: A minimal reproduction
+      description: >
+        Ideally a `sim::room` world, a start, a goal and the parameters, or a failing test.
+      render: rust
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Crate and version or commit
+      placeholder: nav-rs 0.1.x
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: The output of `rustc --version`, the OS, and the features enabled (`parallel`, `serde`).
+      render: text
+    validations:
+      required: true
+  - type: checkboxes
+    id: not-security
+    attributes:
+      label: Not a security problem
+      options:
+        - label: This is not a way round the guard (those go to a private report, see SECURITY.md).
+          required: true

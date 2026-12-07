@@ -16,6 +16,8 @@ python3 -m venv .venv && .venv/bin/pip install maturin numpy pytest
 VIRTUAL_ENV="$PWD/.venv" PATH="$PWD/.venv/bin:$PATH" maturin develop -m crates/nav-py/Cargo.toml
 .venv/bin/pytest crates/nav-py/tests
 .venv/bin/python crates/nav-py/examples/python_controller.py
+.venv/bin/python crates/nav-py/examples/quickstart.py
+.venv/bin/python crates/nav-py/examples/plot_plan.py
 maturin build --release -m crates/nav-py/Cargo.toml     # abi3 wheel
 ```
 
@@ -28,15 +30,18 @@ Conventions:
 - Parameters are dicts through the Rust serde derives: an unknown key raises, a missing key keeps
   its default (`default_params(name)` shows them).
 - Non-finite poses, twists, paths, movers and keep-outs raise `ValueError` before reaching the
-  stack (the guard does not screen NaN or infinity itself). Grid query radii are clamped to the
-  grid's diagonal so no scan is unbounded. Path points, pose and query `(x, y)` and crop centres
-  farther than 1e5 m from the origin (a georeferenced frame must be shifted to a local origin
-  first), crop sides over 4096 cells (`crop_costmap`, a `Sim`'s `crop_cells`) and footprints that
-  fail `validate()` raise `ValueError`.
+  stack. Grid query radii are clamped to the grid's diagonal so no scan is unbounded. Path
+  points, pose and query `(x, y)` and crop centres farther than 1e5 m from the origin (a
+  georeferenced frame must be shifted to a local origin first), crop sides over 4096 cells
+  (`crop_costmap`, a `Sim`'s `crop_cells`) and footprints that fail `validate()` raise
+  `ValueError`.
 - `costmap`, `crop_costmap`, `plan`, `first_blocked`, `Controller.step`, `nearest_free`, `frontiers`
   and the `Sim` steps release the GIL; do not hold Python locks across them.
 - A Python policy drives the sim through `Sim.step_with((v, w))`, which guards it like any other
   twist. There is no unguarded path to the base model.
 - Keep the layer thin: behaviour stays in Rust.
+
+The build leaves `*.so`, `__pycache__` and `.pytest_cache` in the tree; `just clean-py` removes
+them, and the denylist refuses them. `crates/nav-py/README.md` is the package's user-facing page.
 
 Rust-side gates still apply (nav-gates skill).

@@ -263,6 +263,7 @@ pub struct Frontier {
 mod tests {
     use super::*;
     use crate::planner::path_length;
+    use crate::test_support::pose;
 
     /// A 40x40 grid of 0.1 m cells over (-2, -2)..(2, 2): free, a wall column at x ~ 1.0, and an
     /// unknown patch in the corner x, y > 1.4.
@@ -316,14 +317,6 @@ mod tests {
         );
     }
 
-    fn pose(x_m: f64, y_m: f64) -> Pose2 {
-        Pose2 {
-            x_m,
-            y_m,
-            theta_rad: 0.0,
-        }
-    }
-
     /// 30x30 at 0.1 m from (0, 0): free left of x = 1.5, unknown right of it, one unknown
     /// speckle cell at (0.35, 0.35).
     fn half_seen() -> Grid<i8> {
@@ -340,7 +333,7 @@ mod tests {
     #[test]
     fn a_frontier_is_the_seen_edge_with_a_clear_goal_facing_it_and_speckle_is_not() {
         let g = half_seen();
-        let f = frontiers(&g, pose(0.5, 1.5), 0.42, 5);
+        let f = frontiers(&g, pose(0.5, 1.5, 0.0), 0.42, 5);
         assert_eq!(
             f.len(),
             1,
@@ -365,7 +358,7 @@ mod tests {
             "facing +x, the unknown: {f:?}"
         );
         assert_eq!(
-            frontiers(&g, pose(0.5, 1.5), 0.42, 4).len(),
+            frontiers(&g, pose(0.5, 1.5, 0.0), 0.42, 4).len(),
             2,
             "the speckle at min_cells 4"
         );
@@ -402,10 +395,10 @@ mod tests {
         let mut decoded = decoded;
         decoded.data[10 * 30 + 5] = OCCUPIED;
         assert_eq!(
-            frontiers(&logits, pose(0.5, 1.5), 0.42, 5),
-            frontiers(&decoded, pose(0.5, 1.5), 0.42, 5)
+            frontiers(&logits, pose(0.5, 1.5, 0.0), 0.42, 5),
+            frontiers(&decoded, pose(0.5, 1.5, 0.0), 0.42, 5)
         );
-        assert!(!frontiers(&logits, pose(0.5, 1.5), 0.42, 5).is_empty());
+        assert!(!frontiers(&logits, pose(0.5, 1.5, 0.0), 0.42, 5).is_empty());
         assert!(known_free(&logits, 0.6, 2.4, 0.3));
         assert!(!known_free(&logits, 0.55, 1.05, 0.3), "the occupied cell");
         let (x, y) = occupied_within(&logits, 0.75, 1.05, 0.3).expect("the occupied cell");

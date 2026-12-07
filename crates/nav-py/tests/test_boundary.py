@@ -1,7 +1,7 @@
 """Nothing non-finite crosses into the stack, and no query scans without bound under the GIL.
 
-The guard does not screen its input: it admits a NaN twist and never returns on an infinite
-one. The bindings refuse both with `ValueError` before the stack sees them.
+The bindings refuse a NaN or an infinity with `ValueError` before the stack sees it, with a
+message; the guard would stop such a twist anyway.
 """
 
 import numpy as np

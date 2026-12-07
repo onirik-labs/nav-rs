@@ -1,3 +1,7 @@
+#![doc = include_str!("../README.md")]
+//!
+//! ## API map
+//!
 //! A navigation stack as plain functions and small state machines, with no middleware and no
 //! I/O: grid -> [`costmap`] -> [`planner`] -> [`controller`] ([`follow`] or [`mppi`]) -> [`guard`]
 //! -> [`mux`] -> base. The caller owns timing and transport; everything that can be wrong about
