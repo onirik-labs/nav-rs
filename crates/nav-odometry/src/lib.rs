@@ -1,3 +1,7 @@
+#![doc = include_str!("../README.md")]
+//!
+//! ## API map
+//!
 //! Planar wheel kinematics and dead reckoning for differential and three-omniwheel (Kiwi-3)
 //! bases: wheel rates in, an SE(2) pose and a covariance out.
 //! [`gyro_yaw`] takes a wheel odometry's heading from a gyro about gravity.

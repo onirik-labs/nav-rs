@@ -4,8 +4,12 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 authors.workspace = true
+rust-version.workspace = true
 publish.workspace = true
 description = "Python bindings for nav-rs (module nav_rs), built with maturin"
+readme = "README.md"
+keywords = ["robotics", "navigation", "python", "pyo3", "numpy"]
+categories = ["science::robotics", "api-bindings"]
 
 [lib]
 # Not `nav_rs`: that is the Rust library's name. maturin installs this as `nav_rs._nav_rs`.

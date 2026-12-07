@@ -25,6 +25,15 @@ test:
 bench *ARGS:
     cargo run --release -p nav-rs --example mppi_bench -- {{ARGS}}
 
+# Every Rust example, run to the end: each asserts the outcome it prints.
+examples:
+    cargo run --release -p nav-rs --example quickstart
+    cargo run --release -p nav-rs --example bring_your_own_loop
+    cargo run --release -p nav-rs --example custom_controller
+    cargo run --release -p nav-rs --example keepout_zones
+    cargo run --release -p nav-rs --example explore
+    cargo run --release -p nav-odometry --example wheel_odometry
+
 # Rustdoc with warnings denied.
 doc:
     RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
@@ -42,11 +51,13 @@ wasm:
     fi
 
 # The Python bindings: build into ./.venv (create it with `python3 -m venv .venv` and
-# `.venv/bin/pip install maturin numpy pytest`), then the pytest suite and the example.
+# `.venv/bin/pip install maturin numpy pytest`), then the pytest suite and the examples.
 py:
     VIRTUAL_ENV="$PWD/.venv" PATH="$PWD/.venv/bin:$PATH" maturin develop -m crates/nav-py/Cargo.toml
     .venv/bin/pytest crates/nav-py/tests
     .venv/bin/python crates/nav-py/examples/python_controller.py
+    .venv/bin/python crates/nav-py/examples/quickstart.py
+    .venv/bin/python crates/nav-py/examples/plot_plan.py
 
 # Delete what `py` leaves in the tree: the compiled extension and Python caches embed absolute
 # build paths, and the denylist refuses them.
@@ -58,7 +69,16 @@ clean-py:
 denylist:
     scripts/denylist.sh
 
-# Everything a change must pass. `cargo semver-checks` is not here: it needs a release tag to
-# compare against, and there is none before the first release. The denylist runs first, before
-# `py` leaves build artifacts in the tree.
-gates: denylist lint test doc deny wasm py
+# The README's animations and figures, rendered from seeded simulator runs into docs/media.
+media:
+    cargo run --release -p nav-media --bin render -- --out docs/media
+
+# Fails when docs/media is not what `just media` writes.
+media-check:
+    cargo run --release -p nav-media --bin render -- --out docs/media --check
+
+# Everything a change must pass. `cargo semver-checks --baseline-rev v0.1.0` is run on its own:
+# it needs the tool installed. `media-check` is not here: the rendered bytes are only promised on
+# one platform (see tools/media/README.md). The denylist runs first, before `py` leaves build
+# artifacts in the tree.
+gates: denylist lint test examples doc deny wasm py

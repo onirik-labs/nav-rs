@@ -1,3 +1,7 @@
+#![doc = include_str!("../README.md")]
+//!
+//! ## API map
+//!
 //! An MCP server over the nav-rs stack: tools to load a map, plan and preview goals, send the
 //! base to a pose and run the simulator until it gets there. See [`server::Server`].
 //!

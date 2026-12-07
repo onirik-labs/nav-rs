@@ -1,23 +1,42 @@
 # nav-rs
 
 > A navigation stack in plain Rust: costmap, A*, regulated pure pursuit, MPPI, safety guard, goal
-> state machine, command mux, frontiers, odometry and a kinematic simulator. Python bindings and an
-> MCP server. Pre-release.
+> state machine, command mux, keep-out zones, frontiers, odometry and a kinematic simulator. Python
+> bindings and an MCP server. Version 0.1.x: the API is still moving; not on crates.io or PyPI yet.
 
 ## Docs
 
-- [README](README.md): what it is, quick starts, crate table
+- [README](README.md): what it is, quick starts, examples, crate table
 - [Architecture](docs/architecture.md): data flow, feature flags, concept table for Nav2 users
 - [Learned navigation](docs/learned-navigation.md): where learned controllers, planners and policies plug in
 - [Agents](docs/agents.md): MCP server, skills
-- [Removed API](docs/removed-api.md): public items removed or moved
+- [Roadmap](docs/roadmap.md): what is next
+- [Changelog](CHANGELOG.md): changes per version, removed or moved public items included
 - [AGENTS.md](AGENTS.md): layout, commands, invariants, how to add a planner or controller
-- [CONTRIBUTING](CONTRIBUTING.md)
+- [CONTRIBUTING](CONTRIBUTING.md), [SECURITY](SECURITY.md)
+
+## Crates
+
+- [nav-core](crates/nav-core/README.md): Pose2, Twist2, Grid, cell encoding
+- [nav-rs](crates/nav-rs/README.md): the stack
+- [nav-odometry](crates/nav-odometry/README.md): wheel kinematics and dead reckoning
+- [nav-py](crates/nav-py/README.md): Python bindings
+- [nav-mcp](crates/nav-mcp/README.md): MCP server over the simulator
 
 ## Code
 
-- [nav-core](crates/nav-core/src/lib.rs): Pose2, Twist2, Grid, cell encoding
-- [nav-rs](crates/nav-rs/src/lib.rs): the stack
+- [nav-rs](crates/nav-rs/src/lib.rs): the stack's modules
 - [guard](crates/nav-rs/src/guard.rs): the safety envelope every command passes
+- [planner](crates/nav-rs/src/planner/mod.rs): PlanError, the Planner trait and its implementations (A* in astar.rs)
+- [mppi](crates/nav-rs/src/mppi/mod.rs): the sampling controller
 - [sim](crates/nav-rs/src/sim.rs): the closed loop
-- [nav-odometry](crates/nav-odometry/src/lib.rs): wheel kinematics and dead reckoning
+
+## Examples
+
+- [quickstart](crates/nav-rs/examples/quickstart.rs): the simulator to a goal
+- [bring_your_own_loop](crates/nav-rs/examples/bring_your_own_loop.rs): the control tick by hand, no simulator
+- [custom_controller](crates/nav-rs/examples/custom_controller.rs): a Controller of your own, guarded
+- [keepout_zones](crates/nav-rs/examples/keepout_zones.rs): zones and the errors that name them
+- [explore](crates/nav-rs/examples/explore.rs): frontier exploration
+- [wheel_odometry](crates/nav-odometry/examples/wheel_odometry.rs): ticks to a pose, gyro-aided heading
+- [python_controller](crates/nav-py/examples/python_controller.py): a Python callable as the controller

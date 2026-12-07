@@ -4,8 +4,12 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 authors.workspace = true
+rust-version.workspace = true
 publish.workspace = true
 description = "MCP server (stdio) over the nav-rs stack: plan, preview and drive a base in the kinematic simulator, every motion through the guard"
+readme = "README.md"
+keywords = ["robotics", "navigation", "mcp", "agents", "simulation"]
+categories = ["science::robotics", "command-line-utilities", "simulation"]
 
 [lib]
 name = "nav_mcp"

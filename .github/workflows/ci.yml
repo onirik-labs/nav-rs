@@ -24,6 +24,14 @@ jobs:
       - run: cargo test -p nav-rs --no-default-features
       - run: cargo test -p nav-rs --features serde --test serde_params
       - run: cargo doc --workspace --no-deps
+      - name: examples
+        run: |
+          cargo run --release -p nav-rs --example quickstart
+          cargo run --release -p nav-rs --example bring_your_own_loop
+          cargo run --release -p nav-rs --example custom_controller
+          cargo run --release -p nav-rs --example keepout_zones
+          cargo run --release -p nav-rs --example explore
+          cargo run --release -p nav-odometry --example wheel_odometry
       # Optional extra patterns come from a secret. Without it (forks), the script runs its
       # generic classes only and says so.
       - name: denylist
@@ -73,3 +81,5 @@ jobs:
           VIRTUAL_ENV="$PWD/.venv" PATH="$PWD/.venv/bin:$PATH" maturin develop -m crates/nav-py/Cargo.toml
           .venv/bin/pytest crates/nav-py/tests
           .venv/bin/python crates/nav-py/examples/python_controller.py
+          .venv/bin/python crates/nav-py/examples/quickstart.py
+          .venv/bin/python crates/nav-py/examples/plot_plan.py

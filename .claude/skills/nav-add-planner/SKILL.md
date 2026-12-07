@@ -5,7 +5,8 @@ description: Use when adding a path planner to nav-rs: the Planner trait, what a
 
 # Add a planner
 
-Trait (`crates/nav-rs/src/planner.rs`):
+Trait (`crates/nav-rs/src/planner/mod.rs`, with `PlanError`; the existing planners are in
+`astar.rs`, `turning.rs` and `zones.rs` beside it, the path checks in `check.rs`):
 
 ```rust
 pub trait Planner<Map: ?Sized = Grid<u8>> {

@@ -34,9 +34,9 @@ pub fn value_error(e: impl std::fmt::Display) -> PyErr {
     PyValueError::new_err(e.to_string())
 }
 
-/// `values` when every one is finite, a `ValueError` naming `what` otherwise. The stack does
-/// not screen its inputs for NaN or infinity: the guard admits a NaN twist and never returns
-/// on an infinite one, so nothing non-finite crosses into it from here.
+/// `values` when every one is finite, a `ValueError` naming `what` otherwise: nothing non-finite
+/// crosses into the stack from here, and the caller is told why. (The guard would stop a
+/// non-finite twist, silently.)
 pub fn finite<const N: usize>(what: &str, values: [f64; N]) -> PyResult<[f64; N]> {
     if values.iter().all(|v| v.is_finite()) {
         Ok(values)

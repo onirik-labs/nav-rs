@@ -1,0 +1,18 @@
+[package]
+name = "nav-media"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+publish = false
+description = "Renders the README's animations and figures from seeded runs of the nav-rs simulator"
+
+[[bin]]
+name = "render"
+path = "src/main.rs"
+
+[dependencies]
+nav-core = { workspace = true }
+nav-rs = { workspace = true }
+gif = { version = "=0.14.2", default-features = false, features = ["std"] }

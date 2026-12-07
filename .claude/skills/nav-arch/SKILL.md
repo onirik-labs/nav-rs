@@ -11,10 +11,17 @@ Crates: `nav-core` (Pose2, Twist2, Grid, cell constants) <- `nav-rs` (the stack)
 Flow: grid (`Grid<i8>` logits) -> `denoise`/`zones` -> `costmap` (`Grid<u8>`) -> crop -> `planner`
 -> `controller` (`follow` RPP or `mppi`) -> `guard` -> `mux` -> base. `sim` runs the whole loop.
 
-Where things live in `crates/nav-rs/src`: `state.rs` goal lifecycle, `behaviors.rs` guarded
-relative move, `blocked/` what blocks a path, `explore.rs` frontiers and grid queries.
+Where things live in `crates/nav-rs/src`: `planner/` (`mod.rs` the `Planner` trait and
+`PlanError`, `astar.rs` A* and its collision checks, `turning.rs`, `zones.rs`, `check.rs` path
+checks), `mppi/` (`params.rs`, `rollout.rs`, `cost.rs`, `pool.rs`, `follower.rs`), `guard.rs`,
+`state.rs` goal lifecycle, `behaviors.rs` guarded relative move, `blocked/` what blocks a path,
+`explore.rs` frontiers and grid queries, `sim.rs` the closed loop.
+
+Runnable entry points: `crates/nav-rs/examples/` (`quickstart`, `bring_your_own_loop`,
+`custom_controller`, `keepout_zones`, `explore`, `mppi_bench`) and
+`crates/nav-odometry/examples/wheel_odometry.rs`. Each crate has a `README.md`.
 
 Features: `parallel` (default, MPPI helper threads), `serde` (additive).
 
 Read `docs/architecture.md` for the full table and the Nav2 concept mapping. Module paths are
-stable; check `docs/removed-api.md` before assuming an old item still exists.
+stable; check `CHANGELOG.md` before assuming an old item still exists.
