@@ -18,3 +18,6 @@ Order: `load_map` -> `map_view` -> `robot_state` -> inspect with `frontiers`, `n
 
 Invariant: there is no raw-twist tool; every motion is guarded. A goal behind a wall is refused. If
 you add a tool, it must not move the robot except through the guarded goal path.
+
+Each tool's arguments and reply, a client configuration and a sample session:
+`crates/nav-mcp/README.md`.

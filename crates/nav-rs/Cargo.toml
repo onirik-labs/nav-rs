@@ -4,8 +4,15 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 authors.workspace = true
+rust-version.workspace = true
 publish.workspace = true
 description = "Navigation stack: costmap, A*, regulated pure pursuit, MPPI, safety guard, goal state machine, command mux, behaviors, frontiers and a kinematic simulator"
+readme = "README.md"
+keywords = ["robotics", "navigation", "path-planning", "mppi", "costmap"]
+categories = ["science::robotics", "algorithms", "simulation"]
+
+[package.metadata.docs.rs]
+all-features = true
 
 [lib]
 name = "nav_rs"
@@ -24,3 +31,26 @@ serde = { workspace = true, optional = true }
 
 [dev-dependencies]
 serde_json = { workspace = true }
+
+# Each example carries a `smoke` test: `cargo test -p nav-rs --examples` runs it. `mppi_bench` is a
+# benchmark and has none.
+
+[[example]]
+name = "quickstart"
+test = true
+
+[[example]]
+name = "bring_your_own_loop"
+test = true
+
+[[example]]
+name = "custom_controller"
+test = true
+
+[[example]]
+name = "keepout_zones"
+test = true
+
+[[example]]
+name = "explore"
+test = true

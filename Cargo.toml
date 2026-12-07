@@ -1,18 +1,19 @@
 [workspace]
 resolver = "2"
-members = ["crates/nav-core", "crates/nav-rs", "crates/nav-odometry", "crates/nav-py", "crates/nav-mcp"]
+members = ["crates/nav-core", "crates/nav-rs", "crates/nav-odometry", "crates/nav-py", "crates/nav-mcp", "tools/media"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.1.1"
+rust-version = "1.93"
 edition = "2024"
 license = "Apache-2.0"
 publish = false
 authors = ["Onirik Labs"]
 
 [workspace.dependencies]
-nav-core = { path = "crates/nav-core", version = "0.1.0" }
-nav-rs = { path = "crates/nav-rs", version = "0.1.0" }
-nav-odometry = { path = "crates/nav-odometry", version = "0.1.0" }
+nav-core = { path = "crates/nav-core", version = "0.1.1" }
+nav-rs = { path = "crates/nav-rs", version = "0.1.1" }
+nav-odometry = { path = "crates/nav-odometry", version = "0.1.1" }
 glam = "0.33"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

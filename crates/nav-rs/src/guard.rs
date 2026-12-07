@@ -6,14 +6,16 @@
 //! find its circumscribed circle free of occupied cells (Nav2's rule: a corner swings through
 //! all of it), or, where it stops is known ([`Aimed`]), the outline swept over that arc alone.
 //! A circle footprint is judged on the crop's inscribed cells alone.
+//!
+//! A twist, a pose or a turn target that is not finite, and a sweep too long to sample, stop the
+//! base.
 
-use crate::Grid;
-use crate::Pose2;
 use crate::costmap::{
     Circle, INSCRIBED, MAX_NON_INSCRIBED, UnknownPolicy, centre_blocked, nearest_lethal_m,
 };
 use crate::follow::{Base, DiffTwist};
 use crate::footprint::Footprint;
+use crate::{Grid, Pose2};
 
 /// Where to look for the obstacle a centre inside the inscribed ring is pressed against: past
 /// any footprint radius this base could have.
@@ -27,6 +29,9 @@ pub(crate) const SPIN_V_EPS: f64 = 1e-3;
 /// corner (0.4714 m out) 2.5 cm, on top of the padding, which only covers whole cells.
 /// The planner sweeps the turns it plans with it too, so a plan the guard would hold is not made.
 pub(crate) const TRIM_MARGIN_RAD: f64 = 3.0 * std::f64::consts::PI / 180.0;
+/// A sweep longer than this many samples is not one: its stop time or sample period is not
+/// a real one (an infinite twist, a zero period). Far past any base: 500 s at the default period.
+const MAX_SWEEP_SAMPLES: f64 = 10_000.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -68,7 +73,8 @@ impl Default for GuardParams {
 pub enum StopReason {
     NoCostmap,
     StaleCostmap,
-    /// The sweep reaches an obstacle.
+    /// The sweep reaches an obstacle, or the command could not be swept: it or the pose is not
+    /// finite.
     Collision,
     /// A turn in place with an occupied cell inside the circumscribed circle (or, aimed, inside
     /// the outline's own sweep to where it stops): a corner would swing into it. Distinct, so a
@@ -93,7 +99,9 @@ pub struct Aimed {
 }
 
 /// Admit, slow or stop `cmd` from `pose`. A stop is [`DiffTwist::ZERO`]. `keepouts` are checked on
-/// every sample before cost: the crop they are painted into can be a publish old.
+/// every sample before cost: the crop they are painted into can be a publish old. A command that
+/// could not be swept (it or the pose is not finite, or its sweep is too long to sample) is a
+/// [`StopReason::Collision`].
 pub fn guard(
     cmd: DiffTwist,
     pose: Pose2,
@@ -131,13 +139,19 @@ pub fn guard_aimed(
     if cmd.is_zero() {
         return (cmd, Verdict::Admit);
     }
+    // A twist or a pose that is not finite cannot be swept: no sample of it lands on a cell, so
+    // nothing would show it blocked.
+    let finite = |q: Pose2| q.x_m.is_finite() && q.y_m.is_finite() && q.theta_rad.is_finite();
+    if !(cmd.v.is_finite() && cmd.w.is_finite() && finite(pose)) {
+        return stop(StopReason::Collision);
+    }
     // Off the crop is unknown: free under Traverse (as always), a stop under Forbid (checked in
     // the sweep below).
     let cost_at = |q: Pose2| crop.at_xy(q.x_m, q.y_m).unwrap_or(0);
     let fp = &p.footprint;
     let boxed = !fp.is_circle();
     if boxed && cmd.v.abs() < SPIN_V_EPS && fp.turn_hit(crop, pose.x_m, pose.y_m).is_some() {
-        let trim_clear = aimed.turn_to.is_some_and(|to| {
+        let trim_clear = aimed.turn_to.filter(|to| to.is_finite()).is_some_and(|to| {
             turn_clear(fp, crop, pose, turn_arc(pose.theta_rad, to, cmd.w), cmd.w)
         });
         if !trim_clear {
@@ -165,7 +179,12 @@ pub fn guard_aimed(
         c >= INSCRIBED || (boxed && fp.first_hit(crop, q.x_m, q.y_m, q.theta_rad).is_some())
     };
     let horizon = base.stop_time(cmd) + p.extra_horizon_s;
-    let n = (horizon / p.sample_s).ceil().max(1.0) as usize;
+    let samples = (horizon / p.sample_s).ceil();
+    // NaN compares false both ways: name it, or a NaN stop time would sweep one sample and pass.
+    if samples.is_nan() || samples > MAX_SWEEP_SAMPLES {
+        return stop(StopReason::Collision);
+    }
+    let n = samples.max(1.0) as usize;
     let mut worst = 0u8;
     let mut q = pose;
     let mut left_ring = !inside;
@@ -1379,5 +1398,210 @@ mod tests {
             q = b.step(q, out, 0.05);
         }
         assert!(f.done() && wind_down >= 2, "{wind_down}");
+    }
+
+    /// A base that refuses to be stepped for ever: a sweep that does not end fails the test, fast.
+    struct Bounded {
+        inner: DiffDriveBase,
+        steps: std::cell::Cell<usize>,
+        stop_s: Option<f64>,
+    }
+
+    impl Bounded {
+        fn new(stop_s: Option<f64>) -> Self {
+            Self {
+                inner: base(),
+                steps: std::cell::Cell::new(0),
+                stop_s,
+            }
+        }
+    }
+
+    impl Base for Bounded {
+        fn limits(&self) -> Limits {
+            self.inner.limits
+        }
+        fn step(&self, p: Pose2, c: DiffTwist, dt: f64) -> Pose2 {
+            self.steps.set(self.steps.get() + 1);
+            assert!(self.steps.get() <= 100_000, "the sweep does not end");
+            self.inner.step(p, c, dt)
+        }
+        fn stop_time(&self, c: DiffTwist) -> f64 {
+            self.stop_s.unwrap_or_else(|| self.inner.stop_time(c))
+        }
+    }
+
+    /// A free 6 m crop round the origin at the default cost parameters.
+    fn free_crop() -> Grid<u8> {
+        costmap(&crate::sim::room(6.0, 0.05, &[]), &CostParams::default())
+    }
+
+    const STOPPED: (DiffTwist, Verdict) =
+        (DiffTwist::ZERO, Verdict::Stopped(StopReason::Collision));
+
+    #[test]
+    fn a_twist_that_is_not_finite_is_stopped() {
+        let crop = free_crop();
+        let p = GuardParams::default();
+        let twists = [
+            DiffTwist {
+                v: f64::NAN,
+                w: 0.0,
+            },
+            DiffTwist {
+                v: f64::INFINITY,
+                w: 0.0,
+            },
+            DiffTwist {
+                v: f64::NEG_INFINITY,
+                w: 0.0,
+            },
+            DiffTwist {
+                v: 0.2,
+                w: f64::NAN,
+            },
+            DiffTwist {
+                v: 0.2,
+                w: f64::INFINITY,
+            },
+        ];
+        for cmd in twists {
+            let b = Bounded::new(None);
+            let out = guard(cmd, Pose2::default(), Some(&crop), 0, &[], &b, &p);
+            assert_eq!(out, STOPPED, "{cmd:?}");
+            assert_eq!(b.steps.get(), 0, "{cmd:?} was swept");
+        }
+    }
+
+    #[test]
+    fn a_finite_twist_too_fast_to_sweep_is_stopped() {
+        let crop = free_crop();
+        let p = GuardParams::default();
+        for v in [1e300, 1e6] {
+            let b = Bounded::new(None);
+            let out = guard(
+                DiffTwist { v, w: 0.0 },
+                Pose2::default(),
+                Some(&crop),
+                0,
+                &[],
+                &b,
+                &p,
+            );
+            assert_eq!(out, STOPPED, "v {v}");
+            assert_eq!(b.steps.get(), 0, "v {v} was swept");
+        }
+        // An ordinary sweep is untouched.
+        let b = Bounded::new(None);
+        let cmd = DiffTwist { v: 0.2, w: 0.0 };
+        let out = guard(cmd, Pose2::default(), Some(&crop), 0, &[], &b, &p);
+        assert_eq!(out, (cmd, Verdict::Admit));
+        assert!((1..1000).contains(&b.steps.get()), "{}", b.steps.get());
+    }
+
+    #[test]
+    fn a_pose_that_is_not_finite_is_stopped_and_a_zero_twist_still_passes() {
+        let crop = free_crop();
+        let p = GuardParams::default();
+        let poses = [
+            Pose2 {
+                x_m: f64::NAN,
+                ..Pose2::default()
+            },
+            Pose2 {
+                theta_rad: f64::NAN,
+                ..Pose2::default()
+            },
+            Pose2 {
+                x_m: f64::INFINITY,
+                ..Pose2::default()
+            },
+        ];
+        for pose in poses {
+            let b = Bounded::new(None);
+            let cmd = DiffTwist { v: 0.2, w: 0.0 };
+            let out = guard(cmd, pose, Some(&crop), 0, &[], &b, &p);
+            assert_eq!(out, STOPPED, "{pose:?}");
+            let out = guard(DiffTwist::ZERO, pose, Some(&crop), 0, &[], &b, &p);
+            assert_eq!(out, (DiffTwist::ZERO, Verdict::Admit), "{pose:?}");
+        }
+    }
+
+    #[test]
+    fn a_stop_time_or_sample_period_that_is_not_real_is_stopped() {
+        let crop = free_crop();
+        let cmd = DiffTwist { v: 0.2, w: 0.0 };
+        let at =
+            |b: &Bounded, p: &GuardParams| guard(cmd, Pose2::default(), Some(&crop), 0, &[], b, p);
+        for stop_s in [f64::INFINITY, f64::NAN] {
+            let b = Bounded::new(Some(stop_s));
+            assert_eq!(
+                at(&b, &GuardParams::default()),
+                STOPPED,
+                "stop time {stop_s}"
+            );
+        }
+        let params = [
+            GuardParams {
+                sample_s: 0.0,
+                ..GuardParams::default()
+            },
+            GuardParams {
+                sample_s: f64::NAN,
+                ..GuardParams::default()
+            },
+            GuardParams {
+                extra_horizon_s: f64::NAN,
+                ..GuardParams::default()
+            },
+        ];
+        for p in params {
+            let b = Bounded::new(None);
+            assert_eq!(at(&b, &p), STOPPED, "{p:?}");
+        }
+    }
+
+    #[test]
+    fn a_turn_target_that_is_not_finite_is_no_target() {
+        use crate::footprint::REFERENCE_BOX;
+        let cost = CostParams {
+            footprint: REFERENCE_BOX,
+            ..CostParams::default()
+        };
+        let crop = costmap(
+            &crate::sim::room(6.0, 0.05, &[(0.40, 0.0, 0.45, 0.05)]),
+            &cost,
+        );
+        let p = GuardParams {
+            footprint: REFERENCE_BOX,
+            ..GuardParams::default()
+        };
+        let cmd = DiffTwist { v: 0.0, w: 0.5 };
+        let at = |turn_to| {
+            let b = Bounded::new(None);
+            guard_aimed(
+                Aimed { cmd, turn_to },
+                Pose2::default(),
+                Some(&crop),
+                0,
+                &[],
+                &b,
+                &p,
+            )
+            .1
+        };
+        assert_eq!(at(None), Verdict::Stopped(StopReason::TurnBlocked));
+        assert_eq!(
+            at(Some(0.05)),
+            Verdict::Admit,
+            "a short trim is judged on its arc"
+        );
+        for to in [f64::NAN, f64::INFINITY] {
+            assert_eq!(
+                at(Some(to)),
+                Verdict::Stopped(StopReason::TurnBlocked),
+                "turn_to {to}"
+            );
+        }
     }
 }

@@ -14,19 +14,21 @@ Guarantees: no costmap or an old one stops the base; the outline is swept over t
 and an occupied cell on it stops or slows; a keep-out is checked before cost; a turn in place with an
 occupied cell in the swept area is blocked.
 
-Precondition: the inputs are finite. The guard does not screen them. A NaN twist or pose is
-admitted unchanged: the sweep runs one sample and finds no cell under a NaN position. An infinite
-twist makes the sweep's sample count `usize::MAX`, so the call never returns. `nav-py` raises
-`ValueError` first, and the MCP server takes only goals. A Rust caller feeding `guard`,
-`Sim::step_with` or `Sim::teleop` from a policy, a network or a parser must check
-`is_finite()` itself.
+Non-finite input: a twist, a pose or a turn target (`Aimed::turn_to`) that is not finite, and a
+sweep longer than 10 000 samples (an absurd twist, an infinite or NaN stop time, a zero or NaN
+`sample_s`), are stopped as `StopReason::Collision`; a non-finite turn target is no target, so the
+turn is judged on the corner circle. A zero twist is admitted whatever the pose: it moves nothing.
+The parameters themselves are not validated: a negative `sample_s` is the caller's error.
+`nav-py` raises `ValueError` before the stack sees a non-finite number, and the MCP server takes
+only goals.
 
 Never:
 - send a twist to a base, the mux or the sim without the guard (including operator, learned and caller twists);
 - widen a threshold or skip a check to make a test pass;
 - renumber frozen codes (`state`, `planner`, `costmap`, `zones`).
 
-Check a change with a mutation: alter the stop distance or the lethal check in `planner.rs` / `guard.rs`
-(for example, make the sweep one step shorter), run `cargo test --workspace`, and require a failure.
+Check a change with a mutation: alter the stop distance or the lethal check in `guard.rs`,
+`planner/astar.rs` or `planner/check.rs` (for example, make the sweep one step shorter), run
+`cargo test --workspace`, and require a failure.
 If every test stays green, add the missing test before you keep the change. Restore the mutation.
 Then run the nav-gates checks and `just bench` (decision hash unchanged).

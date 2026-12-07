@@ -16,7 +16,8 @@ and the footprint. A learned controller implements the trait and returns a `Cont
 `LocalController` is a closed enum (`Rpp`, `Mppi`) so the built-in tick stays a `match`. A custom
 variant is added only if it costs nothing on those two; otherwise it is the first planned API change.
 Until then, run a custom controller by calling `Controller::step` yourself, or through the simulator's
-`Sim::step_with`, which guards the twist you pass.
+`Sim::step_with`, which guards the twist you pass. `crates/nav-rs/examples/custom_controller.rs`
+does both: its own `Controller`, stepped by hand, each twist through `Sim::step_with`.
 
 ## Learned planner or cost
 
@@ -34,8 +35,8 @@ Image or VLA to twist policies skip the planner and the controller. They do not 
 the policy's twist is passed to `guard::guard_aimed` with the current crop and keep-outs, and the
 result goes to the mux. A policy that is stopped should be told (`note_stopped`-style) so it does not
 integrate a command that never ran. There is no API that sends a policy twist to a base unguarded.
-The guard assumes finite input. Check a learned policy's output with `is_finite()` before the
-guard sees it: a NaN passes the guard, and an infinity hangs it (see the nav-safety skill).
+The guard stops a twist that is not finite; a policy should still check its own output, because
+a stop every tick is a policy that does nothing.
 
 ## Python bridge
 

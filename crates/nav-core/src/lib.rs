@@ -1,3 +1,7 @@
+#![doc = include_str!("../README.md")]
+//!
+//! ## API map
+//!
 //! The vocabulary the navigation crates share: the SE(2) [`Pose2`], the body [`Twist2`], the
 //! exact exponential step between them, [`wrap_pi`], the row-major [`Grid`] and the grid cell
 //! encoding ([`cells`]).

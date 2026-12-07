@@ -256,6 +256,12 @@ impl Sim {
         &self.crop
     }
 
+    /// The controller following the goal, for inspection: under MPPI,
+    /// `LocalController::Mppi(m)` gives `m.mppi.rollouts()`.
+    pub fn controller(&self) -> &LocalController {
+        &self.controller
+    }
+
     /// Seconds simulated so far.
     pub fn time_s(&self) -> f64 {
         self.ticks as f64 * self.params.dt_s
@@ -464,14 +470,7 @@ impl Sim {
 mod tests {
     use super::*;
     use crate::guard::StopReason;
-
-    fn pose(x_m: f64, y_m: f64, deg: f64) -> Pose2 {
-        Pose2 {
-            x_m,
-            y_m,
-            theta_rad: deg.to_radians(),
-        }
-    }
+    use crate::test_support::pose;
 
     fn open_floor() -> Sim {
         Sim::new(
