@@ -1,0 +1,179 @@
+# Pinned third-party assets: fetched by `python -m agentic_sim.fetch_assets`, verified, never
+# committed. ATTRIBUTION.md is generated from this table (`--write-attribution`) and a test checks
+# that it is in sync. Integrity: `sha256` of the downloaded bytes, or `git_sha1` (the git blob id,
+# sha1 of "blob <len>\0" + bytes) for single files served from a pinned git revision.
+# `pin = "pending"`: the hash is filled on the first fetch with `--pin` (non-default assets only).
+# `publishable = false`: may be fetched and run, but nothing made from it goes under docs/media.
+
+licence_allow = ["MIT", "BSD-3-Clause", "Apache-2.0", "CC0-1.0", "CC-BY-4.0"]
+
+[[asset]]
+id = "go2w"
+kind = "robot"
+default = true
+title = "Unitree Go2-W model"
+licence = "BSD-3-Clause"
+source = "https://github.com/unitreerobotics/unitree_mujoco"
+rev = "1eb6642e3f3fdfb7fb13a9794fd6a2dd93ea0e7d"
+base_url = "https://raw.githubusercontent.com/unitreerobotics/unitree_mujoco/1eb6642e3f3fdfb7fb13a9794fd6a2dd93ea0e7d/unitree_robots/go2w/"
+attribution = "Unitree Go2-W model (c) Unitree Robotics, BSD-3-Clause, from unitree_mujoco."
+publishable = true
+model = "go2w.xml"
+
+[[asset.file]]
+path = "go2w.xml"
+bytes = 16920
+git_sha1 = "88b7dbe2f6ca775a60cb1ddb2e4c2f1ee9573c5a"
+
+[[asset.file]]
+path = "assets/base_0.obj"
+bytes = 1330465
+git_sha1 = "f2e688236f56bd2738468a213ea61fd2f69baf0b"
+
+[[asset.file]]
+path = "assets/base_1.obj"
+bytes = 811791
+git_sha1 = "e9a44eb668902b7f934f8328e4d33c6e38df8db9"
+
+[[asset.file]]
+path = "assets/base_2.obj"
+bytes = 294090
+git_sha1 = "bc661591f01c760072cb9f3fb6d80b2545bb1d53"
+
+[[asset.file]]
+path = "assets/base_3.obj"
+bytes = 379093
+git_sha1 = "5c98393efeb90c26bef36279e000d738dff8ff9d"
+
+[[asset.file]]
+path = "assets/base_4.obj"
+bytes = 7776234
+git_sha1 = "1f45bc4fa84604cd8e69124084805104b96be188"
+
+[[asset.file]]
+path = "assets/calf.stl"
+bytes = 2247484
+git_sha1 = "fe01c01a5bb1a2d72c22df0385dd81ad5ff384d8"
+
+[[asset.file]]
+path = "assets/calf_mirror.stl"
+bytes = 1652384
+git_sha1 = "6630244de8b12628730a0783be142db526415167"
+
+[[asset.file]]
+path = "assets/calf_mirror_0.obj"
+bytes = 876538
+git_sha1 = "710bbe9ee5190e182e31730acb0e9ec6ed4c87db"
+
+[[asset.file]]
+path = "assets/calf_mirror_1.obj"
+bytes = 327261
+git_sha1 = "6b27378a4e44d27bf974ec7ba311f5725c4dc2da"
+
+[[asset.file]]
+path = "assets/foot.obj"
+bytes = 1144729
+git_sha1 = "edc559eeb5b385e3df55573074e35ce1ef227a46"
+
+[[asset.file]]
+path = "assets/hip_0.obj"
+bytes = 2863864
+git_sha1 = "551f12437a92cf72206aa56dca412c88220b6c4a"
+
+[[asset.file]]
+path = "assets/hip_1.obj"
+bytes = 2767918
+git_sha1 = "ed2bebfc4c2febfef45a1c67c40397964a6df6e4"
+
+[[asset.file]]
+path = "assets/thigh_0.obj"
+bytes = 2841868
+git_sha1 = "0b99756ffd7d3391abeff66fc510a1ae7c5a4c8b"
+
+[[asset.file]]
+path = "assets/thigh_1.obj"
+bytes = 1491320
+git_sha1 = "5005be1de988534d0f4b94ec51eaf1ff41ba7970"
+
+[[asset.file]]
+path = "assets/thigh_mirror_0.obj"
+bytes = 2817674
+git_sha1 = "7c2fd2ce44ed9e4f1d550ca1847c7c9e58f91be1"
+
+[[asset.file]]
+path = "assets/thigh_mirror_1.obj"
+bytes = 1482261
+git_sha1 = "fb7e0b4963b9889fe6b1127bbca03844163b1bc7"
+
+[[asset.file]]
+path = "assets/wheel.stl"
+bytes = 906584
+git_sha1 = "d9ebc78140b027eeab203523c92d3e7ace0c0ef0"
+
+[[asset]]
+id = "reachy-mini"
+kind = "robot"
+default = false
+title = "Reachy Mini model"
+licence = "Apache-2.0"
+licence_note = "the package is Apache-2.0; its README puts the hardware design files under CC BY-NC-SA, and the meshes derive from that CAD: unclear, so not publishable until the vendor confirms the simulation meshes"
+source = "https://github.com/pollen-robotics/reachy_mini"
+rev = "206b4956d33bbec52848421b318828db9bc0bf0f"
+url = "https://files.pythonhosted.org/packages/5f/f0/28e6d5ceed90a6d487fa8516d23f97a69be6be465c8ed25ad7cadb873d55/reachy_mini-1.15.1-py3-none-any.whl"
+bytes = 21527574
+sha256 = "b15f1a6a4d3963f1c4403792e834c495e2d9fe3c4c3b09838d5b99ce8d5e9351"
+archive = "zip"
+members = ["reachy_mini/descriptions/reachy_mini/mjcf/reachy_mini.xml", "reachy_mini/descriptions/reachy_mini/mjcf/assets/*.stl"]
+model = "reachy_mini/descriptions/reachy_mini/mjcf/reachy_mini.xml"
+attribution = "Reachy Mini model (c) Pollen Robotics, from the reachy_mini package (Apache-2.0; hardware design files CC BY-NC-SA)."
+publishable = false
+
+[[asset]]
+id = "neverwhere-hurdle-226"
+kind = "scene"
+default = true
+title = "Neverwhere scene hurdle_226_blue_carpet_v3"
+licence = "MIT"
+source = "https://huggingface.co/datasets/ziyc/neverwhere"
+rev = "1df3d0d24d42676692c9ab3431e5760615b7e71e"
+url = "https://huggingface.co/datasets/ziyc/neverwhere/resolve/1df3d0d24d42676692c9ab3431e5760615b7e71e/scenes/hurdle_226_blue_carpet_v3.zip"
+bytes = 198253978
+sha256 = "b36604d74cf4b73309f2620ac96e5222dd00190bc032f68a8a5ec538eeff136a"
+archive = "zip"
+members = ["*3dgs/model.pt", "*3dgs/model.splat", "*geometry/collision_mesh.obj", "*geometry/collision_tf.json"]
+attribution = "Scene from the Neverwhere Visual Parkour Benchmark Suite (Chen et al., IROS 2026), MIT."
+publishable = true
+
+[[asset]]
+id = "mipnerf360-room"
+kind = "scene"
+default = false
+title = "mip-NeRF 360 scene room"
+licence = "CC-BY-4.0"
+licence_note = "stated by the dataset authors on a later project page, not on the dataset page itself: accept the provenance before publishing"
+source = "https://jonbarron.info/mipnerf360"
+url = "https://storage.googleapis.com/gresearch/refraw360/360_v2.zip"
+bytes = 12535427936
+pin = "pending"
+md5_base64 = "zvLvOurwwGLb5lEwvCSYcA=="
+archive = "zip"
+members = ["room/*"]
+attribution = "Scene room from the mip-NeRF 360 dataset (Barron et al., CVPR 2022), CC BY 4.0; Gaussian splat trained by this project with gsplat."
+publishable = false
+
+[[asset]]
+id = "nurec-lounge"
+kind = "scene"
+default = false
+title = "PhysicalAI-Robotics-NuRec scene zh_lounge"
+licence = "CC-BY-4.0"
+licence_note = "gated: the gate's own terms must be read and accepted, HF_TOKEN set"
+source = "https://huggingface.co/datasets/nvidia/PhysicalAI-Robotics-NuRec"
+rev = "eadf6816a63fd5b2a66cc1066b5369b6bd44ae06"
+url = "https://huggingface.co/datasets/nvidia/PhysicalAI-Robotics-NuRec/resolve/eadf6816a63fd5b2a66cc1066b5369b6bd44ae06/zh_lounge/colmap/images.zip"
+pin = "pending"
+gated = true
+archive = "zip"
+members = ["*"]
+attribution = "Scene from NVIDIA PhysicalAI-Robotics-NuRec, CC BY 4.0; splat trained by this project."
+publishable = false

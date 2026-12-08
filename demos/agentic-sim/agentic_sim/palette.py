@@ -1,0 +1,75 @@
+"""The palette of the repository's media renderer, index for index (`tools/media/src/palette.rs`),
+as integer tuples. A test parses the Rust file and compares, so the two never drift."""
+
+from __future__ import annotations
+
+CLEAR = 0
+FLOOR = 1
+COST_1 = 2
+INSCRIBED = 8
+WALL = 9
+UNKNOWN = 10
+PLAN = 11
+ROLLOUT = 12
+ROLLOUT_HIT = 13
+BEST = 14
+TRAIL = 15
+ADMIT = 16
+SLOWED = 17
+STOPPED = 18
+GOAL = 19
+GHOST = 20
+ZONE = 21
+ZONE_EDGE = 22
+FRONTIER = 23
+RING = 24
+INK = 25
+GUTTER = 26
+
+PALETTE: tuple[tuple[int, int, int], ...] = (
+    (0x00, 0x00, 0x00),  # CLEAR
+    (0xF7, 0xF5, 0xF0),  # FLOOR
+    (0xF0, 0xEC, 0xE3),  # COST_1
+    (0xE8, 0xE0, 0xD2),  # COST_2
+    (0xDF, 0xD3, 0xBF),  # COST_3
+    (0xD6, 0xC6, 0xAC),  # COST_4
+    (0xCD, 0xB9, 0x99),  # COST_5
+    (0xC4, 0xAC, 0x86),  # COST_6
+    (0xB9, 0x8F, 0x5E),  # INSCRIBED
+    (0x2B, 0x2B, 0x2B),  # WALL
+    (0x9A, 0xA3, 0xAD),  # UNKNOWN
+    (0x1F, 0x6F, 0xEB),  # PLAN
+    (0x9C, 0xC4, 0xF5),  # ROLLOUT
+    (0xF2, 0xB8, 0xB5),  # ROLLOUT_HIT
+    (0x0B, 0x8A, 0x5B),  # BEST
+    (0x6B, 0x72, 0x80),  # TRAIL
+    (0x1A, 0x7F, 0x37),  # ADMIT
+    (0xD4, 0xA0, 0x17),  # SLOWED
+    (0xD1, 0x24, 0x2F),  # STOPPED
+    (0x82, 0x50, 0xDF),  # GOAL
+    (0xE8, 0xA0, 0xA6),  # GHOST
+    (0xF5, 0xC2, 0xC7),  # ZONE
+    (0xB4, 0x23, 0x2C),  # ZONE_EDGE
+    (0xE3, 0x62, 0x09),  # FRONTIER
+    (0xB8, 0xC0, 0xCC),  # RING
+    (0x24, 0x29, 0x2F),  # INK
+    (0xFF, 0xFF, 0xFF),  # GUTTER
+    (0x00, 0x00, 0x00),
+    (0x00, 0x00, 0x00),
+    (0x00, 0x00, 0x00),
+    (0x00, 0x00, 0x00),
+    (0x00, 0x00, 0x00),
+)
+
+
+def shade(cost: int) -> int:
+    """The palette band of a cost cell."""
+    if cost == 0:
+        return FLOOR
+    if cost <= 252:
+        return COST_1 + min(5, cost // 42)
+    return {253: INSCRIBED, 254: WALL}.get(cost, UNKNOWN)
+
+
+def rgb(index: int) -> tuple[int, int, int]:
+    return PALETTE[index]
