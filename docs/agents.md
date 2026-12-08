@@ -11,7 +11,7 @@ backend, the kinematic simulator in `nav_rs::sim`, running through the navigator
 `OnBlock::Ask`, on a synthetic or loaded map. The binary is `nav-mcp` (`cargo run -p nav-mcp`, no
 flags); a session starts on the `empty` room. `load_map` takes `empty`, `wall` (no way round it),
 `doorway` (a 1.4 m gap) or `rooms` (two rooms with walls all round, the map a scan can be
-localised in), or the path of a `.pgm` image (with `resolution_m` and `origin`) or a `.json`
+localised in), or the file name, in the directory `NAV_MCP_DATA_DIR` names, of a `.pgm` image (with `resolution_m` and `origin`) or a `.json`
 occupancy grid (`width`, `height`, `resolution`, `origin`, `data`, -1 unknown, above 50
 occupied), at most 25 million cells. `set_keepouts` paints discs as occupied floor, so the
 planner and the guard both honour them; `speed_zones_set` gives polygons a top speed the guard

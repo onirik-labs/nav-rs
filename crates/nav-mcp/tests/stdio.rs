@@ -10,8 +10,12 @@ use tokio::process::Command;
 type Client = RunningService<RoleClient, ()>;
 
 async fn connect() -> Client {
+    connect_with(|_| {}).await
+}
+
+async fn connect_with(configure: impl FnOnce(&mut Command)) -> Client {
     let transport =
-        TokioChildProcess::new(Command::new(env!("CARGO_BIN_EXE_nav-mcp")).configure(|_| {}))
+        TokioChildProcess::new(Command::new(env!("CARGO_BIN_EXE_nav-mcp")).configure(configure))
             .expect("nav-mcp starts");
     ().serve(transport).await.expect("MCP handshake")
 }
@@ -289,7 +293,13 @@ async fn a_place_is_named_listed_and_driven_to_by_name() {
 
 #[tokio::test]
 async fn places_are_saved_and_loaded_through_a_file() {
-    let c = connect().await;
+    let dir = std::env::temp_dir().join(format!("places-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let data = dir.clone();
+    let c = connect_with(move |cmd| {
+        cmd.env("NAV_MCP_DATA_DIR", &data);
+    })
+    .await;
     call(
         &c,
         "places_set",
@@ -297,10 +307,7 @@ async fn places_are_saved_and_loaded_through_a_file() {
     )
     .await
     .unwrap();
-    let dir = std::env::temp_dir().join(format!("places-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let file = dir.join("places.json");
-    let path = file.to_str().unwrap();
+    let path = "places.json";
     let saved = call(&c, "places_save", json!({ "path": path }))
         .await
         .unwrap();
@@ -317,6 +324,63 @@ async fn places_are_saved_and_loaded_through_a_file() {
     let left: Vec<_> = std::fs::read_dir(&dir).unwrap().collect();
     assert_eq!(left.len(), 1, "no temporary file is left");
     std::fs::remove_dir_all(&dir).unwrap();
+    c.cancel().await.expect("the session closes");
+}
+
+#[tokio::test]
+async fn file_tools_take_only_bare_names_in_the_data_directory() {
+    let dir = std::env::temp_dir().join(format!("data-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let data = dir.clone();
+    let c = connect_with(move |cmd| {
+        cmd.env("NAV_MCP_DATA_DIR", &data);
+    })
+    .await;
+    let outside = std::env::temp_dir().join(format!("outside-{}.json", std::process::id()));
+    for bad in [
+        outside.to_str().unwrap(),
+        "../escape.json",
+        "sub/places.json",
+        ".hidden.json",
+        "places.txt",
+        "",
+    ] {
+        let err = call(&c, "places_save", json!({ "path": bad })).await;
+        assert!(err.is_err(), "{bad:?} was accepted: {err:?}");
+        assert!(
+            call(&c, "places_load", json!({ "path": bad }))
+                .await
+                .is_err(),
+            "{bad:?}"
+        );
+    }
+    assert!(
+        !outside.exists(),
+        "nothing was written outside the data directory"
+    );
+    assert!(
+        call(&c, "load_map", json!({ "map": "/etc/hostname.json" }))
+            .await
+            .is_err()
+    );
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&outside, dir.join("link.json")).unwrap();
+        let err = call(&c, "places_save", json!({ "path": "link.json" })).await;
+        assert!(err.is_err(), "a link was followed: {err:?}");
+        assert!(!outside.exists());
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+    c.cancel().await.expect("the session closes");
+}
+
+#[tokio::test]
+async fn file_tools_are_off_without_a_data_directory() {
+    let c = connect().await;
+    let err = call(&c, "places_save", json!({ "path": "places.json" }))
+        .await
+        .unwrap_err();
+    assert!(err.contains("NAV_MCP_DATA_DIR"), "{err}");
     c.cancel().await.expect("the session closes");
 }
 
