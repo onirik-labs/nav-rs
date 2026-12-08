@@ -25,6 +25,7 @@ class FakePhysics:
     def __init__(self, occupied: np.ndarray, res: float, origin: Sequence[float], start: Sequence[float],
                  radius: float = 0.2, wheel_radius: float = 0.05, half_track: float = 0.13, dt_phys: float = 0.002):
         self.occ = occupied.astype(bool).copy()
+        self.occ_base = self.occ.copy()
         self.res, self.origin = res, tuple(origin)
         self.pose = tuple(map(float, start))
         self.radius, self.r, self.ht = radius, wheel_radius, half_track
@@ -95,8 +96,16 @@ class FakePhysics:
         cy = self.origin[1] + (ys + 0.5) * self.res - y
         u = cx * math.cos(yaw) + cy * math.sin(yaw)
         v = -cx * math.sin(yaw) + cy * math.cos(yaw)
-        self.occ |= (np.abs(u) <= length / 2) & (np.abs(v) <= thick / 2)
-        self.props.append({"kind": kind, "x": x, "y": y, "yaw": yaw, "length": length})
+        mask = (np.abs(u) <= length / 2) & (np.abs(v) <= thick / 2)
+        self.occ |= mask
+        self.props.append({"kind": kind, "x": x, "y": y, "yaw": yaw, "length": length, "mask": mask})
+
+    def lift_prop(self, kind: str) -> None:
+        self.props = [q for q in self.props if q["kind"] != kind]
+        self.occ = self.occ_base.copy()
+        for q in self.props:
+            self.occ |= q["mask"]
+        self.lifted = getattr(self, "lifted", []) + [kind]
 
     def look(self, pan: float, tilt: Optional[float]) -> tuple[float, float]:
         self.pan = max(-2.6, min(2.6, pan))

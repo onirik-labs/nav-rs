@@ -57,6 +57,8 @@ class Physics(Protocol):
 
     def drop_prop(self, kind: str, x: float, y: float, yaw: float, length: Optional[float] = None) -> None: ...
 
+    def lift_prop(self, kind: str) -> None: ...
+
     def look(self, pan: float, tilt: Optional[float]) -> tuple[float, float]: ...
 
     def look_state(self) -> tuple[float, float]: ...
@@ -353,6 +355,7 @@ class MujocoPhysics:  # pragma: no cover - needs mujoco
             if b >= 0:
                 g = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_GEOM, name + "_geom")
                 self.props[name] = (m.jnt_qposadr[m.body_jntadr[b]], m.jnt_dofadr[m.body_jntadr[b]], g)
+        self.parked = {name: self.data.qpos[q : q + 7].copy() for name, (q, _, _) in self.props.items()}
         self.contact_force_n = contact_force_n
         self._force = np.zeros(6)
 
@@ -399,10 +402,19 @@ class MujocoPhysics:  # pragma: no cover - needs mujoco
             m.geom_size[g, 0] = length / 2.0
             m.geom_rbound[g] = float(np.linalg.norm(m.geom_size[g]))
         h = float(m.geom_size[g, 2])
-        self.data.qpos[qadr : qadr + 3] = (x, y, 0.8 + h)
+        # 0.3 m, not the spec's 0.8: from 0.8 m a barrier shorter than its gap bounces off the
+        # box edges and lands on its side, 0.25 m tall, under the 0.30 m scan plane.
+        self.data.qpos[qadr : qadr + 3] = (x, y, 0.3 + h)
         self.data.qpos[qadr + 3 : qadr + 7] = (math.cos(yaw / 2), 0, 0, math.sin(yaw / 2))
         self.data.qvel[dadr : dadr + 6] = 0.0
         self.mj.mj_forward(m, self.data)
+
+    def lift_prop(self, kind: str) -> None:
+        name = "prop_box" if kind == "box" else "prop_barrier"
+        qadr, dadr, _ = self.props[name]
+        self.data.qpos[qadr : qadr + 7] = self.parked[name]
+        self.data.qvel[dadr : dadr + 6] = 0.0
+        self.mj.mj_forward(self.model, self.data)
 
     def look(self, pan: float, tilt: Optional[float]) -> tuple[float, float]:
         return self.robot.look(pan, tilt)

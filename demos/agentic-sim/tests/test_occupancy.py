@@ -74,3 +74,14 @@ def test_grid_spec_round_trip():
     ix, iy = spec.cell(np.array([0.33]), np.array([0.71]))
     cx, cy = spec.centre(ix, iy)
     assert abs(cx[0] - 0.33) <= 0.05 and abs(cy[0] - 0.71) <= 0.05
+
+
+def test_tolerant_iou():
+    a = np.zeros((40, 40), dtype=bool)
+    a[10:30, 10:12] = True
+    fringe = occ.dilate(a, 1)  # the same wall seen a cell thicker: strict IoU 0.36
+    assert occ.iou(a, fringe) < 0.5
+    assert occ.tolerant_iou(a, fringe, 1) == 1.0
+    shifted = np.roll(a, 3, axis=1)  # a frame error of three cells
+    assert occ.tolerant_iou(a, shifted, 1) < 0.6
+    assert occ.tolerant_iou(np.zeros_like(a), np.zeros_like(a)) == 1.0

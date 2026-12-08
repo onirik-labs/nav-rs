@@ -101,7 +101,7 @@ demo-setup:
     uv pip install --python {{demo_py}} -r demos/agentic-sim/pyproject.toml --extra sim --extra render --extra agent --extra test
     uv pip install --python {{demo_py}} "maturin>=1.9.4,<2"
     {{demo_home}}/venv/bin/maturin build --release -m crates/nav-py/Cargo.toml -i {{demo_py}} -o {{demo_home}}/wheels
-    uv pip install --python {{demo_py}} --reinstall --no-index --find-links {{demo_home}}/wheels nav-rs
+    uv pip install --python {{demo_py}} --reinstall-package nav-rs --no-index --find-links {{demo_home}}/wheels nav-rs
 
 # Download the pinned assets through the licence gate (sha256 / git blob checks).
 demo-fetch:

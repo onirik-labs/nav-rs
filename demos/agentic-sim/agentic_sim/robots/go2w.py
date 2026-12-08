@@ -28,8 +28,11 @@ LEFT, RIGHT = ("FL", "RL"), ("FR", "RR")
 @dataclass
 class Go2wParams:
     stance: tuple[float, float, float] = (0.0, 0.6088, -1.2176)  # hip, thigh, calf (rad)
-    kp_leg: float = 80.0
-    kd_leg: float = 4.0
+    # Turning in place scrubs the wheels sideways (wheelbase longer than track); the lateral wheel
+    # force bends the legs about the hips. At kp 80 a 1 rad/s spin saturates the hip motors and
+    # rolls the base over (1.6 rad); at 250 the roll peaks at 0.04 rad, no motor saturates.
+    kp_leg: float = 250.0
+    kd_leg: float = 8.0
     kv_wheel: float = 1.5
     wheel_torque: float = 15.0
     track: float = 0.284

@@ -164,10 +164,15 @@ def world_xml(rects: list[tuple[int, int, int, int]], spec, height: float = 1.2,
         cy = spec.origin[1] + (y0 + y1) / 2 * spec.res
         sub(body, "geom", name=f"wbox{k}", type="box", size=fmt((x1 - x0) * spec.res / 2, (y1 - y0) * spec.res / 2,
                                                                  height / 2),
-            pos=fmt(cx, cy, height / 2), group=GROUP_WORLD, contype=1, conaffinity=1, rgba="0 0 0 0",
+            # Opaque on purpose: mj_ray skips geoms whose alpha is 0, and the range scan must see
+            # these. The renderer hides group 1 per frame (splat.MujocoView).
+            pos=fmt(cx, cy, height / 2), group=GROUP_WORLD, contype=1, conaffinity=1, rgba="0.4 0.4 0.4 1",
             friction="1.0 0.005 0.0001")
     for name, size, mass in (("prop_box", (0.2, 0.2, 0.225), 2.0), ("prop_barrier", (barrier_max / 2, 0.125, 0.225), 4.0)):
-        b = sub(wb, "body", name=name, pos="0 0 -5")
+        # Parked resting on the floor far outside the grid and beyond scan range until dropped
+        # (below z = 0 the floor plane, a half-space, pushes them up into the world boxes).
+        park = (spec.origin[0] - 50.0 - 5.0 * len(name), spec.origin[1] - 50.0, size[2])
+        b = sub(wb, "body", name=name, pos=fmt(*park))
         sub(b, "freejoint", name=name + "_free")
         sub(b, "geom", name=name + "_geom", type="box", size=fmt(*size), mass=mass, group=GROUP_WORLD,
             contype=1, conaffinity=1, rgba="0.85 0.45 0.1 1", friction="1.0 0.005 0.0001")
@@ -232,7 +237,10 @@ def diff_base(name: str, p: DiffBaseParams = DiffBaseParams()) -> ET.Element:
             rgba="0.1 0.1 0.1 1")
     for k, x in enumerate((p.caster_x, -p.caster_x)):
         sub(base, "geom", name=f"caster{k}", type="sphere", size=fmt(p.caster_r),
-            pos=fmt(x, 0, p.caster_r - p.wheel_r), mass=p.caster_mass, friction="0.01 0.005 0.0001", group=0)
+            # priority 1: MuJoCo mixes two geoms' friction by the larger, so without it the floor's
+            # 1.0 holds the casters and the base drags (it turned at 10 % of the command).
+            pos=fmt(x, 0, p.caster_r - p.wheel_r), mass=p.caster_mass, friction="0.01 0.005 0.0001", priority=1,
+            group=0)
     riser = sub(base, "body", name="riser", pos=fmt(0, 0, top - p.wheel_r))
     sub(riser, "geom", name="riser_geom", type="cylinder", size=fmt(p.riser_r, p.riser_height_m / 2),
         pos=fmt(0, 0, p.riser_height_m / 2), mass=p.riser_mass, group=2, rgba="0.6 0.6 0.62 1")
