@@ -405,7 +405,9 @@ def build(means: np.ndarray, opacity: np.ndarray, scales: np.ndarray, frame: str
     iou_val = None
     if mesh is not None:
         mlabels = occupancy.slice_labels(spec, mesh, None, None, Bands(**{**asdict(bands), "k_obs": 1, "k_floor": 1}))
-        iou_val = round(occupancy.iou(labels == OBSTACLE, mlabels == OBSTACLE), 4)
+        # One cell of tolerance: on hurdle_226 the right frame scores 0.83 (strict IoU 0.54, the
+        # splat's fringe and floaters), a wrong Euler order 0.16.
+        iou_val = round(occupancy.tolerant_iou(labels == OBSTACLE, mlabels == OBSTACLE, 1), 4)
         if iou_val < min_iou:
             raise ValueError(f"splat and mesh obstacles overlap with IoU {iou_val} < {min_iou}: frame mismatch")
         merged = labels.copy()
@@ -476,7 +478,9 @@ def main(argv: Optional[list[str]] = None) -> int:  # pragma: no cover - GPU hos
         tf = json.loads(find_file(asset_dir, scene["transform_json"]).read_text(encoding="utf-8"))
         given = given_transform(tf)
     if scene.get("mesh"):
-        mesh = mesh_points(find_file(asset_dir, scene["mesh"]), given)
+        # The collision mesh is metric and z-up already: `given` maps the splat onto it (spec 1.3),
+        # so the mesh is sampled as it is.
+        mesh = mesh_points(find_file(asset_dir, scene["mesh"]))
     bands = Bands(**scene.get("bands", {}))
     w = build(g.means, g.opacity, g.scales, scene["frame"], given, a.scale or scene.get("scale"),
               scene.get("assumed_ceiling_m", 2.6), mesh, bands, scene.get("res", 0.05), scene.get("start"))

@@ -47,7 +47,7 @@ def test_barrier_spans_a_corridor_and_keeps_away_from_the_robot():
     d = events.narrowest_cross_section(lab, spec, path, robot, 0.2)
     assert d is not None and d.kind == "barrier"
     assert d.width_m == pytest.approx(1.0, abs=0.1)
-    assert d.length == pytest.approx(d.width_m + 0.1, abs=1e-9)
+    assert d.length == pytest.approx(d.width_m - 0.1, abs=1e-9)  # shorter than the gap: it falls to the floor
     assert 1.0 - 1e-9 <= d.x - robot[0] <= 2.5 + 1e-9
     assert abs(math.cos(d.yaw)) < 1e-6  # across the path
 
@@ -76,6 +76,24 @@ def test_e1_fires_on_the_first_leg_and_e2_after(tmp_path):
     kinds = [r["kind"] for r in logmod.read(tmp_path / "log.jsonl") if r["type"] == "event"]
     assert kinds.index("prop_drop") < kinds.index("slip_start")
     assert kinds.count("prop_drop") == 1
+
+
+def test_barrier_is_lifted_after_the_first_leg(tmp_path):
+    lab, spec = labels_room()
+    eng = events.EventEngine(lab, spec, events.EventParams(e2_after_s=3.0, lift_after_s=40.0))
+    s, phys, nav = fake_session(tmp_path, events=eng)
+    tb = Toolbox(s)
+    assert tb.call("places_set", {"name": "far", "x": 2.0, "y": -2.0}).ok
+    assert tb.call("mission_start", {"legs": [{"place": "far"}]}).ok
+    for _ in range(12):
+        tb.call("step_sim", {"seconds": 5})
+        if eng.lifted:
+            break
+    assert eng.e1_fired_t is not None and eng.lifted and not phys.props
+    assert not phys.occ[~phys.occ_base].any()
+    s.log.close()
+    kinds = [r["kind"] for r in logmod.read(tmp_path / "log.jsonl") if r["type"] == "event"]
+    assert kinds.index("prop_drop") < kinds.index("prop_lifted")
 
 
 def test_e1_is_not_armed_by_a_plain_goal_early(tmp_path):
