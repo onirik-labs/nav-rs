@@ -11,8 +11,8 @@ use nav_core::cells::{CLEARED_LOGIT, GRID_UNKNOWN, is_occupied};
 use crate::{Grid, Pose2};
 
 /// What [`decode`] writes for an occupied cell and for a free one: the weakest logit of each.
-pub const OCCUPIED: i8 = 1;
-pub const FREE: i8 = CLEARED_LOGIT;
+pub const OCCUPIED_CELL: i8 = 1;
+pub const FREE_CELL: i8 = CLEARED_LOGIT;
 /// Frontier groups kept (largest first) and how far from a centroid its goal may be, metres.
 pub const MAX_FRONTIERS: usize = 12;
 pub const FRONTIER_REACH_M: f64 = 1.5;
@@ -23,7 +23,7 @@ pub fn is_free(c: i8) -> bool {
 }
 
 /// A `nav_msgs/OccupancyGrid`'s cells into a logit grid: `-1` is unknown, above 50 occupied
-/// ([`OCCUPIED`]), the rest free ([`FREE`]). The costmap reads the same three classes.
+/// ([`OCCUPIED_CELL`]), the rest free ([`FREE_CELL`]). The costmap reads the same three classes.
 pub fn decode(
     w: u32,
     h: u32,
@@ -46,8 +46,8 @@ pub fn decode(
         .iter()
         .map(|&v| match v {
             -1 => GRID_UNKNOWN,
-            51..=127 => OCCUPIED,
-            _ => FREE,
+            51..=127 => OCCUPIED_CELL,
+            _ => FREE_CELL,
         })
         .collect();
     Ok(Grid {
@@ -200,6 +200,11 @@ pub fn frontiers(g: &Grid<i8>, from: Pose2, clearance: f64, min_cells: usize) ->
             });
             let (x, y) = (sx / n, sy / n);
             let (gx, gy) = nearest_free(g, x, y, clearance, FRONTIER_REACH_M)?;
+            let from_base = |p: &(f64, f64)| (p.0 - from.x_m).hypot(p.1 - from.y_m);
+            let nearest = group
+                .iter()
+                .map(|&i| g.center(i % w, i / w))
+                .min_by(|a, b| from_base(a).total_cmp(&from_base(b)))?;
             Some(Frontier {
                 x,
                 y,
@@ -210,6 +215,7 @@ pub fn frontiers(g: &Grid<i8>, from: Pose2, clearance: f64, min_cells: usize) ->
                     theta_rad: (y - gy).atan2(x - gx),
                 },
                 distance_m: (gx - from.x_m).hypot(gy - from.y_m),
+                nearest,
             })
         })
         .take(MAX_FRONTIERS)
@@ -220,12 +226,9 @@ pub fn frontiers(g: &Grid<i8>, from: Pose2, clearance: f64, min_cells: usize) ->
 
 /// Metres of `path` (a polyline) that run over unknown or off-grid space, sampled at half a cell.
 pub fn unknown_m(g: &Grid<i8>, path: &[(f64, f64)]) -> f64 {
-    unknown_along(g, path, g.res / 2.0)
-}
-
-/// Metres of `path` over unknown or off-grid cells of `g`: each segment cut into equal pieces no
-/// longer than `step`, a piece counted whole when its midpoint is unknown.
-pub(crate) fn unknown_along(g: &Grid<i8>, path: &[(f64, f64)], step: f64) -> f64 {
+    // Each segment is cut into equal pieces of at most half a cell, a piece counted whole
+    // when its midpoint is unknown.
+    let step = g.res / 2.0;
     let mut total = 0.0;
     for seg in path.windows(2) {
         let (a, b) = (seg[0], seg[1]);
@@ -257,6 +260,54 @@ pub struct Frontier {
     pub goal: Pose2,
     /// From the base to the goal, straight line.
     pub distance_m: f64,
+    /// The frontier cell nearest the base (the first of equals in scan order).
+    pub nearest: (f64, f64),
+}
+
+/// A goal beside the frontier's nearest cell instead of its centroid: the nearest spot with
+/// `clearance` observed free within [`FRONTIER_REACH_M`] of [`Frontier::nearest`], facing it.
+pub fn approach_goal(g: &Grid<i8>, f: &Frontier, clearance: f64) -> Option<Pose2> {
+    let (nx, ny) = f.nearest;
+    let (gx, gy) = nearest_free(g, nx, ny, clearance, FRONTIER_REACH_M)?;
+    Some(Pose2 {
+        x_m: gx,
+        y_m: gy,
+        theta_rad: (ny - gy).atan2(nx - gx),
+    })
+}
+
+/// Goals worth setting, nearest frontier first: each frontier's own goal, or its
+/// [`approach_goal`] when the own goal is within `reached_m` of `from` or of a point in `skip`; a
+/// frontier with neither is left out. `skip` is where earlier goals ended without one new cell.
+///
+/// At a short sight a frontier's own goal (the free spot nearest its centroid) can be where the
+/// base already stands: set again, it is reached at once and opens nothing. This picks the spot
+/// beside the frontier's nearest edge instead, or moves on.
+pub fn next_goals(
+    g: &Grid<i8>,
+    from: Pose2,
+    clearance: f64,
+    min_cells: usize,
+    reached_m: f64,
+    skip: &[(f64, f64)],
+) -> Vec<Pose2> {
+    let worth = |p: Pose2| {
+        (p.x_m - from.x_m).hypot(p.y_m - from.y_m) > reached_m
+            && !skip
+                .iter()
+                .any(|s| (s.0 - p.x_m).hypot(s.1 - p.y_m) <= reached_m)
+    };
+    let mut out = Vec::new();
+    for f in frontiers(g, from, clearance, min_cells) {
+        if worth(f.goal) {
+            out.push(f.goal);
+        } else if let Some(a) = approach_goal(g, &f, clearance)
+            && worth(a)
+        {
+            out.push(a);
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -283,9 +334,12 @@ mod tests {
     #[test]
     fn the_wire_decodes_unknown_occupied_and_free() {
         let g = decode(3, 1, 0.05, (0.0, 0.0), &[-1, 51, 50]).unwrap();
-        assert_eq!(g.data, vec![GRID_UNKNOWN, OCCUPIED, FREE]);
+        assert_eq!(g.data, vec![GRID_UNKNOWN, OCCUPIED_CELL, FREE_CELL]);
         let g = decode(4, 1, 0.05, (0.0, 0.0), &[0, 100, 127, -128]).unwrap();
-        assert_eq!(g.data, vec![FREE, OCCUPIED, OCCUPIED, FREE]);
+        assert_eq!(
+            g.data,
+            vec![FREE_CELL, OCCUPIED_CELL, OCCUPIED_CELL, FREE_CELL]
+        );
         assert!(decode(2, 2, 0.05, (0.0, 0.0), &[0; 3]).is_err());
         assert!(decode(2, 1, 0.0, (0.0, 0.0), &[0; 2]).is_err());
     }
@@ -365,6 +419,89 @@ mod tests {
     }
 
     #[test]
+    fn the_nearest_cell_is_a_cell_of_the_group_and_the_nearest_of_them() {
+        let g = half_seen();
+        let from = pose(0.5, 0.4, 0.0);
+        let f = frontiers(&g, from, 0.42, 5);
+        let (nx, ny) = f[0].nearest;
+        assert!(
+            (nx - 1.45).abs() < 1e-6 && (ny - 0.35).abs() < 1e-6,
+            "{f:?}"
+        );
+        let (ix, iy) = g.cell_of(nx, ny).unwrap();
+        assert!(is_free(g.at(ix, iy)));
+        assert_eq!(g.at(ix + 1, iy), GRID_UNKNOWN);
+        // No cell of the column is nearer.
+        for iy in 0..30 {
+            let (x, y) = g.center(14, iy);
+            assert!((x - 0.5).hypot(y - 0.4) >= (nx - 0.5).hypot(ny - 0.4));
+        }
+    }
+
+    #[test]
+    fn standing_on_a_frontier_goal_gives_the_approach_goal_and_skips_are_kept_off() {
+        let g = half_seen();
+        let f = frontiers(&g, pose(0.5, 0.4, 0.0), 0.42, 5)[0];
+        let reached_m = 0.25;
+        // The own goal ended with nothing new: the approach goal instead, beside the edge cell
+        // nearest the base.
+        let ended = [(f.goal.x_m, f.goal.y_m)];
+        let goals = next_goals(&g, pose(0.5, 0.4, 0.0), 0.42, 5, reached_m, &ended);
+        let a = approach_goal(&g, &f, 0.42).unwrap();
+        assert_eq!(goals, vec![a]);
+        assert!((a.x_m - f.goal.x_m).hypot(a.y_m - f.goal.y_m) > reached_m);
+        // Standing on the own goal it is not set again. Here the edge cell nearest the base is
+        // straight ahead, so the approach goal is that same spot and nothing is set.
+        let on = f.goal;
+        assert!(next_goals(&g, on, 0.42, 5, reached_m, &[]).is_empty());
+        assert!(known_free(&g, a.x_m, a.y_m, 0.42));
+        // Facing the nearest cell.
+        let (nx, ny) = f.nearest;
+        assert!((a.theta_rad - (ny - a.y_m).atan2(nx - a.x_m)).abs() < 1e-12);
+        // Both kept off by a skip: no goal.
+        let skip = [(f.goal.x_m, f.goal.y_m), (a.x_m, a.y_m)];
+        assert!(next_goals(&g, pose(0.5, 0.4, 0.0), 0.42, 5, reached_m, &skip).is_empty());
+        // From anywhere, never a goal within reached_m of the base or of a skip point.
+        for (k, from) in [
+            pose(0.4, 0.4, 0.0),
+            pose(0.9, 1.5, 1.0),
+            pose(1.0, 2.6, -2.0),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let skip = [(f.goal.x_m, f.goal.y_m + 0.1 * k as f64)];
+            for goal in next_goals(&g, from, 0.42, 4, reached_m, &skip) {
+                assert!((goal.x_m - from.x_m).hypot(goal.y_m - from.y_m) > reached_m);
+                assert!((goal.x_m - skip[0].0).hypot(goal.y_m - skip[0].1) > reached_m);
+            }
+        }
+    }
+
+    #[test]
+    fn standing_on_the_own_goal_of_a_ring_frontier_gives_the_approach_goal() {
+        // A 1.5 m disc of seen floor in unknown space: the frontier rings it, its centroid and
+        // its own goal are the disc's centre, where the base stands.
+        let mut g = Grid::new(0.0, 0.0, 0.1, 60, 60, GRID_UNKNOWN);
+        for iy in 0..60 {
+            for ix in 0..60 {
+                let (x, y) = g.center(ix, iy);
+                if (x - 3.0).hypot(y - 3.0) <= 1.5 {
+                    g.data[iy * 60 + ix] = FREE_CELL;
+                }
+            }
+        }
+        let base = pose(3.0, 3.0, 0.0);
+        let f = frontiers(&g, base, 0.42, 5);
+        assert_eq!(f.len(), 1, "{f:?}");
+        let own = f[0].goal;
+        assert!((own.x_m - 3.0).hypot(own.y_m - 3.0) <= 0.25, "{own:?}");
+        let a = approach_goal(&g, &f[0], 0.42).expect("a spot near the ring");
+        assert!((a.x_m - 3.0).hypot(a.y_m - 3.0) > 0.25, "{a:?}");
+        assert_eq!(next_goals(&g, base, 0.42, 5, 0.25, &[]), vec![a]);
+    }
+
+    #[test]
     fn a_polyline_has_the_sum_of_its_segment_lengths() {
         assert_eq!(path_length(&[]), 0.0);
         assert!((path_length(&[(0.0, 0.0), (3.0, 4.0), (3.0, 5.0)]) - 6.0).abs() < 1e-12);
@@ -393,7 +530,7 @@ mod tests {
         }
         logits.data[10 * 30 + 5] = 54;
         let mut decoded = decoded;
-        decoded.data[10 * 30 + 5] = OCCUPIED;
+        decoded.data[10 * 30 + 5] = OCCUPIED_CELL;
         assert_eq!(
             frontiers(&logits, pose(0.5, 1.5, 0.0), 0.42, 5),
             frontiers(&decoded, pose(0.5, 1.5, 0.0), 0.42, 5)

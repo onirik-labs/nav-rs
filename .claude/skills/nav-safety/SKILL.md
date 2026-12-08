@@ -5,25 +5,32 @@ description: Use when touching guard, collision checks in the planner, the mux, 
 
 # Safety
 
-`guard::guard` / `guard_aimed` take a proposed twist, the pose, the crop costmap, its age, keep-out
-circles, the base model and `GuardParams`. They return the twist to send and a `Verdict`
-(`Admit`, `Slowed`, `Stopped(reason)`). Reasons: `NoCostmap`, `StaleCostmap`, `Collision`,
-`TurnBlocked`, `Keepout`. A stop is `DiffTwist::ZERO`.
+`guard::guard` / `guard_aimed` / `guard_zoned` take a proposed twist, the pose, the crop costmap,
+its age, keep-out circles (and, zoned, speed zones), the base model and `GuardParams`. They return
+the twist to send and a `Verdict` (`Admit`, `Slowed`, `Limited`, `Stopped(reason)`). Reasons:
+`NoCostmap`, `StaleCostmap`, `Collision`, `TurnBlocked`, `Keepout`, `Unsweepable`. A stop is
+`DiffTwist::ZERO`. Both enums are `#[non_exhaustive]`.
 
 Guarantees: no costmap or an old one stops the base; the outline is swept over the stopping horizon
 and an occupied cell on it stops or slows; a keep-out is checked before cost; a turn in place with an
-occupied cell in the swept area is blocked.
+occupied cell in the swept area is blocked; a command whose sweep enters a speed zone has its forward
+speed held to the zone's top speed (`w` scaled with it, same curvature) before the sweep is
+judged; a turn in place is not limited.
 
 Non-finite input: a twist, a pose or a turn target (`Aimed::turn_to`) that is not finite, and a
-sweep longer than 10 000 samples (an absurd twist, an infinite or NaN stop time, a zero or NaN
-`sample_s`), are stopped as `StopReason::Collision`; a non-finite turn target is no target, so the
-turn is judged on the corner circle. A zero twist is admitted whatever the pose: it moves nothing.
-The parameters themselves are not validated: a negative `sample_s` is the caller's error.
+sweep too long to sample (an absurd twist, an infinite or NaN stop time, a zero or NaN
+`sample_s`), are stopped as `StopReason::Unsweepable`; a non-finite turn target is no target, so
+the turn is judged on the corner circle. A zero twist is admitted whatever the pose: it moves
+nothing. `GuardParams::validate` refuses a set the guard cannot use, and `SimParams::validate`
+calls it; the guard itself does not, so an unvalidated zero `sample_s` still ends in a stop.
 `nav-py` raises `ValueError` before the stack sees a non-finite number, and the MCP server takes
 only goals.
 
+The navigator proposes, the guard disposes: a host runs exactly one guard pass on each
+`Navigator::tick` proposal and tells the verdict back with `judged`.
+
 Never:
-- send a twist to a base, the mux or the sim without the guard (including operator, learned and caller twists);
+- send a twist to a base, the mux or the sim without the guard (including operator, learned, navigator and caller twists);
 - widen a threshold or skip a check to make a test pass;
 - renumber frozen codes (`state`, `planner`, `costmap`, `zones`).
 

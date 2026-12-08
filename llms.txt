@@ -1,15 +1,17 @@
 # nav-rs
 
 > A navigation stack in plain Rust: costmap, A*, regulated pure pursuit, MPPI, safety guard, goal
-> state machine, command mux, keep-out zones, frontiers, odometry and a kinematic simulator. Python
-> bindings and an MCP server. Version 0.1.x: the API is still moving; not on crates.io or PyPI yet.
+> state machine, a navigator that recovers from blocks or asks, goal checks, named places and
+> missions, keep-out and speed zones, frontiers, mapping and scan localisation, odometry and a
+> kinematic simulator. Python bindings and an MCP server. Version 0.2.x: the API is still moving;
+> not on crates.io or PyPI yet.
 
 ## Docs
 
 - [README](README.md): what it is, quick starts, examples, crate table
 - [Architecture](docs/architecture.md): data flow, feature flags, concept table for Nav2 users
 - [Learned navigation](docs/learned-navigation.md): where learned controllers, planners and policies plug in
-- [Agents](docs/agents.md): MCP server, skills
+- [Agents](docs/agents.md): MCP server (tool order, blocked goals, refusals), skills
 - [Roadmap](docs/roadmap.md): what is next
 - [Changelog](CHANGELOG.md): changes per version, removed or moved public items included
 - [AGENTS.md](AGENTS.md): layout, commands, invariants, how to add a planner or controller
@@ -17,11 +19,11 @@
 
 ## Crates
 
-- [nav-core](crates/nav-core/README.md): Pose2, Twist2, Grid, cell encoding
+- [nav-core](crates/nav-core/README.md): Pose2 and its frame algebra, Twist2, Grid, cell encoding
 - [nav-rs](crates/nav-rs/README.md): the stack
 - [nav-odometry](crates/nav-odometry/README.md): wheel kinematics and dead reckoning
 - [nav-py](crates/nav-py/README.md): Python bindings
-- [nav-mcp](crates/nav-mcp/README.md): MCP server over the simulator
+- [nav-mcp](crates/nav-mcp/README.md): MCP server over the simulator: 27 tools, none takes a velocity
 
 ## Code
 
@@ -29,7 +31,12 @@
 - [guard](crates/nav-rs/src/guard.rs): the safety envelope every command passes
 - [planner](crates/nav-rs/src/planner/mod.rs): PlanError, the Planner trait and its implementations (A* in astar.rs)
 - [mppi](crates/nav-rs/src/mppi/mod.rs): the sampling controller
-- [sim](crates/nav-rs/src/sim.rs): the closed loop
+- [navigator](crates/nav-rs/src/navigator/mod.rs): a goal's supervision and recovery; the host contract
+- [goals](crates/nav-rs/src/goals/mod.rs): check_goal and its refusals, places, missions
+- [zones](crates/nav-rs/src/zones.rs): keep-out polygons and speed zones
+- [localize](crates/nav-rs/src/localize.rs): scan matching against a map
+- [mapping](crates/nav-rs/src/mapping.rs): an occupancy grid from range scans
+- [sim](crates/nav-rs/src/sim.rs): the closed loop, plain or through the navigator
 
 ## Examples
 
@@ -38,5 +45,9 @@
 - [custom_controller](crates/nav-rs/examples/custom_controller.rs): a Controller of your own, guarded
 - [keepout_zones](crates/nav-rs/examples/keepout_zones.rs): zones and the errors that name them
 - [explore](crates/nav-rs/examples/explore.rs): frontier exploration
+- [navigator_recovery](crates/nav-rs/examples/navigator_recovery.rs): a box gone round, a wall that aborts or asks
+- [mission](crates/nav-rs/examples/mission.rs): places, a refused goal, a mission, a speed zone
+- [localize_slip](crates/nav-rs/examples/localize_slip.rs): slipping odometry corrected by scans
 - [wheel_odometry](crates/nav-odometry/examples/wheel_odometry.rs): ticks to a pose, gyro-aided heading
 - [python_controller](crates/nav-py/examples/python_controller.py): a Python callable as the controller
+- [agentic_loop](crates/nav-py/examples/agentic_loop.py): a blocked goal reported and abandoned, a goal refused

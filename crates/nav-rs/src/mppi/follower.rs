@@ -250,6 +250,11 @@ impl Controller for MppiFollower {
         self.rpp.done()
     }
 
+    /// Its rollouts are scored on the crop: it steers round a block on its own.
+    fn avoids(&self) -> bool {
+        true
+    }
+
     fn remaining(&self, pose: Pose2, path: &[(f64, f64)]) -> Vec<(f64, f64)> {
         self.rpp.remaining(pose, path)
     }

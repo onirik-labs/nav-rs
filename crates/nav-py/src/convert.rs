@@ -19,6 +19,13 @@ pyo3::create_exception!(
     "No plan: the exception `plan` and `Sim.set_goal` raise."
 );
 
+pyo3::create_exception!(
+    nav_rs,
+    GoalRefusal,
+    PyException,
+    "A goal refused before or by the planner: the exception `check_goal` raises."
+);
+
 /// `PlanError` carrying the library's stable wire code and variant name.
 pub fn plan_error(py: Python<'_>, e: nav_rs::planner::PlanError) -> PyErr {
     let err = PlanError::new_err(snake(&format!("{e:?}")));
@@ -28,6 +35,47 @@ pub fn plan_error(py: Python<'_>, e: nav_rs::planner::PlanError) -> PyErr {
     let _ = value.setattr("recoverable", e.is_recoverable());
     let _ = value.setattr("keepout", e.is_keepout());
     err
+}
+
+/// The `PlanError` a Python value names: a `PlanError` the bindings raised (its `code`), or the
+/// error's snake_case name.
+pub fn plan_error_of(obj: &Bound<'_, PyAny>) -> PyResult<nav_rs::planner::PlanError> {
+    use nav_rs::planner::PlanError as E;
+    if let Ok(code) = obj.getattr("code").and_then(|c| c.extract::<u8>()) {
+        return E::from_code(code)
+            .ok_or_else(|| value_error(format!("no plan error has code {code}")));
+    }
+    if let Ok(name) = obj.extract::<String>() {
+        return (1..=u8::MAX)
+            .filter_map(E::from_code)
+            .find(|e| snake(&format!("{e:?}")) == name)
+            .ok_or_else(|| value_error(format!("no plan error is named {name:?}")));
+    }
+    Err(value_error(
+        "error must be a PlanError the bindings raised, or a plan error's name",
+    ))
+}
+
+/// The largest time a call takes, seconds: about 290 years, far inside a `u64` of nanoseconds.
+pub const MAX_TIME_S: f64 = 9.0e9;
+
+/// `now_s` seconds as the nanoseconds the stack counts in: finite, not negative.
+pub fn now_ns(now_s: f64) -> PyResult<u64> {
+    if !(now_s.is_finite() && (0.0..=MAX_TIME_S).contains(&now_s)) {
+        return Err(value_error(format!(
+            "now_s must be finite, 0 to {MAX_TIME_S}, got {now_s}"
+        )));
+    }
+    Ok((now_s * 1e9).round() as u64)
+}
+
+/// `(state, abort reason)`: `idle`, `planning`, `following`, `succeeded`, `aborted`, `canceled`,
+/// `paused_teleop`, `blocked` or `acting`; the reason only for `aborted`.
+pub fn state_name(s: nav_rs::state::NavState) -> (String, Option<String>) {
+    match s {
+        nav_rs::state::NavState::Aborted(r) => ("aborted".into(), Some(snake(&format!("{r:?}")))),
+        s => (snake(&format!("{s:?}")), None),
+    }
 }
 
 pub fn value_error(e: impl std::fmt::Display) -> PyErr {

@@ -7,7 +7,7 @@ use crate::{Grid, Pose2, wrap};
 use super::{MppiParams, Target};
 
 /// splitmix64: decorrelates the per-sample seeds.
-fn splitmix64(mut z: u64) -> u64 {
+pub(crate) fn splitmix64(mut z: u64) -> u64 {
     z = z.wrapping_add(0x9E37_79B9_7F4A_7C15);
     z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
     z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
@@ -17,10 +17,10 @@ fn splitmix64(mut z: u64) -> u64 {
 /// xorshift64: one stream per (solve, sample), so the draw does not depend on evaluation order
 /// and the rollouts can be split across threads without changing a bit.
 #[derive(Clone, Copy, Debug)]
-pub(super) struct XorShift(u64);
+pub(crate) struct XorShift(u64);
 
 impl XorShift {
-    pub(super) fn new(seed: u64) -> Self {
+    pub(crate) fn new(seed: u64) -> Self {
         Self(splitmix64(seed) | 1)
     }
 
@@ -34,12 +34,12 @@ impl XorShift {
     }
 
     /// Uniform on `(0, 1]`.
-    pub(super) fn uniform(&mut self) -> f64 {
+    pub(crate) fn uniform(&mut self) -> f64 {
         ((self.next_u64() >> 11) + 1) as f64 / (1u64 << 53) as f64
     }
 
     /// Two independent standard normals (Box-Muller).
-    fn gauss2(&mut self) -> (f64, f64) {
+    pub(crate) fn gauss2(&mut self) -> (f64, f64) {
         let r = (-2.0 * self.uniform().ln()).sqrt();
         let a = std::f64::consts::TAU * self.uniform();
         (r * a.cos(), r * a.sin())

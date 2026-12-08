@@ -18,6 +18,7 @@ VIRTUAL_ENV="$PWD/.venv" PATH="$PWD/.venv/bin:$PATH" maturin develop -m crates/n
 .venv/bin/python crates/nav-py/examples/python_controller.py
 .venv/bin/python crates/nav-py/examples/quickstart.py
 .venv/bin/python crates/nav-py/examples/plot_plan.py
+.venv/bin/python crates/nav-py/examples/agentic_loop.py
 maturin build --release -m crates/nav-py/Cargo.toml     # abi3 wheel
 ```
 
@@ -39,6 +40,11 @@ Conventions:
   and the `Sim` steps release the GIL; do not hold Python locks across them.
 - A Python policy drives the sim through `Sim.step_with((v, w))`, which guards it like any other
   twist. There is no unguarded path to the base model.
+- Times for `Navigator` and `Mission` are float seconds (`now_s`), converted to nanoseconds
+  inside. States, reasons and choices are snake_case strings; the four answers to a blocked
+  report are `reroute`, `wait`, `resume` and `abandon`.
+- `check_goal` raises `GoalRefusal` with `reason`, `nearest_free` and `detail` set on the
+  instance; `tests/test_stubs.py` exempts the exceptions from its attribute check.
 - Keep the layer thin: behaviour stays in Rust.
 
 The build leaves `*.so`, `__pycache__` and `.pytest_cache` in the tree; `just clean-py` removes

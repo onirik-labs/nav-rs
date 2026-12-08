@@ -35,8 +35,9 @@ def test_the_package_reexports_all_of_it():
 
 def test_every_method_the_stub_lists_exists():
     tree = ast.parse((PKG / "_nav_rs.pyi").read_text())
-    # `PlanError`'s attributes live on the instances the planner raises, not on the class.
-    for cls in (n for n in tree.body if isinstance(n, ast.ClassDef) and n.name != "PlanError"):
+    # The exceptions' attributes live on the instances raised, not on the class.
+    exceptions = {"PlanError", "GoalRefusal"}
+    for cls in (n for n in tree.body if isinstance(n, ast.ClassDef) and n.name not in exceptions):
         runtime = getattr(nav_rs, cls.name)
         for node in cls.body:
             name = getattr(node, "name", None) or getattr(getattr(node, "target", None), "id", None)

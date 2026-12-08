@@ -64,6 +64,11 @@ pub trait Controller {
     /// Off the control tick: build what the next steps on `input`'s crop share, so a step only
     /// reads it. A no-op by default; a step on a crop never prepared builds it itself.
     fn prepare<B: Base>(&mut self, _base: &B, _input: &ControlInput) {}
+    /// Whether the controller steers round what blocks the path by itself. `false` by default:
+    /// the navigator parks such a controller on a confirmed block instead of driving it on.
+    fn avoids(&self) -> bool {
+        false
+    }
 }
 
 impl Controller for Follower {
@@ -194,6 +199,13 @@ impl Controller for LocalController {
     fn prepare<B: Base>(&mut self, base: &B, input: &ControlInput) {
         if let Self::Mppi(m) = self {
             m.prepare(base, input);
+        }
+    }
+
+    fn avoids(&self) -> bool {
+        match self {
+            Self::Rpp(f) => Controller::avoids(f),
+            Self::Mppi(m) => m.avoids(),
         }
     }
 }

@@ -6,7 +6,7 @@
 use crate::Grid;
 use crate::blocked::blocker::{Affordance, Obj};
 use crate::costmap::{INSCRIBED, centre_blocked};
-use crate::explore::unknown_along;
+use crate::explore::unknown_m;
 use crate::planner::{PlanOpts, path_length, plan};
 
 /// Why an option is not feasible. The discriminants are stable wire codes: never renumber.
@@ -64,7 +64,7 @@ pub fn reroute(
 ) -> RerouteOpt {
     let extra_m = path_length(&path) - remaining_len_m;
     RerouteOpt {
-        unknown_m: unknown_length_m(&path, grid),
+        unknown_m: unknown_m(grid, &path),
         path,
         extra_m,
         extra_s: extra_m / v_max.max(1e-3),
@@ -79,12 +79,6 @@ pub const UNMAPPED_SHARE: f64 = 0.5;
 /// Whether a reroute of `length_m` with `unknown_m` of it unknown is through unmapped space.
 pub fn through_unmapped(unknown_m: f64, length_m: f64) -> bool {
     unknown_m > UNMAPPED_SHARE * length_m && unknown_m > 0.0
-}
-
-/// Metres of `path` over unknown cells of `grid` (off it counts as unknown), sampled at a
-/// quarter cell.
-pub fn unknown_length_m(path: &[(f64, f64)], grid: &Grid<i8>) -> f64 {
-    unknown_along(grid, path, grid.res / 4.0)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -483,10 +477,10 @@ mod tests {
         }
         // Along y = 1 from x 0.5 to 3.5: x 1.0..2.0 is unknown.
         let path = [(0.5, 1.0), (3.5, 1.0)];
-        assert!((unknown_length_m(&path, &g) - 1.0).abs() < 1e-9);
+        assert!((unknown_m(&g, &path) - 1.0).abs() < 1e-9);
         // Off the grid is unknown too: 0.5 m past its x = 4.0 edge.
         let past = [(3.0, 1.0), (4.5, 1.0)];
-        assert!((unknown_length_m(&past, &g) - 0.5).abs() < 1e-9);
+        assert!((unknown_m(&g, &past) - 0.5).abs() < 1e-9);
         let r = reroute(path.to_vec(), 3.0, 0.3, &g);
         assert!((r.unknown_m - 1.0).abs() < 1e-9, "{r:?}");
         // The two example shares in the constant's doc fall either side of the line.

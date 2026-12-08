@@ -4,7 +4,7 @@
 
 | Version | Supported |
 |---|---|
-| latest 0.1.x | yes |
+| latest 0.2.x | yes |
 | older | no |
 
 Fixes land on `main` and ship in the next patch version.

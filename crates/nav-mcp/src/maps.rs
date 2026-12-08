@@ -1,4 +1,4 @@
-//! The maps a session can load: three synthetic rooms by name, a PGM image, or a JSON grid.
+//! The maps a session can load: four synthetic rooms by name, a PGM image, or a JSON grid.
 //!
 //! Every loader ends in [`nav_rs::explore::decode`], so a loaded map has the three cell classes
 //! the costmap reads: unknown, occupied, observed free.
@@ -11,25 +11,43 @@ use nav_rs::sim::room;
 use serde::Deserialize;
 
 /// The names [`synthetic`] knows.
-pub const SYNTHETIC: [&str; 3] = ["empty", "wall", "doorway"];
+pub const SYNTHETIC: [&str; 4] = ["empty", "wall", "doorway", "rooms"];
 
 /// A synthetic room and where the base starts in it: an 8 m square at 5 cm cells, the base at
-/// `(-2, 0)` facing +x.
+/// `(-2, 0)` facing +x, except in `rooms`.
 ///
 /// - `empty`: open floor.
 /// - `wall`: a wall across the room at `x = 0`, no way round it.
 /// - `doorway`: the same wall with a 1.4 m gap on the axis.
+/// - `rooms`: two rooms joined by a 1.6 m doorway, a shelf along the right one, and four outer
+///   walls; the base at `(-2.5, -2)` facing +y. The one whose walls run both ways, so a scan
+///   can be matched against it.
 pub fn synthetic(name: &str) -> Option<(Grid<i8>, Pose2)> {
-    let walls: &[_] = match name {
-        "empty" => &[],
-        "wall" => &[(-0.05, -4.0, 0.05, 4.0)],
-        "doorway" => &[(-0.05, -4.0, 0.05, -0.7), (-0.05, 0.7, 0.05, 4.0)],
-        _ => return None,
+    let at = |x_m, y_m, theta_rad| Pose2 {
+        x_m,
+        y_m,
+        theta_rad,
     };
-    let start = Pose2 {
-        x_m: -2.0,
-        y_m: 0.0,
-        theta_rad: 0.0,
+    let (walls, start): (&[_], _) = match name {
+        "empty" => (&[], at(-2.0, 0.0, 0.0)),
+        "wall" => (&[(-0.05, -4.0, 0.05, 4.0)], at(-2.0, 0.0, 0.0)),
+        "doorway" => (
+            &[(-0.05, -4.0, 0.05, -0.7), (-0.05, 0.7, 0.05, 4.0)],
+            at(-2.0, 0.0, 0.0),
+        ),
+        "rooms" => (
+            &[
+                (-0.1, -4.0, 0.1, -1.2),
+                (-0.1, 0.4, 0.1, 4.0),
+                (0.1, 1.0, 2.2, 1.1),
+                (-4.0, -4.0, 4.0, -3.9),
+                (-4.0, 3.9, 4.0, 4.0),
+                (-4.0, -4.0, -3.9, 4.0),
+                (3.9, -4.0, 4.0, 4.0),
+            ],
+            at(-2.5, -2.0, std::f64::consts::FRAC_PI_2),
+        ),
+        _ => return None,
     };
     Some((room(8.0, 0.05, walls), start))
 }
@@ -160,7 +178,7 @@ fn from_pgm(bytes: &[u8], placement: Placement) -> Result<Grid<i8>, String> {
 mod tests {
     use super::*;
     use nav_core::cells::GRID_UNKNOWN;
-    use nav_rs::explore::{FREE, OCCUPIED};
+    use nav_rs::explore::{FREE_CELL as FREE, OCCUPIED_CELL as OCCUPIED};
 
     const PLACE: Placement = Placement {
         resolution_m: 0.5,

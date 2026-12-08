@@ -1,22 +1,16 @@
 //! The kinematic closed loop: world -> costmap -> plan -> controller -> guard -> mux -> base.
 
-use nav_rs::sim::{self, Sim as RsSim, SimParams, Tick as RsTick};
-use nav_rs::state::NavState;
+use nav_rs::sim::{self, Sim as RsSim, SimParams, Slip, Tick as RsTick};
 use numpy::PyArray2;
 use pyo3::prelude::*;
+use pyo3::types::PyDict;
 
 use crate::control::{pose2, twist, verdict_name};
-use crate::convert::{self, path_out, plan_error, snake, value_error};
+use crate::convert::{self, path_out, plan_error, snake, state_name, value_error};
 use crate::grid::{CostGrid, LogitGrid};
-
-/// `(state, abort reason)`: `idle`, `planning`, `following`, `succeeded`, `aborted`, `canceled`,
-/// `paused_teleop`, `blocked` or `acting`; the reason only for `aborted`.
-fn state_name(s: NavState) -> (String, Option<String>) {
-    match s {
-        NavState::Aborted(r) => ("aborted".into(), Some(snake(&format!("{r:?}")))),
-        s => (snake(&format!("{s:?}")), None),
-    }
-}
+use crate::navigation::{choice_of, report_dict};
+use crate::planning::SpeedZones;
+use crate::sensing::RangeScan;
 
 /// What one control tick did.
 #[pyclass(frozen, get_all, module = "nav_rs")]
@@ -27,7 +21,7 @@ pub struct Tick {
     pub pose: (f64, f64, f64),
     /// `(v, w)` the controller, or the caller of `step_with`, asked for...
     pub asked: (f64, f64),
-    /// ...what the guard made of it (`admit`, `slowed`, `stopped`)...
+    /// ...what the guard made of it (`admit`, `slowed`, `limited`, `stopped`)...
     pub verdict: &'static str,
     /// ...and why, for a stop.
     pub reason: Option<String>,
@@ -99,7 +93,7 @@ pub fn room(side_m: f64, res: f64, walls: Vec<[f64; 4]>) -> PyResult<LogitGrid> 
 /// `params` is `SimParams` as a dict (see `default_params("sim")`).
 #[pyclass(module = "nav_rs")]
 pub struct Sim {
-    inner: RsSim,
+    pub(crate) inner: RsSim,
 }
 
 #[pymethods]
@@ -201,6 +195,76 @@ impl Sim {
         self.inner.resume().map_err(|e| plan_error(py, e))
     }
 
+    /// In navigator mode (`params["navigator"]` set), while the state is `blocked`: why the base
+    /// is not getting on and what can be done, as a dict `{"seq", "at", "since_s", "cause",
+    /// "stop_reason", "blocked_at", "options"}`; each option `{"choice", "feasible", "extra_m",
+    /// "extra_s", "unknown_m", "path"}`. `None` otherwise.
+    #[getter]
+    fn report<'py>(&self, py: Python<'py>) -> PyResult<Option<Bound<'py, PyDict>>> {
+        self.inner.report().map(|r| report_dict(py, r)).transpose()
+    }
+
+    /// Answer the report `seq` with `"reroute"`, `"wait"`, `"resume"` or `"abandon"`.
+    /// `ValueError` for another word, an old `seq`, an option that cannot be taken, or a sim
+    /// with no navigator.
+    fn resolve(&mut self, seq: u64, choice: &str) -> PyResult<()> {
+        let c = choice_of(choice)?;
+        self.inner.resolve(seq, c).map_err(value_error)
+    }
+
+    /// Top speeds by area, applied by the guard to every command from the next tick on; an
+    /// empty set limits nothing.
+    fn set_speed_zones(&mut self, zones: PyRef<'_, SpeedZones>) {
+        self.inner.set_speed_zones(zones.zones.clone());
+    }
+
+    /// The world as it is, when `world` holds only what was mapped: the sensor and `contact`
+    /// read it.
+    fn set_truth(&mut self, truth: PyRef<'_, LogitGrid>) {
+        self.inner.set_truth(truth.g.clone());
+    }
+
+    /// One reading of the range sensor (`params["sensor"]`) from where the base truly stands.
+    fn scan(&mut self, py: Python<'_>) -> RangeScan {
+        let inner = &mut self.inner;
+        RangeScan {
+            scan: py.detach(|| inner.scan()),
+        }
+    }
+
+    /// The dead-reckoned pose: the start, stepped by the twists the odometry read.
+    #[getter]
+    fn odom(&self) -> (f64, f64, f64) {
+        let p = self.inner.odom();
+        (p.x_m, p.y_m, p.theta_rad)
+    }
+
+    /// The pose the stack believes it is at: `compose(correction, odom)` once a correction is
+    /// set, the true pose before.
+    #[getter]
+    fn believed(&self) -> (f64, f64, f64) {
+        let p = self.inner.believed();
+        (p.x_m, p.y_m, p.theta_rad)
+    }
+
+    /// How the odometry misreads the wheels from the next tick on, as a dict (see
+    /// `default_params("slip")`).
+    fn set_slip(&mut self, py: Python<'_>, slip: &Bound<'_, PyAny>) -> PyResult<()> {
+        let slip: Slip = convert::params(py, Some(slip), None)?;
+        slip.validate().map_err(value_error)?;
+        self.inner.set_slip(slip);
+        Ok(())
+    }
+
+    /// `(x, y, theta)`, `map <- odom`: the stack drives on `compose(correction, odom)` from now
+    /// on. `None`: it reads the true pose.
+    #[pyo3(signature = (correction))]
+    fn set_correction(&mut self, correction: Option<[f64; 3]>) -> PyResult<()> {
+        let c = correction.map(|c| pose2("correction", c)).transpose()?;
+        self.inner.set_correction(c);
+        Ok(())
+    }
+
     /// One control tick of the stack's own controller.
     fn step(&mut self, py: Python<'_>) -> Tick {
         py.detach(|| self.inner.step()).into()
@@ -213,7 +277,7 @@ impl Sim {
         Ok(py.detach(|| self.inner.step_with(cmd)).into())
     }
 
-    /// `step` until the goal is no longer being worked on, or `max_s` more seconds have run, with
+    /// `step` until the goal is not being worked on, or `max_s` more seconds have run, with
     /// the GIL released throughout. The state it ended in.
     /// `max_s` is finite: the loop cannot be interrupted from Python while it runs.
     fn run(&mut self, py: Python<'_>, max_s: f64) -> PyResult<String> {

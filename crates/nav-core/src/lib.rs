@@ -120,6 +120,55 @@ impl Pose2 {
     }
 }
 
+/// Frame algebra: a pose read as the transform from its own frame to its parent's.
+impl Pose2 {
+    /// The identity: the origin, facing +x.
+    pub const IDENTITY: Pose2 = Pose2 {
+        x_m: 0.0,
+        y_m: 0.0,
+        theta_rad: 0.0,
+    };
+
+    /// `self * rhs`: `rhs`, given in `self`'s frame, expressed in `self`'s parent frame.
+    ///
+    /// ```
+    /// use nav_core::Pose2;
+    ///
+    /// let a = Pose2 { x_m: 1.0, y_m: 2.0, theta_rad: std::f64::consts::FRAC_PI_2 };
+    /// let b = a.compose(Pose2 { x_m: 1.0, y_m: 0.0, theta_rad: 0.0 });
+    /// assert!((b.x_m - 1.0).abs() < 1e-12 && (b.y_m - 3.0).abs() < 1e-12);
+    /// ```
+    pub fn compose(self, rhs: Pose2) -> Pose2 {
+        let (s, c) = self.theta_rad.sin_cos();
+        Pose2 {
+            x_m: self.x_m + c * rhs.x_m - s * rhs.y_m,
+            y_m: self.y_m + s * rhs.x_m + c * rhs.y_m,
+            theta_rad: wrap_pi(self.theta_rad + rhs.theta_rad),
+        }
+    }
+
+    /// The pose that undoes `self`: `self.compose(self.inverse())` is the identity.
+    pub fn inverse(self) -> Pose2 {
+        let (s, c) = self.theta_rad.sin_cos();
+        Pose2 {
+            x_m: -(c * self.x_m + s * self.y_m),
+            y_m: s * self.x_m - c * self.y_m,
+            theta_rad: wrap_pi(-self.theta_rad),
+        }
+    }
+
+    /// `to` as seen from `self`: `self.inverse().compose(to)`.
+    pub fn between(self, to: Pose2) -> Pose2 {
+        self.inverse().compose(to)
+    }
+
+    /// The point `(x, y)`, given in `self`'s frame, in the parent frame.
+    pub fn apply(self, x: f64, y: f64) -> (f64, f64) {
+        let (s, c) = self.theta_rad.sin_cos();
+        (self.x_m + c * x - s * y, self.y_m + s * x + c * y)
+    }
+}
+
 /// Wraps an angle to `(-pi, pi]`.
 pub fn wrap_pi(a: f64) -> f64 {
     let mut r = a % std::f64::consts::TAU;
@@ -295,6 +344,128 @@ mod exp_tests {
     fn rem_euclid_wrap(a: f64) -> f64 {
         let r = a.rem_euclid(TAU);
         if r > PI { r - TAU } else { r }
+    }
+
+    /// Poses over +-50 m and +-500 rad from a fixed LCG, so a failure reproduces.
+    fn seeded_poses(n: usize) -> Vec<Pose2> {
+        let mut x = 0x9e37_79b9_7f4a_7c15u64;
+        let mut draw = move || {
+            x = x
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (x >> 11) as f64 / (1u64 << 53) as f64 - 0.5
+        };
+        (0..n)
+            .map(|_| Pose2 {
+                x_m: draw() * 100.0,
+                y_m: draw() * 100.0,
+                theta_rad: draw() * 1000.0,
+            })
+            .collect()
+    }
+
+    fn assert_pose(got: Pose2, want: Pose2, tol: f64, what: &str) {
+        assert_close(got.x_m, want.x_m, tol, what);
+        assert_close(got.y_m, want.y_m, tol, what);
+        assert_close(wrap_pi(got.theta_rad - want.theta_rad), 0.0, tol, "heading");
+    }
+
+    #[test]
+    fn a_pose_and_its_inverse_compose_to_the_identity() {
+        for a in seeded_poses(1000) {
+            assert_pose(a.compose(a.inverse()), Pose2::IDENTITY, 1e-9, "a * a^-1");
+            assert_pose(a.inverse().compose(a), Pose2::IDENTITY, 1e-9, "a^-1 * a");
+        }
+    }
+
+    #[test]
+    fn between_is_what_takes_one_pose_to_the_other() {
+        let ps = seeded_poses(1000);
+        for w in ps.windows(2) {
+            let (a, b) = (w[0], w[1]);
+            assert_pose(a.compose(a.between(b)), b, 1e-9, "a * (a -> b)");
+        }
+    }
+
+    #[test]
+    fn composition_is_associative() {
+        let ps = seeded_poses(1002);
+        for w in ps.windows(3) {
+            let (a, b, c) = (w[0], w[1], w[2]);
+            assert_pose(
+                a.compose(b).compose(c),
+                a.compose(b.compose(c)),
+                1e-6,
+                "(a*b)*c",
+            );
+        }
+    }
+
+    #[test]
+    fn between_across_the_branch_cut_is_a_short_turn() {
+        let deg = PI / 180.0;
+        let a = Pose2 {
+            x_m: 0.0,
+            y_m: 0.0,
+            theta_rad: 179.0 * deg,
+        };
+        let b = Pose2 {
+            theta_rad: -179.0 * deg,
+            ..a
+        };
+        let d = a.between(b);
+        assert_close(d.theta_rad, 2.0 * deg, 1e-12, "+2 deg turn");
+        assert_close(d.x_m.hypot(d.y_m), 0.0, 1e-12, "no offset");
+    }
+
+    #[test]
+    fn the_identity_changes_nothing_but_the_wrap() {
+        for a in seeded_poses(200) {
+            let wrapped = Pose2 {
+                theta_rad: wrap_pi(a.theta_rad),
+                ..a
+            };
+            assert_eq!(Pose2::IDENTITY.compose(a).theta_rad, wrapped.theta_rad);
+            assert_pose(Pose2::IDENTITY.compose(a), wrapped, 1e-12, "I * a");
+            assert_pose(a.compose(Pose2::IDENTITY), wrapped, 1e-12, "a * I");
+        }
+    }
+
+    #[test]
+    fn apply_moves_a_point_as_compose_moves_a_pose() {
+        for a in seeded_poses(200) {
+            let (x, y) = a.apply(0.7, -1.3);
+            let p = a.compose(Pose2 {
+                x_m: 0.7,
+                y_m: -1.3,
+                theta_rad: 0.0,
+            });
+            assert_close(x, p.x_m, 1e-12, "x");
+            assert_close(y, p.y_m, 1e-12, "y");
+        }
+        let flat = Pose2 {
+            x_m: 2.0,
+            y_m: -1.0,
+            theta_rad: 0.0,
+        };
+        assert_eq!(flat.apply(0.5, 0.25), (2.5, -0.75));
+    }
+
+    #[test]
+    fn a_quarter_turned_frame_maps_its_x_onto_the_parent_y() {
+        let a = Pose2 {
+            x_m: 1.0,
+            y_m: 2.0,
+            theta_rad: FRAC_PI_2,
+        };
+        let p = a.compose(Pose2 {
+            x_m: 1.0,
+            y_m: 0.0,
+            theta_rad: 0.0,
+        });
+        assert_close(p.x_m, 1.0, 1e-12, "x");
+        assert_close(p.y_m, 3.0, 1e-12, "y");
+        assert_close(p.theta_rad, FRAC_PI_2, 1e-12, "heading");
     }
 
     #[test]

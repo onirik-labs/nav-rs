@@ -8,7 +8,7 @@ use nav_rs::planner::{
     AStar, PlanOpts, Planner, TurningAStar, ZonedAStar, first_blocked as rs_first_blocked,
     path_length as rs_path_length,
 };
-use nav_rs::zones::ZoneLayer as RsZoneLayer;
+use nav_rs::zones::{SpeedZone, SpeedZones as RsSpeedZones, ZoneLayer as RsZoneLayer};
 use numpy::{AllowTypeChange, PyArray2, PyArrayLike2};
 use pyo3::prelude::*;
 
@@ -137,7 +137,7 @@ pub fn path_length(path: PyArrayLike2<'_, f64, AllowTypeChange>) -> PyResult<f64
 /// Keep-out polygons: no plan goes through one, and the guard stops a base that would.
 #[pyclass(frozen, module = "nav_rs")]
 pub struct ZoneLayer {
-    layer: RsZoneLayer,
+    pub(crate) layer: RsZoneLayer,
 }
 
 #[pymethods]
@@ -214,6 +214,63 @@ impl ZoneLayer {
     }
 }
 
+/// Polygons with a top speed inside: the guard holds every command whose sweep enters one to
+/// its `v_max`.
+#[pyclass(frozen, module = "nav_rs")]
+pub struct SpeedZones {
+    pub(crate) zones: RsSpeedZones,
+}
+
+#[pymethods]
+impl SpeedZones {
+    /// `zones`: `(polygon, v_max)` pairs, a polygon as for `ZoneLayer`, `v_max` in m/s;
+    /// `revision` is echoed. Raises `ValueError` for a zone the guard could not apply.
+    #[new]
+    #[pyo3(signature = (zones, revision=0))]
+    fn new(zones: Vec<(Vec<[f64; 2]>, f64)>, revision: u64) -> PyResult<Self> {
+        let zones = zones
+            .into_iter()
+            .map(|(polygon, v_max)| SpeedZone { polygon, v_max })
+            .collect();
+        RsSpeedZones::new(zones, revision)
+            .map(|zones| Self { zones })
+            .map_err(value_error)
+    }
+
+    /// `(polygon, v_max)` pairs, as given.
+    #[getter]
+    fn zones(&self) -> Vec<(Vec<[f64; 2]>, f64)> {
+        self.zones
+            .zones()
+            .iter()
+            .map(|z| (z.polygon.clone(), z.v_max))
+            .collect()
+    }
+
+    #[getter]
+    fn revision(&self) -> u64 {
+        self.zones.revision()
+    }
+
+    fn __len__(&self) -> usize {
+        self.zones.zones().len()
+    }
+
+    /// The lowest top speed among the zones holding `(x, y)`, the edge counted inside; `None`
+    /// outside all of them.
+    fn limit_at(&self, x: f64, y: f64) -> Option<f64> {
+        self.zones.limit_at(x, y)
+    }
+
+    fn __repr__(&self) -> String {
+        format!(
+            "SpeedZones({} zones, revision={})",
+            self.zones.zones().len(),
+            self.zones.revision()
+        )
+    }
+}
+
 /// Where seen free floor meets space nobody has seen, and a goal to look past it from.
 #[pyclass(frozen, get_all, module = "nav_rs")]
 pub struct Frontier {
@@ -226,6 +283,38 @@ pub struct Frontier {
     pub goal: (f64, f64, f64),
     /// Straight line from the base to the goal.
     pub distance_m: f64,
+    /// `(x, y)` of the frontier cell nearest the base.
+    pub nearest: (f64, f64),
+}
+
+impl From<explore::Frontier> for Frontier {
+    fn from(f: explore::Frontier) -> Self {
+        Self {
+            x: f.x,
+            y: f.y,
+            cells: f.cells,
+            goal: (f.goal.x_m, f.goal.y_m, f.goal.theta_rad),
+            distance_m: f.distance_m,
+            nearest: f.nearest,
+        }
+    }
+}
+
+impl Frontier {
+    fn rs(&self) -> explore::Frontier {
+        explore::Frontier {
+            x: self.x,
+            y: self.y,
+            cells: self.cells,
+            goal: nav_rs::Pose2 {
+                x_m: self.goal.0,
+                y_m: self.goal.1,
+                theta_rad: self.goal.2,
+            },
+            distance_m: self.distance_m,
+            nearest: self.nearest,
+        }
+    }
 }
 
 #[pymethods]
@@ -257,14 +346,71 @@ pub fn frontiers(
     Ok(py
         .detach(|| explore::frontiers(g, pose, clearance, min_cells))
         .into_iter()
-        .map(|f| Frontier {
-            x: f.x,
-            y: f.y,
-            cells: f.cells,
-            goal: (f.goal.x_m, f.goal.y_m, f.goal.theta_rad),
-            distance_m: f.distance_m,
-        })
+        .map(Frontier::from)
         .collect())
+}
+
+/// A goal beside `frontier`'s nearest cell rather than its centroid: the nearest spot with
+/// `clearance` metres seen free within reach of that cell, facing it; `None` with none.
+#[pyfunction]
+#[pyo3(signature = (grid, frontier, clearance=0.3))]
+pub fn approach_goal(
+    grid: PyRef<'_, LogitGrid>,
+    frontier: PyRef<'_, Frontier>,
+    clearance: f64,
+) -> PyResult<Option<(f64, f64, f64)>> {
+    let g = &grid.g;
+    let clearance = query_radius(g, "clearance", clearance)?;
+    convert::point("frontier.nearest", [frontier.nearest.0, frontier.nearest.1])?;
+    Ok(explore::approach_goal(g, &frontier.rs(), clearance).map(|p| (p.x_m, p.y_m, p.theta_rad)))
+}
+
+/// Goals worth setting from `pose`, nearest frontier first: each frontier's own goal, or the
+/// spot beside its nearest cell when the own goal is within `reached_m` of the base or of a
+/// point of `skip` (where earlier goals ended without opening anything).
+#[pyfunction]
+#[pyo3(signature = (grid, pose, clearance=0.3, min_cells=4, reached_m=0.25, skip=None))]
+pub fn next_goals(
+    py: Python<'_>,
+    grid: PyRef<'_, LogitGrid>,
+    pose: [f64; 3],
+    clearance: f64,
+    min_cells: usize,
+    reached_m: f64,
+    skip: Option<Vec<[f64; 2]>>,
+) -> PyResult<Vec<(f64, f64, f64)>> {
+    let g = &grid.g;
+    let (pose, clearance) = (
+        pose2("pose", pose)?,
+        query_radius(g, "clearance", clearance)?,
+    );
+    let [reached_m] = convert::finite("reached_m", [reached_m])?;
+    let skip = skip
+        .unwrap_or_default()
+        .into_iter()
+        .map(|p| convert::point("a skip point", p).map(|[x, y]| (x, y)))
+        .collect::<PyResult<Vec<_>>>()?;
+    Ok(py
+        .detach(|| explore::next_goals(g, pose, clearance, min_cells, reached_m, &skip))
+        .into_iter()
+        .map(|p| (p.x_m, p.y_m, p.theta_rad))
+        .collect())
+}
+
+/// `grid` with every occupied cell within `radius_m` of `(x, y)` written free: what a planner
+/// is given to clear a speck from round the base. Unknown cells stay unknown.
+#[pyfunction]
+pub fn clear_around(
+    grid: PyRef<'_, LogitGrid>,
+    x: f64,
+    y: f64,
+    radius_m: f64,
+) -> PyResult<LogitGrid> {
+    let [x, y] = convert::point("(x, y)", [x, y])?;
+    let r = query_radius(&grid.g, "radius_m", radius_m)?;
+    Ok(LogitGrid::wrap(nav_rs::navigator::clear_around(
+        &grid.g, x, y, r,
+    )))
 }
 
 /// Whether every cell within `radius` of `(x, y)` is seen free.

@@ -1,20 +1,25 @@
 # AGENTS.md
 
-nav-rs: a navigation stack in plain Rust (costmap, A*, RPP, MPPI, guard, state machine, mux,
-simulator), with Python bindings and an MCP server. Version 0.1.x, tagged; the API is still moving.
+nav-rs: a navigation stack in plain Rust (costmap, A*, RPP, MPPI, guard, state machine,
+navigator, goal checks, places and missions, speed zones, mapping, scan localisation, mux,
+simulator), with Python bindings and an MCP server. Version 0.2.x; the API is still moving.
 
 ## Layout
 
-- `crates/nav-core`: `Pose2`, `Twist2`, `wrap_pi`, `Grid<T>`, `cells` constants.
+- `crates/nav-core`: `Pose2` (with `compose`, `inverse`, `between`, `apply`), `Twist2`, `wrap_pi`,
+  `Grid<T>`, `cells` constants.
 - `crates/nav-rs`: lib `nav_rs`. Modules: costmap, denoise, footprint, zones, planner, follow, mppi,
-  controller, guard, state, mux, behaviors, blocked, explore, sim. `planner/` (`mod.rs`: `PlanError`
-  and the `Planner` trait; `astar.rs`, `turning.rs`, `zones.rs`, `check.rs`) and `mppi/` (`mod.rs`,
-  `params.rs`, `rollout.rs`, `cost.rs`, `pool.rs`, `follower.rs`) are directories. `tests/`
-  (scenarios, paths, sim_loop, serde_params). `examples/`: quickstart, bring_your_own_loop,
-  custom_controller, keepout_zones, explore, mppi_bench.
+  controller, guard, state, navigator, goals, mux, behaviors, blocked, explore, mapping, localize,
+  sim. `planner/` (`mod.rs`: `PlanError` and the `Planner` trait; `astar.rs`, `turning.rs`,
+  `zones.rs`, `check.rs`), `mppi/` (`mod.rs`, `params.rs`, `rollout.rs`, `cost.rs`, `pool.rs`,
+  `follower.rs`), `navigator/` (`mod.rs`, `tests.rs`) and `goals/` (`mod.rs`: `check_goal`;
+  `places.rs`, `mission.rs`) are directories. `tests/` (scenarios, paths, sim_loop, serde_params,
+  navigator, wire_codes). `examples/`: quickstart, bring_your_own_loop, custom_controller,
+  keepout_zones, explore, navigator_recovery, mission, localize_slip, mppi_bench.
 - `crates/nav-odometry`: kinematics, tick integrator, gyro yaw. `tests/paths.rs`,
   `examples/wheel_odometry.rs`.
-- `crates/nav-py`: Python bindings, `examples/` (quickstart, python_controller, plot_plan).
+- `crates/nav-py`: Python bindings, `examples/` (quickstart, python_controller, plot_plan,
+  agentic_loop).
   `crates/nav-mcp`: MCP server (stdio) over `nav_rs::sim`; the only crate with tokio and rmcp, so
   `cargo tree -p nav-rs` must stay free of both. `tests/stdio.rs` drives it as a child process.
 - Each crate has a `README.md`. `nav-core`, `nav-rs`, `nav-odometry` and `nav-mcp` include theirs
@@ -39,7 +44,7 @@ RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
 cargo deny check
 cargo semver-checks check-release -p nav-core -p nav-rs -p nav-odometry --baseline-rev <last tag>
 scripts/denylist.sh
-just examples                    # the six Rust examples (not mppi_bench) to the end; each asserts what it prints
+just examples                    # the nine Rust examples (not mppi_bench) to the end; each asserts what it prints
 just py                          # Python bindings, pytest, Python examples; then `just clean-py`
 just bench                       # MPPI decision hash must not change
 just media                       # re-render docs/media; `just media-check` fails when it differs
@@ -48,13 +53,20 @@ just media                       # re-render docs/media; `just media-check` fail
 ## Invariants
 
 1. Every command that can move a base passes through `guard`. Never add a path around it. A
-   command the guard cannot sweep (non-finite twist, pose or stop time, an unbounded sweep) is a stop.
+   command the guard cannot sweep (non-finite twist, pose or stop time, an unbounded sweep) is a
+   stop, `StopReason::Unsweepable`. The navigator proposes, the guard disposes: one guard pass
+   per proposal, the verdict told back with `judged`.
 2. Dependencies run one way. `nav-rs` depends on `nav-core` and optional `serde` only: no async, no I/O.
+   Time is passed in (`now_ns: u64`). Nothing in `nav-rs` reads a file, and the one clock read is
+   MPPI's solve `budget` (`Duration::MAX` turns it off).
 3. Frozen values: `u8` codes in `state.rs` and `planner/mod.rs`, cost constants in `costmap.rs`, caps in
-   `zones.rs`, cell constants in `nav_core::cells`. Do not renumber.
+   `zones.rs`, cell constants in `nav_core::cells`. Append only; do not renumber
+   (`tests/wire_codes.rs` pins them). `StopReason`, `Verdict`, `PlanError`, `AbortReason` and every
+   new public enum are `#[non_exhaustive]`: a `match` on them outside the crate has a wildcard arm.
 4. Seeded MPPI is deterministic; a refactor must keep `mppi_bench`'s decision hash.
 5. 0.x semver: a breaking public change bumps MINOR, never PATCH. Record every public change in
-   `CHANGELOG.md`; a moved item keeps a `pub use` at its old path (`tests/paths.rs` imports them).
+   `CHANGELOG.md`, a removed or renamed item under Breaking. Within a minor series a moved item
+   keeps a `pub use` at its old path (`tests/paths.rs` imports every public path).
 6. `scripts/denylist.sh` exits 0: no addresses, home paths, emails, dated notes, issue numbers,
    changelog or incident wording, or build artifacts. It also reads optional extra patterns kept
    outside the tree (`$NAV_RS_DENYLIST` or `.git/info/denylist`).

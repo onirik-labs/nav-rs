@@ -1,12 +1,15 @@
 # nav-rs
 
 A navigation stack for mobile robots as plain functions and small state machines: costmap, A*,
-regulated pure pursuit, MPPI, a safety guard, a goal state machine, a command mux, behaviors,
-frontier queries and a kinematic simulator.
+regulated pure pursuit, MPPI, a safety guard with keep-out and speed zones, a goal state machine,
+a navigator that supervises a goal and recovers when it is blocked, goal checks, named places and
+missions, a command mux, behaviors, frontier queries, an occupancy mapper and a scan localizer
+for range sensors, and a kinematic simulator.
 
 There is no middleware, no I/O and no async runtime inside. The caller owns the clock and the
-transport; the library decides where the robot goes and whether a command is safe to send. It
-does not build maps: it reads the occupancy grid you give it.
+transport; the library decides where the robot goes and whether a command is safe to send. Time
+is passed in (MPPI's solve budget aside, see Determinism). It maps from range scans when you hand them in (`mapping`), and
+otherwise reads the occupancy grid you give it.
 
 ## Install
 
@@ -48,6 +51,9 @@ twist goes.
 | `custom_controller` | your own `Controller`, guarded like the built-in ones |
 | `keepout_zones` | zones, the detour, and the errors that name a zone |
 | `explore` | frontier exploration of a map revealed as the base moves |
+| `navigator_recovery` | the navigator going round a box, then a wall it cannot pass: abort, or ask and be answered |
+| `mission` | named places, a goal refused with the nearest free spot, a mission with a dwell at each place, a speed zone |
+| `localize_slip` | odometry that slips, and scans matched against the map correcting it |
 | `mppi_bench` | MPPI tick timings and the decision hashes |
 
 Run one with `cargo run --release -p nav-rs --example <name>`.
@@ -61,12 +67,16 @@ Run one with `cargo run --release -p nav-rs --example <name>`.
 | `footprint` | the base's outline and the checks against it |
 | `planner` | A* on the costmap (`plan`, `plan_turning`, `plan_with_zones`), the `Planner` trait, path checks |
 | `follow`, `mppi`, `controller` | regulated pure pursuit, MPPI, and the `Controller` trait the loop holds |
-| `guard` | sweeps the outline along a command to a stop: admit, slow or stop |
+| `guard` | sweeps the outline along a command to a stop: admit, slow, limit to a speed zone, or stop |
 | `mux` | one owner of the base: estop, then a fresh operator stick, then autonomy |
 | `state` | the goal lifecycle and its transition function |
+| `navigator` | a goal's supervision as a pure state machine: confirms blocks, reroutes, replans, then aborts or asks with a `BlockedReport` |
+| `goals` | `check_goal` (why a goal is refused before it is planned), named `places`, and the `mission` sequencer |
 | `behaviors`, `blocked` | one guarded relative move; reasoning about what blocks a path |
-| `explore` | frontiers and grid queries |
-| `sim` | the whole loop over a world grid and a no-slip differential base |
+| `explore` | frontiers, the next goal to look from, and grid queries |
+| `mapping` | a log-odds occupancy grid built from range scans |
+| `localize` | a correlative scan matcher that refines a pose against a map, with agreement before a correction is adopted |
+| `sim` | the whole loop over a world grid and a differential base, plain or through the navigator, with a range sensor, odometry slip and a believed pose |
 
 ## Choosing a controller
 
@@ -81,18 +91,35 @@ Both sit behind the guard: neither can send a twist the guard has not judged. In
 
 ## What the guard checks
 
-`guard::guard` and `guard::guard_aimed` judge one twist from one pose against a costmap crop:
+`guard::guard`, `guard::guard_aimed` and `guard::guard_zoned` judge one twist from one pose
+against a costmap crop:
 
 - the crop's age: missing is `StopReason::NoCostmap`, too old is `StopReason::StaleCostmap`;
 - the outline swept along the command until the base can stop, plus a margin: an obstacle on it
   is `StopReason::Collision`, high cost on it slows the base;
 - a turn in place whose corners would swing into an occupied cell: `StopReason::TurnBlocked`;
 - keep-out discs round people: `StopReason::Keepout`;
-- input it cannot sweep (a NaN or infinite twist or pose, a sweep too long to sample): stopped as
-  `StopReason::Collision`.
+- speed zones (`guard_zoned`): a command whose sweep enters a zone has its forward speed held
+  to the zone's top speed, `w` scaled with it so the arc keeps its curvature, before the sweep
+  is judged; a turn in place is not limited;
+- input it cannot sweep (a NaN or infinite twist or pose, a sweep too long to sample):
+  `StopReason::Unsweepable`.
 
-It returns the twist to send and a `Verdict`: `Admit`, `Slowed`, or `Stopped(reason)` with a zero
-twist.
+It returns the twist to send and a `Verdict`: `Admit`, `Slowed`, `Limited` (held to a zone's
+speed), or `Stopped(reason)` with a zero twist. `StopReason` and `Verdict` are
+`#[non_exhaustive]`: a `match` on them has a wildcard arm.
+
+## The navigator
+
+`navigator::Navigator` holds one goal, its kept path and the controller. It never plans, never
+reads a clock and never drives: each tick the host serves its `plan_request` with `plan_result`,
+guards what `tick` proposes, and tells the verdict back with `judged`. The navigator proposes,
+the guard disposes. When the path is blocked it confirms the block over several crops, takes a
+small detour at once, reroutes a base the guard keeps holding, and plans again once for a base
+that makes no progress. When that runs out the goal aborts with its cause (`OnBlock::Recover`),
+or the navigator parks in `NavState::Blocked` with a `BlockedReport` of the choices it can carry
+out (`reroute`, `wait`, `resume`, `abandon`) and waits for `resolve` (`OnBlock::Ask`). In `Sim`,
+set `SimParams::navigator`; unset, the loop is the plain one.
 
 ## Determinism
 

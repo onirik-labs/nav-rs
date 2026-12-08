@@ -369,7 +369,7 @@ dependencies = [
 
 [[package]]
 name = "nav-core"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "glam",
  "serde",
@@ -377,7 +377,7 @@ dependencies = [
 
 [[package]]
 name = "nav-mcp"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "nav-core",
  "nav-rs",
@@ -389,7 +389,7 @@ dependencies = [
 
 [[package]]
 name = "nav-media"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "gif",
  "nav-core",
@@ -398,7 +398,7 @@ dependencies = [
 
 [[package]]
 name = "nav-odometry"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "glam",
  "nav-core",
@@ -407,7 +407,7 @@ dependencies = [
 
 [[package]]
 name = "nav-py"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "nav-core",
  "nav-odometry",
@@ -420,7 +420,7 @@ dependencies = [
 
 [[package]]
 name = "nav-rs"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "nav-core",
  "serde",

@@ -45,8 +45,9 @@ pub fn trail(c: &mut Canvas, points: &[(f64, f64)]) {
 pub fn verdict_colour(v: Verdict) -> u8 {
     match v {
         Verdict::Admit => ADMIT,
-        Verdict::Slowed => SLOWED,
+        Verdict::Slowed | Verdict::Limited => SLOWED,
         Verdict::Stopped(_) => STOPPED,
+        _ => STOPPED,
     }
 }
 
