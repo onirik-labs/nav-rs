@@ -1,0 +1,33 @@
+# Scenes the world builder knows. `asset` is an id from assets.toml; paths are inside the asset's
+# cache directory (an archive's top folder is found by suffix). See agentic_sim/world.py.
+
+[default]
+asset = "neverwhere-hurdle-226"
+frame = "given"
+splat = "3dgs/model.splat"
+checkpoint = "3dgs/model.pt"
+mesh = "geometry/collision_mesh.obj"
+transform_json = "geometry/collision_tf.json"
+rasterize_mode = "antialiased"
+res = 0.05
+
+[default.bands]
+obs_lo = 0.06
+obs_hi = 1.2
+floor_abs = 0.04
+
+[room]
+asset = "mipnerf360-room"
+frame = "ransac"
+splat = "point_cloud.ply"
+assumed_ceiling_m = 2.6
+rasterize_mode = "classic"
+res = 0.05
+
+[lounge]
+asset = "nurec-lounge"
+frame = "ransac"
+splat = "point_cloud.ply"
+assumed_ceiling_m = 2.6
+rasterize_mode = "classic"
+res = 0.05

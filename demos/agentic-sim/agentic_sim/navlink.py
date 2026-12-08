@@ -1,0 +1,701 @@
+"""The one module that imports nav_rs: everything the demo asks of the stack goes through here.
+
+One `NavLink` holds the live map (built from range scans), the scan localiser, the navigator and
+its host loop, the guard, goal checks, named places, the mission sequencer, keep-outs and speed
+zones. `tick()` is one 20 Hz control tick in the order of the nav_rs host contract: crop, serve
+the plan request, the navigator's proposal, one guard pass, the verdict told back. The twist it
+returns is the guard's output and nothing else.
+
+Times are sim seconds from the session start. Poses are `(x, y, theta)` in the map frame, which
+is the world frame of the aligned scene.
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass, field
+from typing import Any, Optional, Sequence
+
+import numpy as np
+
+try:  # the compiled extension, installed into the demo's venv as a wheel (`just demo-setup`)
+    import nav_rs
+
+    IMPORT_ERROR: Optional[str] = None
+except ImportError as e:  # pragma: no cover - depends on the host
+    nav_rs = None  # type: ignore[assignment]
+    IMPORT_ERROR = str(e)
+
+# Integrator stamps must look like host-epoch nanoseconds; sim time is added to this fixed base.
+# It is a constant, never a clock reading, and it is never logged.
+STAMP_BASE_NS = 1_600_000_000_000_000_000
+
+# What each capability the demo uses needs from the extension: the names it must export.
+REQUIREMENTS: dict[str, tuple[str, ...]] = {
+    "pose_math": ("compose", "inverse", "between"),
+    "navigator": ("Navigator",),
+    "guard": ("guard",),
+    "goal_check": ("check_goal", "GoalRefusal", "nearest_free"),
+    "places": ("Places",),
+    "mission": ("Mission",),
+    "speed_zones": ("SpeedZones",),
+    "localizer": ("Localizer",),
+    "mapper": ("Mapper", "RangeScan"),
+    "rollouts": ("rollouts",),
+    "turn_in_place": ("guard",),
+}
+# The capabilities the demo cannot run without (it is about them: no fallback).
+NEEDED = ("navigator", "guard", "goal_check", "places", "mission", "speed_zones", "localizer", "mapper")
+
+
+def caps() -> dict[str, bool]:
+    """Which capabilities the installed extension provides."""
+    if nav_rs is None:
+        return {k: False for k in REQUIREMENTS}
+    return {k: all(hasattr(nav_rs, n) for n in names) for k, names in REQUIREMENTS.items()}
+
+
+def require() -> None:
+    """`RuntimeError` unless every capability in `NEEDED` is present: the demo is about them."""
+    if nav_rs is None:
+        raise RuntimeError(f"nav_rs is not importable ({IMPORT_ERROR}); install it with `just demo-setup`")
+    missing = [k for k in NEEDED if not caps()[k]]
+    if missing:
+        raise RuntimeError(f"nav_rs {nav_rs.__version__} lacks {', '.join(missing)}")
+
+
+def version() -> Optional[str]:
+    return None if nav_rs is None else nav_rs.__version__
+
+
+def diff_drive_odometry(radius: float, track: float, ticks_per_rev: int):
+    """`f(t_s, (left, right)) -> (x, y, theta)`: nav_rs's tick integrator for a two-wheel base,
+    from where it started, on cumulative ticks."""
+    integ = nav_rs.Integrator.diff_drive(radius, track, ticks_per_rev)
+
+    def update(t: float, ticks: Sequence[int]) -> tuple[float, float, float]:
+        return tuple(integ.update(STAMP_BASE_NS + int(round(t * 1e9)), [int(v) for v in ticks]).pose)
+
+    return update
+
+
+def logits() -> tuple[int, int, int]:
+    """`(wall, floor, unknown)` logits as the extension writes them: read off a tiny `room`, so
+    the demo never hard-codes the stack's constants."""
+    g = nav_rs.room(1.0, 0.05, [(-0.1, -0.1, 0.1, 0.1)])
+    d = np.asarray(g.data)
+    return int(d.max()), int(d.min()), int(nav_rs.GRID_UNKNOWN)
+
+
+def compose(a: Sequence[float], b: Sequence[float]) -> tuple[float, float, float]:
+    return nav_rs.compose(tuple(a), tuple(b))
+
+
+def between(a: Sequence[float], b: Sequence[float]) -> tuple[float, float, float]:
+    return nav_rs.between(tuple(a), tuple(b))
+
+
+def inverse(a: Sequence[float]) -> tuple[float, float, float]:
+    return nav_rs.inverse(tuple(a))
+
+
+def wrap(a: float) -> float:
+    return (a + math.pi) % (2.0 * math.pi) - math.pi
+
+
+def footprint_radius(fp: dict[str, float]) -> float:
+    """The circumscribed radius of a footprint dict (a disc or a box about the turn centre)."""
+    if "radius_m" in fp:
+        return float(fp["radius_m"])
+    xs = (abs(fp["x_min_m"]), abs(fp["x_max_m"]))
+    ys = (abs(fp["y_min_m"]), abs(fp["y_max_m"]))
+    return math.hypot(max(xs), max(ys))
+
+
+class Refused(Exception):
+    """A goal or a plan refused; `refusal` is the dict the tools report."""
+
+    def __init__(self, refusal: dict[str, Any]):
+        super().__init__(refusal.get("why", "refused"))
+        self.refusal = refusal
+
+
+@dataclass
+class Extent:
+    """The live map's cells: `width` x `height` of `res` metres, lower-left corner `origin`."""
+
+    origin: tuple[float, float]
+    width: int
+    height: int
+    res: float = 0.05
+
+
+@dataclass
+class LinkParams:
+    """Everything handed to nav_rs, as dicts of its own parameter names. `None` fields take the
+    extension's defaults with the footprint filled in."""
+
+    footprint: dict[str, float]
+    limits: dict[str, float]
+    controller: str = "rpp"
+    dt: float = 0.05
+    crop_cells: int = 80
+    crop_every: int = 2
+    unknown_policy: str = "Forbid"
+    inflation_radius_m: float = 0.6
+    on_block: str = "ask"
+    navigator: dict[str, Any] = field(default_factory=dict)
+    mapper: dict[str, Any] = field(default_factory=dict)
+    localize: dict[str, Any] = field(default_factory=dict)
+    goal_check: dict[str, Any] = field(default_factory=dict)
+    mission: dict[str, Any] = field(default_factory=dict)
+    min_known_cells: int = 2000
+    reference_every_s: float = 2.0
+    lost_after_s: float = 2.0
+    # A scan is integrated only when the match of the same update confirmed the correction in
+    # force (`since_confirmed == 0`): a slipped scan placed from a drifting estimate would bend
+    # the map the localiser matches against, and it would then "confirm" the wrong pose.
+    # Unconfirmed for more than `degraded_after` updates reads `degraded`, not `ok`.
+    degraded_after: int = 2
+    # While unconfirmed the matcher searches this much wider window `(xy_m, yaw_rad)` round the
+    # held correction: a one-sided slip turns the dead reckoning by tens of degrees in a couple of
+    # seconds, past the extension's default window, and the pose could never be found again.
+    recover_window: tuple[float, float] = (1.0, math.radians(45.0))
+    turn_tol_rad: float = 0.03
+    turn_gain: float = 2.0
+
+
+@dataclass
+class TickOut:
+    """One control tick: what the navigator asked, what the guard let through, and why."""
+
+    t: float
+    est: tuple[float, float, float]
+    asked: tuple[float, float]
+    cmd: tuple[float, float]
+    verdict: str
+    reason: Optional[str]
+    speed_cap: Optional[float]
+    state: str
+    abort: Optional[str]
+    owner: str
+    replanned: bool
+    fell_back: bool
+    scan: bool
+    loc: dict[str, Any]
+    blocked_raised: bool
+    mission: Optional[dict[str, Any]]
+
+
+class NavLink:
+    """The stack, as the session drives it. See the module docstring."""
+
+    def __init__(self, params: LinkParams, extent: Extent, start: Sequence[float]):
+        require()
+        self.p = params
+        self.extent = extent
+        self.start = tuple(float(v) for v in start)
+        self.wall, self.floor, self.unknown = logits()
+        fp = params.footprint
+        self.clearance = footprint_radius(fp)
+        self.cost_params = {
+            **nav_rs.default_params("cost"),
+            "footprint": fp,
+            "unknown_policy": params.unknown_policy,
+            "inflation_radius_m": params.inflation_radius_m,
+        }
+        self.plan_params = {**nav_rs.default_params("plan"), "footprint": fp}
+        self.guard_params = {
+            **nav_rs.default_params("guard"),
+            "footprint": fp,
+            "unknown_policy": params.unknown_policy,
+        }
+        self.follow_params = nav_rs.default_params("follow")
+        self.nav_params = {**nav_rs.default_params("navigator"), **params.navigator, "on_block": params.on_block}
+        self.goal_params = {**nav_rs.default_params("goal_check"), **params.goal_check}
+        self.loc_params = {**nav_rs.default_params("localize"), **params.localize}
+        self.mapper = nav_rs.Mapper(
+            extent.res,
+            extent.width,
+            extent.height,
+            origin=extent.origin,
+            params={**nav_rs.default_params("mapper"), **params.mapper},
+        )
+        kw = dict(limits=params.limits, footprint=fp, dt=params.dt, follow=self.follow_params)
+        if params.controller == "mppi":
+            kw["mppi"] = nav_rs.default_params("mppi")
+        self.nav = nav_rs.Navigator(self.nav_params, controller=params.controller, **kw)
+        self.places = nav_rs.Places()
+        self.mission = None
+        self.mission_params = {**nav_rs.default_params("mission"), **params.mission}
+        self.speed = nav_rs.SpeedZones([], revision=0)
+        self.speed_list: list[dict[str, Any]] = []
+        self.keepouts: list[tuple[float, float, float]] = []
+        self.zone_rev = 0
+        # map, localiser, crop
+        self.map_rev = 0
+        self._map_cache: Optional[tuple[int, Any]] = None
+        self._plan_cache: Optional[tuple[tuple[int, int], Any]] = None
+        self.loc = None
+        self.loc_state = "bootstrapping"
+        self.loc_status: dict[str, Any] = {}
+        self.corr0 = self.start  # map <- odom while the odometry starts at the origin
+        self.last_reference_t = -1e9
+        self.lost_since: Optional[float] = None
+        self.since_confirmed = 0
+        self.held_for_loc = False
+        self.last_correction = {"dx": 0.0, "dy": 0.0, "dyaw_deg": 0.0, "at_s": None}
+        self.crop = None
+        self.crop_seq = 0
+        self.crop_t = 0.0
+        self.ticks = 0
+        self.odom = (0.0, 0.0, 0.0)
+        self.est = self.start
+        self.goal_rev0 = 0
+        self.turn_target: Optional[float] = None
+        self.now = 0.0
+
+    # ----------------------------------------------------------------- map and localisation
+
+    def known_cells(self) -> int:
+        d = np.asarray(self.map().data)
+        return int(np.count_nonzero(d != self.unknown))
+
+    def map(self):
+        """The live map (cached per revision)."""
+        if self._map_cache is None or self._map_cache[0] != self.map_rev:
+            self._map_cache = (self.map_rev, self.mapper.map)
+        return self._map_cache[1]
+
+    def map_array(self) -> np.ndarray:
+        return np.asarray(self.map().data)
+
+    def plan_grid(self):
+        """The live map with the keep-out discs painted in as walls: what plans and goal checks
+        read."""
+        key = (self.map_rev, self.zone_rev)
+        if self._plan_cache is None or self._plan_cache[0] != key:
+            g = self.map()
+            if not self.keepouts:
+                out = g
+            else:
+                d = np.array(g.data, dtype=np.int8, copy=True)
+                paint_discs(d, g.res, g.origin, self.keepouts, self.wall)
+                out = nav_rs.LogitGrid(d, g.res, origin=g.origin)
+            self._plan_cache = (key, out)
+        return self._plan_cache[1]
+
+    def compose_start(self, odom: Sequence[float]) -> tuple[float, float, float]:
+        """The dead-reckoned pose in the map frame: odometry alone, no scan correction."""
+        return compose(self.start, odom)
+
+    def correction(self) -> tuple[float, float, float]:
+        return self.loc.correction if self.loc is not None else self.corr0
+
+    def estimate(self, odom: Sequence[float]) -> tuple[float, float, float]:
+        return compose(self.correction(), odom)
+
+    def scan_object(self, ranges: np.ndarray, angle_min: float, angle_step: float, max_range: float):
+        return nav_rs.RangeScan(np.asarray(ranges, dtype=np.float64), angle_min, angle_step, max_range)
+
+    def integrate_scan(self, sensor_pose: Sequence[float], scan) -> int:
+        seen = self.mapper.integrate(tuple(sensor_pose), scan)
+        self.map_rev += 1
+        return seen
+
+    def localise(self, scan_points_base: np.ndarray, odom: Sequence[float], t: float) -> None:
+        """One scan matched against the live map; the localiser's state after it."""
+        if self.loc is None:
+            if self.known_cells() < self.p.min_known_cells:
+                return
+            try:
+                self.loc = nav_rs.Localizer(self.map(), self.loc_params, correction=self.corr0)
+                self.last_reference_t = t
+            except ValueError:
+                return  # not enough walls yet: still bootstrapping
+        elif t - self.last_reference_t >= self.p.reference_every_s:
+            try:
+                self.loc.set_reference(self.map())
+                self.last_reference_t = t
+            except ValueError:
+                pass
+        before = self.loc.correction
+        window = tuple(self.p.recover_window) if self.since_confirmed > 0 else None
+        status = self.loc.update(np.asarray(scan_points_base, dtype=np.float64), tuple(odom), window)
+        self.since_confirmed = int(status["since_confirmed"])
+        self.loc_status = dict(status)
+        after = self.loc.correction
+        if before != after:
+            d = between(before, after)
+            self.last_correction = {
+                "dx": d[0],
+                "dy": d[1],
+                "dyaw_deg": math.degrees(d[2]),
+                "at_s": t,
+            }
+        q = status["quality"]
+        if q == "lost":
+            self.lost_since = t if self.lost_since is None else self.lost_since
+        else:
+            self.lost_since = None
+        if self.lost_since is not None and t - self.lost_since >= self.p.lost_after_s:
+            self.loc_state = "lost"
+        elif q == "tracking" and self.since_confirmed <= self.p.degraded_after:
+            self.loc_state = "ok"
+        else:
+            self.loc_state = "degraded" if self.loc is not None else "bootstrapping"
+
+    def mapping_allowed(self) -> bool:
+        """Whether a scan may be integrated now: before the localiser exists (bootstrap builds
+        the map it needs), else only right after a match that confirmed the correction in force.
+        Never while lost."""
+        if self.loc is None:
+            return True
+        return self.loc_state != "lost" and self.since_confirmed == 0
+
+    def localisation(self) -> dict[str, Any]:
+        s = self.loc_status
+        return {
+            "state": self.loc_state,
+            "quality": s.get("quality"),
+            "score": s.get("last_score"),
+            "last_refusal": s.get("last_refusal"),
+            "adopted": s.get("adopted", 0),
+            "updates": s.get("updates", 0),
+            "last_correction": dict(self.last_correction),
+        }
+
+    # ----------------------------------------------------------------- the control tick
+
+    def _crop(self, t: float) -> None:
+        if self.crop is None or self.ticks % self.p.crop_every == 0:
+            x, y, _ = self.est
+            self.crop = nav_rs.crop_costmap(self.plan_grid(), x, y, self.p.crop_cells, self.cost_params)
+            self.crop_seq += 1
+            self.crop_t = t
+
+    def _serve(self, t: float) -> None:
+        req = self.nav.plan_request(t)
+        if req is None:
+            return
+        grid = self.plan_grid()
+        if req.get("clear_around_m"):
+            grid = nav_rs.clear_around(grid, self.est[0], self.est[1], req["clear_around_m"])
+        try:
+            path = self._plan(grid, self.est, req["goal"])
+            self.nav.plan_result(
+                req["seq"], path, self.est, t, self.crop, self.crop_seq, unknown_m=nav_rs.unknown_m(self.map(), path)
+            )
+        except nav_rs.PlanError as e:
+            self.nav.plan_result(req["seq"], None, self.est, t, self.crop, self.crop_seq, error=e)
+
+    def _plan(self, grid, start, goal):
+        return nav_rs.plan(
+            grid,
+            tuple(start),
+            tuple(goal),
+            plan=self.plan_params,
+            follow=self.follow_params,
+            v_max=self.p.limits["v_max"],
+            turning=True,
+            cost=self.cost_params,
+        )
+
+    def _guard(self, cmd, turn_to):
+        age_ms = int(round((self.now - self.crop_t) * 1000.0))
+        return nav_rs.guard(
+            tuple(cmd),
+            self.est,
+            self.crop,
+            self.guard_params,
+            self.p.limits,
+            age_ms=age_ms,
+            turn_to=turn_to,
+            keepouts=self.keepouts or None,
+            speed_zones=self.speed if len(self.speed) else None,
+        )
+
+    def tick(self, odom: Sequence[float], t: float, scan=None, scan_points: Optional[np.ndarray] = None,
+             sensor_offset: Sequence[float] = (0.0, 0.0, 0.0)) -> TickOut:
+        """One control tick at sim time `t` with the dead-reckoned `odom` pose. With a scan:
+        localise, then map from the estimate only if this scan's match confirmed it (see
+        `mapping_allowed`)."""
+        self.now = t
+        self.odom = tuple(odom)
+        state_before = self.nav.state
+        rev0 = self.nav.path_revision
+        if scan is not None:
+            self.localise(scan_points if scan_points is not None else scan.points(), odom, t)
+            self.est = self.estimate(odom)
+            if self.mapping_allowed():
+                self.integrate_scan(compose(self.est, sensor_offset), scan)
+        else:
+            self.est = self.estimate(odom)
+        # a lost localiser holds the goal until it recovers
+        if self.loc_state == "lost" and self.nav.state == "following" and not self.held_for_loc:
+            self.nav.pause()
+            self.held_for_loc = True
+        elif self.held_for_loc and self.loc_state != "lost":
+            self.nav.resume(t)
+            self.held_for_loc = False
+        self._crop(t)
+        self._serve(t)
+        if self.turn_target is not None and self.nav.state not in ("planning", "following"):
+            asked, turn_to, fell_back = self._turn_cmd(), self.turn_target, False
+        else:
+            step = self.nav.tick(self.est, t, self.crop, crop_seq=self.crop_seq)
+            asked, turn_to, fell_back = tuple(step.cmd), step.turn_to, bool(step.fell_back)
+        g = self._guard(asked, turn_to)
+        self.nav.judged(g.verdict, g.reason, t)
+        mission = self._mission_tick(t)
+        self.ticks += 1
+        rev = self.nav.path_revision
+        cap = self.speed.limit_at(self.est[0], self.est[1]) if len(self.speed) else None
+        state = self.nav.state
+        return TickOut(
+            t=t,
+            est=self.est,
+            asked=asked,
+            cmd=tuple(g.cmd),
+            verdict=g.verdict,
+            reason=g.reason,
+            speed_cap=cap,
+            state=state,
+            abort=self.nav.abort_reason,
+            owner="turn" if self.turn_target is not None else "nav",
+            replanned=rev > rev0 and rev > self.goal_rev0 + 1,
+            fell_back=fell_back,
+            scan=scan is not None,
+            loc=self.localisation(),
+            blocked_raised=state == "blocked" and state_before != "blocked",
+            mission=mission,
+        )
+
+    # ----------------------------------------------------------------- turn in place
+
+    def _turn_cmd(self) -> tuple[float, float]:
+        err = wrap(self.turn_target - self.est[2])
+        w_max = self.p.limits["w_max"]
+        w = max(-w_max, min(w_max, self.p.turn_gain * err))
+        if abs(w) < 0.15 and abs(err) > self.p.turn_tol_rad:
+            w = math.copysign(0.15, err)
+        return (0.0, w)
+
+    def start_turn(self, yaw: float) -> None:
+        """Turn in place to `yaw` on the following ticks: a pure turn twist, guarded every tick
+        with the heading it stops at. Only with no goal held."""
+        if self.nav.state in ("planning", "following", "blocked"):
+            raise ValueError("a goal is held: cancel it before turning in place")
+        self.turn_target = wrap(float(yaw))
+
+    def turn_done(self) -> bool:
+        return self.turn_target is None or abs(wrap(self.turn_target - self.est[2])) <= self.p.turn_tol_rad
+
+    def stop_turn(self) -> None:
+        self.turn_target = None
+
+    # ----------------------------------------------------------------- goals
+
+    def refusal(self, goal: Sequence[float]) -> Optional[dict[str, Any]]:
+        """`None` if `goal` would be taken, else the typed refusal as a dict."""
+        grid = self.plan_grid()
+        try:
+            nav_rs.check_goal(
+                tuple(goal),
+                self.est,
+                grid,
+                footprint=self.p.footprint,
+                params=self.goal_params,
+                keepouts=self.keepouts or None,
+            )
+        except nav_rs.GoalRefusal as e:
+            return {
+                "reason": e.reason,
+                "why": str(e),
+                "nearest_free": _r3pair(e.nearest_free),
+                "detail": _jsonable(e.detail),
+            }
+        try:
+            self._plan(grid, self.est, goal)
+        except nav_rs.PlanError as e:
+            near = None
+            if not nav_rs.known_free(grid, goal[0], goal[1], self.clearance):
+                near = nav_rs.nearest_free(grid, goal[0], goal[1], self.clearance, self.goal_params["hint_reach_m"])
+            return {
+                "reason": "plan",
+                "why": f"the planner refused: {e}",
+                "nearest_free": _r3pair(near),
+                "detail": {"name": str(e), "code": int(e.code)},
+            }
+        return None
+
+    def plan_path(self, goal: Sequence[float]) -> np.ndarray:
+        """A path from the estimate; `Refused` with the planner's reason if there is none."""
+        try:
+            return np.asarray(self._plan(self.plan_grid(), self.est, goal))
+        except nav_rs.PlanError as e:
+            raise Refused(self.plan_error(e)) from None
+
+    def plan_error(self, e: BaseException) -> Optional[dict[str, Any]]:
+        if nav_rs is not None and isinstance(e, nav_rs.PlanError):
+            return {"reason": "plan", "why": f"the planner refused: {e}", "nearest_free": None,
+                    "detail": {"name": str(e), "code": int(e.code)}}
+        return None
+
+    def send_goal(self, goal: Sequence[float], t: float) -> None:
+        self.stop_turn()
+        self.nav.set_goal(tuple(goal), t)
+        self.goal_rev0 = self.nav.path_revision
+        self._crop(t)
+        self._serve(t)
+
+    def cancel(self) -> None:
+        self.nav.cancel()
+
+    def report(self) -> Optional[dict[str, Any]]:
+        return self.nav.report
+
+    def resolve(self, seq: int, choice: str, t: float) -> None:
+        self.nav.resolve(int(seq), choice, t)
+
+    def status(self) -> dict[str, Any]:
+        path = np.asarray(self.nav.path)
+        return {
+            "state": self.nav.state,
+            "abort_reason": self.nav.abort_reason,
+            "blocked": self.nav.state == "blocked",
+            "cause": self.nav.cause,
+            "goal": self.nav.goal,
+            "path": path,
+            "path_left_m": path_left(self.est, path),
+        }
+
+    def path(self) -> np.ndarray:
+        return np.asarray(self.nav.path)
+
+    def path_revision(self) -> int:
+        return int(self.nav.path_revision)
+
+    def first_blocked(self, path: np.ndarray) -> Optional[tuple[float, float]]:
+        cost = nav_rs.costmap(self.plan_grid(), self.cost_params)
+        return nav_rs.first_blocked(path, cost, self.p.footprint)
+
+    def unknown_m(self, path: np.ndarray) -> float:
+        return float(nav_rs.unknown_m(self.map(), path))
+
+    def frontiers(self, min_cells: int) -> list[dict[str, Any]]:
+        out = []
+        for f in nav_rs.frontiers(self.map(), self.est, clearance=self.clearance, min_cells=min_cells):
+            out.append({"x": f.x, "y": f.y, "cells": f.cells, "goal": tuple(f.goal),
+                        "distance_m": f.distance_m, "nearest": tuple(f.nearest)})
+        return out
+
+    def nearest_free(self, x: float, y: float, reach: float) -> Optional[tuple[float, float]]:
+        return nav_rs.nearest_free(self.plan_grid(), x, y, self.clearance, reach)
+
+    # ----------------------------------------------------------------- places
+
+    def place_set(self, name: str, pose: Sequence[float]) -> dict[str, Any]:
+        replaced = self.places.find(name) is not None
+        self.places.set(name, tuple(pose))
+        p = dict(self.places.find(name))
+        p["replaced"] = replaced
+        return p
+
+    def place_pose(self, name: str) -> tuple[float, float, float]:
+        return self.places.pose(name)
+
+    def place_list(self) -> list[dict[str, Any]]:
+        return [dict(p) for p in self.places.as_list()]
+
+    def place_remove(self, name: str) -> bool:
+        return bool(self.places.remove(name))
+
+    # ----------------------------------------------------------------- mission
+
+    def mission_start(self, legs: list[dict[str, Any]], t: float, params: Optional[dict[str, Any]] = None):
+        """`legs`: `{"label", "goal": (x, y, theta), "dwell_s"}`. Starts the first leg."""
+        self.stop_turn()
+        m = nav_rs.Mission(legs, {**self.mission_params, **(params or {})})
+        self.mission = m
+        self._apply(m.start(t), t)
+        return m
+
+    def _apply(self, cmd, t: float) -> None:
+        what, pose = cmd
+        if what == "goto":
+            self.send_goal(pose, t)
+        elif what == "cancel":
+            self.nav.cancel()
+
+    def mission_running(self) -> bool:
+        return self.mission is not None and self.mission.phase["phase"] in ("driving", "dwelling")
+
+    def _mission_tick(self, t: float) -> Optional[dict[str, Any]]:
+        if self.mission is None:
+            return None
+        if self.mission_running():
+            self._apply(self.mission.tick(self.nav, t), t)
+        return dict(self.mission.phase)
+
+    def mission_cancel(self) -> None:
+        if self.mission is not None:
+            self._apply(self.mission.cancel(), self.now)
+
+    def mission_status(self) -> dict[str, Any]:
+        if self.mission is None:
+            return {"phase": "none", "leg": None, "records": []}
+        return {**dict(self.mission.phase), "records": [dict(r) for r in self.mission.records]}
+
+    # ----------------------------------------------------------------- zones
+
+    def set_speed_zones(self, zones: list[dict[str, Any]]) -> int:
+        rev = self.speed.revision + 1
+        self.speed = nav_rs.SpeedZones([(z["polygon"], z["v_max"]) for z in zones], revision=rev)
+        self.speed_list = [dict(z) for z in zones]
+        self.zone_rev += 1
+        return rev
+
+    def set_keepouts(self, circles: list[tuple[float, float, float]]) -> None:
+        self.keepouts = [tuple(map(float, c)) for c in circles]
+        self.zone_rev += 1
+
+
+def paint_discs(data: np.ndarray, res: float, origin: Sequence[float], discs, value: int) -> None:
+    """Set the cells whose centre lies within each `(x, y, r)` disc to `value`, in place."""
+    h, w = data.shape
+    xs = origin[0] + (np.arange(w) + 0.5) * res
+    ys = origin[1] + (np.arange(h) + 0.5) * res
+    for x, y, r in discs:
+        mask = (xs[None, :] - x) ** 2 + (ys[:, None] - y) ** 2 <= r * r
+        data[mask] = value
+
+
+def path_left(pose: Sequence[float], path: np.ndarray) -> float:
+    """Metres of `path` still ahead of `pose` (from its projection on the nearest segment)."""
+    path = np.asarray(path, dtype=float).reshape(-1, 2)
+    if len(path) < 2:
+        return 0.0
+    p = np.array(pose[:2])
+    a, b = path[:-1], path[1:]
+    d = b - a
+    l2 = np.maximum((d * d).sum(1), 1e-12)
+    tt = np.clip(((p - a) * d).sum(1) / l2, 0.0, 1.0)
+    q = a + tt[:, None] * d
+    i = int(np.argmin(np.hypot(*(p - q).T)))
+    rest = np.hypot(*np.diff(path[i + 1 :], axis=0).T).sum() if len(path) > i + 2 else 0.0
+    return float(np.hypot(*(b[i] - q[i])) + rest)
+
+
+def _r3pair(p):
+    return None if p is None else [round(float(p[0]), 3), round(float(p[1]), 3)]
+
+
+def _jsonable(v):
+    if isinstance(v, dict):
+        return {str(k): _jsonable(x) for k, x in v.items()}
+    if isinstance(v, (list, tuple)):
+        return [_jsonable(x) for x in v]
+    if isinstance(v, float):
+        return round(v, 3)
+    return v

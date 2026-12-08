@@ -1,0 +1,24 @@
+# The agentic simulation demo: a Claude agent drives a simulated robot through the nav_rs stack
+# over MCP, in MuJoCo physics, rendered over a Gaussian splat scene. Not published, not a cargo
+# workspace member. Dependencies only: the package itself is never installed, its modules run as
+# `python -m agentic_sim.<name>` from this directory (see README.md).
+
+[project]
+name = "agentic-sim"
+version = "0.0.0"
+description = "nav_rs agentic demo: MuJoCo physics, Gaussian splat rendering, an MCP tool server and an agent runner"
+requires-python = ">=3.10"
+license = { text = "Apache-2.0" }
+dependencies = ["numpy==2.5.5", "pillow==13.0.0", "tomli==2.5.0; python_version < '3.11'"]
+
+[project.optional-dependencies]
+sim = ["mujoco==3.17.0"]
+render = ["torch==2.15.0", "gsplat==1.5.3", "imageio-ffmpeg==0.8.2"]
+agent = ["claude-agent-sdk==0.2.190", "mcp==2.3.0"]
+test = ["pytest==9.2.0"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-p no:cacheprovider"
+markers = ["gpu: needs mujoco (and gsplat for the camera part): run on the CUDA host only"]
