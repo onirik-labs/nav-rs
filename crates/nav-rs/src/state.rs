@@ -6,6 +6,7 @@ use crate::planner::PlanError;
 /// Why a goal was given up. The discriminants are stable wire codes: never renumber.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
+#[non_exhaustive]
 pub enum AbortReason {
     /// Not in nav's configured frame (`odom` or `world`).
     BadFrame = 1,

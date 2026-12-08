@@ -363,7 +363,7 @@ fn run_painted(
                 c.note_stopped();
             }
             Verdict::Slowed => out.guard_slowed += 1,
-            Verdict::Admit => {}
+            _ => {}
         }
         out.dv_sum += (cmd.v - last_v).abs();
         last_v = cmd.v;

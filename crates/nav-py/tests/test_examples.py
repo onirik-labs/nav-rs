@@ -46,3 +46,10 @@ def test_saving_draws_a_file_or_says_why_not(plot_plan, tmp_path):
         assert r["saved"] is None and not out.exists()
     else:
         assert r["saved"] == str(out) and out.stat().st_size > 0
+
+
+def test_the_agentic_loop_abandons_a_blocked_goal_and_shows_a_refusal():
+    r = load("agentic_loop").main()
+    assert r["blocked_cause"] == "path_blocked" and r["stale_refused"]
+    assert (r["state"], r["abort_reason"]) == ("aborted", "given_up")
+    assert r["refusal"] == "occupied" and r["nearest_free"] is not None

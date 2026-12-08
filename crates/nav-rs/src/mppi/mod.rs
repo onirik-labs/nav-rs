@@ -19,6 +19,7 @@ mod rollout;
 pub use cost::{BoxRules, Target, WindowPoint, path_window};
 pub use follower::MppiFollower;
 pub use params::{MppiParams, MppiWeights};
+pub(crate) use rollout::XorShift;
 
 #[cfg(feature = "parallel")]
 use std::sync::atomic::{AtomicBool, AtomicUsize};

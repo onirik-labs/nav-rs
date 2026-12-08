@@ -32,6 +32,9 @@ examples:
     cargo run --release -p nav-rs --example custom_controller
     cargo run --release -p nav-rs --example keepout_zones
     cargo run --release -p nav-rs --example explore
+    cargo run --release -p nav-rs --example navigator_recovery
+    cargo run --release -p nav-rs --example mission
+    cargo run --release -p nav-rs --example localize_slip
     cargo run --release -p nav-odometry --example wheel_odometry
 
 # Rustdoc with warnings denied.
@@ -58,6 +61,7 @@ py:
     .venv/bin/python crates/nav-py/examples/python_controller.py
     .venv/bin/python crates/nav-py/examples/quickstart.py
     .venv/bin/python crates/nav-py/examples/plot_plan.py
+    .venv/bin/python crates/nav-py/examples/agentic_loop.py
 
 # Delete what `py` leaves in the tree: the compiled extension and Python caches embed absolute
 # build paths, and the denylist refuses them.
@@ -77,7 +81,7 @@ media:
 media-check:
     cargo run --release -p nav-media --bin render -- --out docs/media --check
 
-# Everything a change must pass. `cargo semver-checks --baseline-rev v0.1.0` is run on its own:
+# Everything a change must pass. `cargo semver-checks --baseline-rev v0.1.1` is run on its own:
 # it needs the tool installed. `media-check` is not here: the rendered bytes are only promised on
 # one platform (see tools/media/README.md). The denylist runs first, before `py` leaves build
 # artifacts in the tree.

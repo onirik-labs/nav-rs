@@ -54,3 +54,15 @@ test = true
 [[example]]
 name = "explore"
 test = true
+
+[[example]]
+name = "navigator_recovery"
+test = true
+
+[[example]]
+name = "mission"
+test = true
+
+[[example]]
+name = "localize_slip"
+test = true

@@ -3,8 +3,9 @@
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
 **A navigation stack for mobile robots in plain Rust.** Costmap, A*, regulated pure pursuit, MPPI,
-a safety guard, a goal state machine, a command mux, keep-out zones, frontier queries, wheel
-odometry and a kinematic simulator, with Python bindings and an MCP server.
+a safety guard, a goal state machine and a navigator that recovers from blocks or asks, goal
+checks, named places and missions, keep-out and speed zones, frontier queries, mapping and scan
+localisation, wheel odometry and a kinematic simulator, with Python bindings and an MCP server.
 
 No middleware, no I/O, no async runtime in the library. You own the clock and the transport;
 nav-rs decides where the robot goes and whether a command is safe to send.
@@ -29,6 +30,27 @@ guard's verdict colour. Every picture on this page is rendered from a seeded sim
   `wasm32-unknown-unknown`).
 - **Testable without a robot.** A kinematic simulator runs the whole loop in a unit test, from
   Rust, from Python, or from an agent over MCP.
+- **Built for agents.** A goal that cannot be reached is refused before anything moves, with the
+  reason and the nearest free spot; a goal that gets stuck says why and what can be done, and
+  waits for an answer. Nothing an agent sends reaches the base without the guard.
+
+## What is in it
+
+- **Navigator** (`navigator`): supervises a goal as a pure state machine. It confirms a block
+  over several crops, takes small detours at once, reroutes a base the guard keeps holding, plans
+  again once when no progress is made, then aborts with the cause or parks with a report of the
+  choices (reroute, wait, resume, abandon) for a person or an agent to answer.
+- **Goals** (`goals`): `check_goal` names why a goal is refused (occupied, unseen, off the map,
+  in a keep-out, too far, stale pose or map) with the nearest free spot; named places; missions
+  that visit goals in order with dwell, timeout and retries.
+- **Speed zones** (`zones::SpeedZones`): polygons with a top speed the guard holds every command
+  to along its sweep.
+- **Localisation** (`localize`): a correlative scan matcher that refines a pose against a known
+  map, adopts a correction only when several scans agree across motion, and reports its quality
+  and why each scan was refused.
+- **Mapping** (`mapping`): a log-odds occupancy grid built from range scans.
+- **A sensing simulator** (`sim`): a range sensor with seeded noise, odometry that slips, the pose
+  the stack believes beside the true one, and a true world apart from the mapped one.
 
 ## How it fits together
 
@@ -46,13 +68,16 @@ flowchart LR
     S -- "admit, slow or stop" --> M["mux<br/>e-stop, operator, autonomy"]
     M --> B(["your base"])
     B -. pose .-> F
-    N["state<br/>goal state machine"] -.-> P
+    N["navigator<br/>goal supervision, recovery"] -.-> P
     N -.-> F
+    S -. verdict .-> N
 ```
 
 Every stage between the grid and the base is a module or a function of the `nav-rs` crate and can
-be used alone; the grid and the base are yours. `sim::Sim` wires all of them to a base model, one control
-tick per `step`.
+be used alone; the grid and the base are yours. The navigator sits between the goal state machine
+and the controller: it asks for plans, proposes the controller's twist and reads the guard's
+verdict back; the guard is still the last stage before the mux. `sim::Sim` wires all of them to
+a base model, one control tick per `step`.
 
 ## See it
 
@@ -138,11 +163,20 @@ through the guard. `just clean-py` removes the build artifacts `just py` leaves 
 cargo run --release -p nav-mcp      # a stdio server on a simulated base, starts on the `empty` room
 ```
 
-An agent plans, previews and drives through thirteen tools: `load_map`, `map_view`, `robot_state`,
-`plan_path`, `preview_goal`, `is_route_clear`, `frontiers`, `nearest_free`, `set_keepouts`,
-`nav_goto_pose`, `nav_status`, `nav_cancel`, `step_sim`. There is no raw-velocity tool: every
-motion is a pose goal the planner accepts and the guard checks. See
-[crates/nav-mcp](crates/nav-mcp/README.md) and [docs/agents.md](docs/agents.md).
+An agent plans, previews and drives through twenty-seven tools:
+
+| Group | Tools |
+|---|---|
+| Map and state | `load_map`, `map_view`, `robot_state`, `frontiers`, `nearest_free`, `set_keepouts`, `speed_zones_set` |
+| Plans and goals | `plan_path`, `preview_goal`, `is_route_clear`, `nav_goto_pose`, `nav_goto_place`, `nav_status`, `nav_cancel` |
+| Blocked goals | `nav_blocked`, `resolve_blocked` |
+| Places and missions | `places_list`, `places_set`, `places_remove`, `places_load`, `places_save`, `mission_start`, `mission_status`, `mission_cancel` |
+| Simulation | `step_sim`, `sim_set_slip`, `localization_status` |
+
+There is no raw-velocity tool: every motion is a pose goal the stack accepts and the guard checks.
+A refused goal comes back with its reason and the nearest free spot, and a goal that gets stuck
+stops `step_sim` and waits for `resolve_blocked`. See [crates/nav-mcp](crates/nav-mcp/README.md)
+and [docs/agents.md](docs/agents.md).
 
 ## Examples
 
@@ -153,11 +187,15 @@ motion is a pose goal the planner accepts and the guard checks. See
 | `cargo run --release -p nav-rs --example custom_controller` | your own `Controller`, guarded like the built-in ones |
 | `cargo run --release -p nav-rs --example keepout_zones` | zones, the detour, and the errors that name a zone |
 | `cargo run --release -p nav-rs --example explore` | frontier exploration of a map revealed as the base moves |
+| `cargo run --release -p nav-rs --example navigator_recovery` | the navigator going round a box, then a wall it cannot pass: abort, or ask and be answered |
+| `cargo run --release -p nav-rs --example mission` | named places, a refused goal and its nearest free spot, a mission, a speed zone |
+| `cargo run --release -p nav-rs --example localize_slip` | slipping odometry corrected by scans matched against the map |
 | `cargo run --release -p nav-odometry --example wheel_odometry` | encoder ticks to a pose, and a gyro correcting wheel slip |
 | `cargo run --release -p nav-rs --example mppi_bench` | MPPI tick timings and the decision hashes |
 | `python crates/nav-py/examples/quickstart.py` | plan and drive from Python |
 | `python crates/nav-py/examples/python_controller.py` | a controller written in Python |
 | `python crates/nav-py/examples/plot_plan.py` | the costmap and a plan as numpy arrays |
+| `python crates/nav-py/examples/agentic_loop.py` | a blocked goal reported and abandoned, then a goal refused with the nearest free spot |
 
 Every Rust example but `mppi_bench` asserts the outcome it prints and carries a `smoke` test that
 `cargo test` runs. The Python ones need the module built (`just py`), and the pytest suite runs
@@ -167,11 +205,11 @@ them too.
 
 | Crate | What it is | Depends on |
 |---|---|---|
-| [`nav-core`](crates/nav-core/README.md) | `Pose2`, `Twist2`, the exact exponential step, `wrap_pi`, `Grid<T>`, the cell encoding | `glam` |
-| [`nav-rs`](crates/nav-rs/README.md) | the stack: `costmap`, `denoise`, `footprint`, `zones`, `planner`, `follow`, `mppi`, `controller`, `guard`, `state`, `mux`, `behaviors`, `blocked`, `explore`, `sim` | `nav-core` |
+| [`nav-core`](crates/nav-core/README.md) | `Pose2` and its frame algebra (`compose`, `inverse`, `between`), `Twist2`, the exact exponential step, `wrap_pi`, `Grid<T>`, the cell encoding | `glam` |
+| [`nav-rs`](crates/nav-rs/README.md) | the stack: `costmap`, `denoise`, `footprint`, `zones`, `planner`, `follow`, `mppi`, `controller`, `guard`, `state`, `navigator`, `goals`, `mux`, `behaviors`, `blocked`, `explore`, `mapping`, `localize`, `sim` | `nav-core` |
 | [`nav-odometry`](crates/nav-odometry/README.md) | tick integrator, gyro-aided yaw, differential and Kiwi-3 kinematics | `nav-core`, `glam`, `thiserror` |
 | [`nav-py`](crates/nav-py/README.md) | Python bindings (pyo3, abi3, maturin), module `nav_rs` | the three above, `pyo3`, `numpy`, `serde`, `serde_json` |
-| [`nav-mcp`](crates/nav-mcp/README.md) | MCP server over stdio, backed by the simulator | `nav-rs`, `nav-core`, `rmcp`, `tokio`, `serde`, `serde_json` |
+| [`nav-mcp`](crates/nav-mcp/README.md) | MCP server over stdio, backed by the simulator | `nav-rs` (with `serde`), `nav-core`, `rmcp`, `tokio`, `serde`, `serde_json` |
 
 [`tools/media`](tools/media/README.md) (`nav-media`, not published) renders the pictures above.
 
@@ -207,7 +245,7 @@ scripts/denylist.sh   # disclosure gate; extra patterns come from a list outside
 
 ## Status
 
-Version 0.1: the API is still moving. A breaking change bumps the minor version and is listed in
+Version 0.2: the API is still moving. A breaking change bumps the minor version and is listed in
 the changelog. Not on crates.io or PyPI yet.
 
 License: [Apache-2.0](LICENSE).

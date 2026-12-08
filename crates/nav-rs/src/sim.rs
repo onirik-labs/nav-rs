@@ -12,7 +12,7 @@
 //! lag, so what the sim proves is the stack's decisions, not a robot's dynamics. The world is
 //! known exactly; an obstacle that appears is [`Sim::set_world`].
 //!
-//! Every twist that moves the base goes through [`guard_aimed`] on every tick it is held: the
+//! Every twist that moves the base goes through [`guard_zoned`] on every tick it is held: the
 //! controller's, the operator's ([`Sim::teleop`]) and a caller's own ([`Sim::step_with`]) alike.
 //!
 //! Deterministic: the same world, parameters and calls give the same poses on any machine,
@@ -21,12 +21,19 @@
 
 use crate::controller::{ControlInput, ControlStep, Controller, ControllerSpec, LocalController};
 use crate::costmap::{CostParams, costmap, crop_costmap};
+use crate::explore::unknown_m;
 use crate::follow::{Base, DiffDriveBase, DiffTwist, FollowParams, Limits};
 use crate::footprint::Footprint;
-use crate::guard::{Aimed, GuardParams, Verdict, guard_aimed};
+use crate::guard::{Aimed, Areas, GuardParams, Verdict, guard_zoned};
+use crate::mapping::RangeScan;
+use crate::mppi::XorShift;
 use crate::mux::{Holds, Mux, Owner};
+use crate::navigator::{
+    BlockedReport, Navigator, NavigatorParams, Planned, ResolveError, View, clear_around,
+};
 use crate::planner::{PlanError, PlanOpts, Planner, TurningAStar, first_blocked};
-use crate::state::{AbortReason, Event, NavState, next};
+use crate::state::{AbortReason, Choice, Event, NavState, next};
+use crate::zones::SpeedZones;
 use crate::{Grid, Pose2};
 
 /// `(x0, y0, x1, y1)`, metres.
@@ -61,6 +68,191 @@ pub fn room(side_m: f64, res: f64, walls: &[Rect]) -> Grid<i8> {
     })
 }
 
+/// A seeded generator for sensor and odometry noise. Its own state: no draw here moves MPPI's.
+#[derive(Clone, Debug)]
+pub struct Noise(XorShift);
+
+impl Noise {
+    pub fn new(seed: u64) -> Self {
+        Self(XorShift::new(seed))
+    }
+
+    /// Uniform on `(0, 1]`.
+    pub fn uniform(&mut self) -> f64 {
+        self.0.uniform()
+    }
+
+    /// A standard normal.
+    pub fn gauss(&mut self) -> f64 {
+        self.0.gauss2().0
+    }
+}
+
+/// A planar range sensor at the base's centre: `rays` evenly over `fov_rad`, centred on the
+/// heading.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(default, deny_unknown_fields))]
+pub struct RangeSensor {
+    pub rays: u32,
+    /// The field of view, rad; a full turn has no seam ray twice.
+    pub fov_rad: f64,
+    /// Past this nothing returns, m.
+    pub max_range_m: f64,
+    /// Standard deviation of each range, m.
+    pub noise_m: f64,
+    /// Share of rays that return nothing.
+    pub dropout: f64,
+    /// Seeds the sensor's own noise.
+    pub seed: u64,
+}
+
+impl Default for RangeSensor {
+    fn default() -> Self {
+        Self {
+            rays: 180,
+            fov_rad: std::f64::consts::TAU,
+            max_range_m: 6.0,
+            noise_m: 0.01,
+            dropout: 0.0,
+            seed: 1,
+        }
+    }
+}
+
+impl RangeSensor {
+    /// Refuse a sensor that cannot scan.
+    pub fn validate(&self) -> Result<(), String> {
+        if !(1..=100_000).contains(&self.rays) {
+            return Err(format!("rays {} must be in 1..=100000", self.rays));
+        }
+        if !(self.fov_rad > 0.0 && self.fov_rad <= std::f64::consts::TAU) {
+            return Err(format!("fov_rad {} must be in (0, 2 pi]", self.fov_rad));
+        }
+        if !(self.max_range_m.is_finite() && self.max_range_m > 0.0 && self.max_range_m <= 1e4) {
+            return Err(format!(
+                "max_range_m {} must be finite, > 0 and at most 1e4",
+                self.max_range_m
+            ));
+        }
+        if !(self.noise_m.is_finite() && self.noise_m >= 0.0) {
+            return Err(format!("noise_m {} must be finite and >= 0", self.noise_m));
+        }
+        if !(0.0..=1.0).contains(&self.dropout) {
+            return Err(format!("dropout {} must be in 0..=1", self.dropout));
+        }
+        Ok(())
+    }
+
+    /// Rays from `pose` over `world`: a ray ends in the first occupied cell
+    /// ([`is_occupied`](nav_core::cells::is_occupied)), at a point inside it, or leaves the grid
+    /// with no return. `noise` is advanced by the draws made: none with no noise and no dropout.
+    pub fn scan(&self, world: &Grid<i8>, pose: Pose2, noise: &mut Noise) -> RangeScan {
+        use std::f64::consts::TAU;
+        let n = self.rays.max(1) as usize;
+        let (angle_min_rad, angle_step_rad) = if self.fov_rad >= TAU || n == 1 {
+            (-std::f64::consts::PI, TAU / n as f64)
+        } else {
+            (-self.fov_rad / 2.0, self.fov_rad / (n - 1) as f64)
+        };
+        let step = world.res / 4.0;
+        let ranges_m = (0..n)
+            .map(|i| {
+                if self.dropout > 0.0 && noise.uniform() <= self.dropout {
+                    return f64::INFINITY;
+                }
+                let (s, c) = (pose.theta_rad + angle_min_rad + i as f64 * angle_step_rad).sin_cos();
+                let mut k = 1.0;
+                loop {
+                    let d = k * step;
+                    if d >= self.max_range_m {
+                        return f64::INFINITY;
+                    }
+                    match world.at_xy(pose.x_m + d * c, pose.y_m + d * s) {
+                        None => return f64::INFINITY,
+                        Some(v) if nav_core::cells::is_occupied(v) => {
+                            return if self.noise_m > 0.0 {
+                                (d + self.noise_m * noise.gauss()).max(0.0)
+                            } else {
+                                d
+                            };
+                        }
+                        Some(_) => k += 1.0,
+                    }
+                }
+            })
+            .collect();
+        RangeScan {
+            angle_min_rad,
+            angle_step_rad,
+            ranges_m,
+            max_range_m: self.max_range_m,
+        }
+    }
+}
+
+/// How the odometry misreads the wheels. All zero by default: no slip.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(default, deny_unknown_fields))]
+pub struct Slip {
+    /// The odometry reads `v * (1 + v_gain)`.
+    pub v_gain: f64,
+    /// The odometry reads `w * (1 + w_gain)`.
+    pub w_gain: f64,
+    /// Standard deviation added to the `v` it reads, m/s.
+    pub v_noise: f64,
+    /// The same for `w`, rad/s.
+    pub w_noise: f64,
+    /// Seeds the odometry's own noise.
+    pub seed: u64,
+}
+
+impl Default for Slip {
+    fn default() -> Self {
+        Self {
+            v_gain: 0.0,
+            w_gain: 0.0,
+            v_noise: 0.0,
+            w_noise: 0.0,
+            seed: 2,
+        }
+    }
+}
+
+impl Slip {
+    /// Refuse a slip the odometry cannot integrate.
+    pub fn validate(&self) -> Result<(), String> {
+        for (name, g) in [("v_gain", self.v_gain), ("w_gain", self.w_gain)] {
+            if !(g.is_finite() && g > -1.0) {
+                return Err(format!("{name} {g} must be finite and > -1"));
+            }
+        }
+        for (name, n) in [("v_noise", self.v_noise), ("w_noise", self.w_noise)] {
+            if !(n.is_finite() && n >= 0.0) {
+                return Err(format!("{name} {n} must be finite and >= 0"));
+            }
+        }
+        Ok(())
+    }
+
+    /// The twist the odometry reads for `t`, drawing noise only where its sigma is not zero
+    /// and only for a twist that is not zero.
+    fn read(&self, t: DiffTwist, noise: &mut Noise) -> DiffTwist {
+        let mut v = t.v * (1.0 + self.v_gain);
+        let mut w = t.w * (1.0 + self.w_gain);
+        if !t.is_zero() {
+            if self.v_noise != 0.0 {
+                v += self.v_noise * noise.gauss();
+            }
+            if self.w_noise != 0.0 {
+                w += self.w_noise * noise.gauss();
+            }
+        }
+        DiffTwist { v, w }
+    }
+}
+
 /// What a [`Sim`] runs with. The default rates: control at 20 Hz, a crop every second tick, the
 /// kept path checked once a second.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -85,6 +277,15 @@ pub struct SimParams {
     pub guard: GuardParams,
     pub controller: ControllerSpec,
     pub holds: Holds,
+    /// `Some`: the loop runs through a [`Navigator`] with these parameters, which confirms
+    /// blocks, replans, reroutes out of guard holds and asks or aborts when recovery runs out.
+    /// `None`: the plain loop, which replans a blocked path every `replan_every` ticks and
+    /// otherwise stands against what blocks it.
+    pub navigator: Option<NavigatorParams>,
+    /// The range sensor [`Sim::scan`] reads.
+    pub sensor: RangeSensor,
+    /// How the odometry ([`Sim::odom`]) misreads the wheels.
+    pub slip: Slip,
 }
 
 impl Default for SimParams {
@@ -101,6 +302,9 @@ impl Default for SimParams {
             guard: GuardParams::default(),
             controller: ControllerSpec::Rpp(FollowParams::default()),
             holds: Holds::default(),
+            navigator: None,
+            sensor: RangeSensor::default(),
+            slip: Slip::default(),
         }
     }
 }
@@ -122,10 +326,17 @@ impl SimParams {
             return Err("crop_every, replan_every and crop_cells must be >= 1".into());
         }
         self.footprint.validate()?;
-        self.with_one_footprint().cost.validate()?;
+        let one = self.with_one_footprint();
+        one.cost.validate()?;
+        one.guard.validate()?;
         if let ControllerSpec::Mppi { mppi, .. } = self.controller {
             mppi.validate()?;
         }
+        if let Some(nav) = self.navigator {
+            nav.validate()?;
+        }
+        self.sensor.validate()?;
+        self.slip.validate()?;
         Ok(())
     }
 
@@ -183,6 +394,22 @@ pub struct Sim {
     teleop: Option<DiffTwist>,
     estop: bool,
     ticks: u64,
+    speed_zones: SpeedZones,
+    /// The navigator, in navigator mode ([`SimParams::navigator`]).
+    nav: Option<Navigator>,
+    /// Grows with every crop taken.
+    crop_seq: u64,
+    /// The navigator's path revision before the goal's first plan.
+    goal_rev0: u64,
+    /// The world as it is, and its costmap, when the world set is only what was mapped.
+    truth: Option<(Grid<i8>, Grid<u8>)>,
+    /// Dead reckoning, and how it misreads the wheels.
+    odom: Pose2,
+    slip: Slip,
+    slip_noise: Noise,
+    sensor_noise: Noise,
+    /// `map <- odom`: the stack believes it stands at `correction.compose(odom)`.
+    correction: Option<Pose2>,
 }
 
 impl Sim {
@@ -198,6 +425,14 @@ impl Sim {
             params.crop_cells,
             &params.cost,
         );
+        let nav = match params.navigator {
+            Some(np) => Some(Navigator::new(
+                np,
+                params.footprint,
+                LocalController::new(params.controller),
+            )?),
+            None => None,
+        };
         Ok(Self {
             base: DiffDriveBase {
                 limits: params.limits,
@@ -217,6 +452,16 @@ impl Sim {
             teleop: None,
             estop: false,
             ticks: 0,
+            speed_zones: SpeedZones::default(),
+            nav,
+            crop_seq: 0,
+            goal_rev0: 0,
+            truth: None,
+            odom: start,
+            slip: params.slip,
+            slip_noise: Noise::new(params.slip.seed),
+            sensor_noise: Noise::new(params.sensor.seed),
+            correction: None,
             params,
             world,
             cost,
@@ -244,7 +489,10 @@ impl Sim {
 
     /// The path being followed; empty with no plan.
     pub fn path(&self) -> &[(f64, f64)] {
-        &self.path
+        match &self.nav {
+            Some(nav) => nav.path(),
+            None => &self.path,
+        }
     }
 
     pub fn world(&self) -> &Grid<i8> {
@@ -259,7 +507,32 @@ impl Sim {
     /// The controller following the goal, for inspection: under MPPI,
     /// `LocalController::Mppi(m)` gives `m.mppi.rollouts()`.
     pub fn controller(&self) -> &LocalController {
-        &self.controller
+        match &self.nav {
+            Some(nav) => nav.controller(),
+            None => &self.controller,
+        }
+    }
+
+    /// The navigator, in navigator mode ([`SimParams::navigator`]).
+    pub fn navigator(&self) -> Option<&Navigator> {
+        self.nav.as_ref()
+    }
+
+    /// The navigator's report while the goal is [`NavState::Blocked`].
+    pub fn report(&self) -> Option<&BlockedReport> {
+        self.nav.as_ref().and_then(Navigator::report)
+    }
+
+    /// Answer the navigator's report `seq` ([`Navigator::resolve`]); [`ResolveError::NotBlocked`]
+    /// without a navigator.
+    pub fn resolve(&mut self, seq: u64, choice: Choice) -> Result<(), ResolveError> {
+        let now = self.now_ns();
+        let Some(nav) = self.nav.as_mut() else {
+            return Err(ResolveError::NotBlocked);
+        };
+        let out = nav.resolve(seq, choice, now);
+        self.state = nav.state();
+        out
     }
 
     /// Seconds simulated so far.
@@ -274,9 +547,74 @@ impl Sim {
         self.world = world;
     }
 
+    /// The world as it is, when [`Sim::set_world`] holds only what was mapped. The sensor and
+    /// [`Tick::contact`] read it. Unset: the world itself.
+    pub fn set_truth(&mut self, truth: Grid<i8>) {
+        let cost = costmap(&truth, &self.params.cost);
+        self.truth = Some((truth, cost));
+    }
+
+    /// One reading of [`SimParams::sensor`] from where the base truly stands.
+    pub fn scan(&mut self) -> RangeScan {
+        let world = self.truth.as_ref().map_or(&self.world, |t| &t.0);
+        self.params
+            .sensor
+            .scan(world, self.pose, &mut self.sensor_noise)
+    }
+
+    /// The dead-reckoned pose: the start pose, stepped by the twists the odometry read.
+    pub fn odom(&self) -> Pose2 {
+        self.odom
+    }
+
+    /// Change the slip from the next tick on; its noise starts again from its seed.
+    pub fn set_slip(&mut self, slip: Slip) {
+        self.slip = slip;
+        self.slip_noise = Noise::new(slip.seed);
+    }
+
+    /// `Some(c)`: the stack believes it stands at `c.compose(odom())` (the crop's centre, the
+    /// plan's start, the controller and the guard all read it). The base still moves by the base
+    /// model from where it truly stands. `None` (the default): the stack reads the true pose.
+    ///
+    /// The guard then keeps the base off what the stack believes is there; where the belief is
+    /// wrong the base can touch a true wall, which [`Tick::contact`] (read on the truth) shows.
+    pub fn set_correction(&mut self, correction: Option<Pose2>) {
+        self.correction = correction;
+    }
+
+    /// The pose the stack believes: the true pose with no correction set.
+    pub fn believed(&self) -> Pose2 {
+        match self.correction {
+            None => self.pose,
+            Some(c) => c.compose(self.odom),
+        }
+    }
+
+    /// Top speeds by area, applied by the guard to every command from the next tick on: the
+    /// controller's, the operator's and a held one. Empty, nothing is limited.
+    pub fn set_speed_zones(&mut self, zones: SpeedZones) {
+        self.speed_zones = zones;
+    }
+
+    /// The speed zones in force.
+    pub fn speed_zones(&self) -> &SpeedZones {
+        &self.speed_zones
+    }
+
     /// A new goal, planned at once from where the base stands. A refusal aborts the goal and
     /// says why; whatever was running is preempted either way.
+    ///
+    /// With a navigator a refusal the navigator recovers from (a speck on the start, the goal or
+    /// the way) is `Ok`: the goal stays in planning and the navigator asks again.
     pub fn set_goal(&mut self, goal: Pose2) -> Result<(), PlanError> {
+        let now = self.now_ns();
+        if let Some(nav) = self.nav.as_mut() {
+            self.goal = Some(goal);
+            nav.set_goal(goal, now);
+            self.goal_rev0 = nav.path_revision();
+            return self.serve_settled(now);
+        }
         self.state = next(self.state, Event::Goal);
         self.goal = Some(goal);
         self.plan_goal(goal)
@@ -284,6 +622,11 @@ impl Sim {
 
     /// Give the goal up: the base stops on its next tick.
     pub fn cancel(&mut self) {
+        if let Some(nav) = self.nav.as_mut() {
+            nav.cancel();
+            self.state = nav.state();
+            return;
+        }
         self.state = next(self.state, Event::Cancel);
     }
 
@@ -305,12 +648,20 @@ impl Sim {
         let (NavState::PausedTeleop, Some(goal)) = (self.state, self.goal) else {
             return Ok(());
         };
+        let now = self.now_ns();
+        if let Some(nav) = self.nav.as_mut() {
+            nav.resume(now);
+            return self.serve_settled(now);
+        }
         self.state = next(self.state, Event::Resume { has_plan: false });
         self.plan_goal(goal)
     }
 
     /// One control tick: the controller's command while a goal is followed, rest otherwise.
     pub fn step(&mut self) -> Tick {
+        if self.nav.is_some() {
+            return self.step_navigated();
+        }
         self.sense();
         let mut replanned = false;
         let mut control = ControlStep::default();
@@ -324,7 +675,7 @@ impl Sim {
                 .ticks
                 .is_multiple_of(u64::from(self.params.replan_every))
                 && first_blocked(&self.path, &self.crop, &fp).is_some()
-                && let Ok(fresh) = self.planner.plan(&self.cost, self.pose, goal)
+                && let Ok(fresh) = self.planner.plan(&self.cost, self.believed(), goal)
                 && fresh.len() >= 2
             {
                 self.path = fresh;
@@ -332,7 +683,7 @@ impl Sim {
                 replanned = true;
             }
             let input = ControlInput {
-                pose: self.pose,
+                pose: self.believed(),
                 path: &self.path,
                 goal_yaw: goal.theta_rad,
                 crop: Some(&self.crop),
@@ -347,7 +698,7 @@ impl Sim {
                 turn_to: self.controller.turning_to(),
             };
         }
-        let mut tick = self.drive(aimed);
+        let mut tick = self.drive(aimed, true);
         if self.state == NavState::Following && self.controller.done() {
             self.state = next(self.state, Event::Reached);
             tick.state = self.state;
@@ -361,7 +712,19 @@ impl Sim {
     /// guarded, muxed and integrated as the controller's is. The goal's state is left alone.
     pub fn step_with(&mut self, cmd: DiffTwist) -> Tick {
         self.sense();
-        self.drive(Aimed { cmd, turn_to: None })
+        let plain = self.nav.is_none();
+        let tick = self.drive(Aimed { cmd, turn_to: None }, plain);
+        if let Some(nav) = self.nav.as_mut()
+            && tick.owner.is_operator()
+        {
+            nav.pause();
+            self.state = nav.state();
+            return Tick {
+                state: self.state,
+                ..tick
+            };
+        }
+        tick
     }
 
     /// [`Sim::step`] until the goal is no longer being worked on, or `max_s` more seconds have
@@ -378,7 +741,7 @@ impl Sim {
     }
 
     fn plan_goal(&mut self, goal: Pose2) -> Result<(), PlanError> {
-        let planned = match self.planner.plan(&self.cost, self.pose, goal) {
+        let planned = match self.planner.plan(&self.cost, self.believed(), goal) {
             Ok(path) if path.len() < 2 => Err(PlanError::NoPath),
             planned => planned,
         };
@@ -397,39 +760,117 @@ impl Sim {
         }
     }
 
+    /// One tick in navigator mode, the host's order: serve the plan request, the navigator's
+    /// proposal, one guard pass, the verdict back, an operator's take-over.
+    fn step_navigated(&mut self) -> Tick {
+        self.sense();
+        let now = self.now_ns();
+        let rev0 = self.nav.as_ref().map_or(0, Navigator::path_revision);
+        self.serve(now);
+        let pose = self.believed();
+        let nav = self.nav.as_mut().expect("navigator mode");
+        let view = View {
+            now_ns: now,
+            pose,
+            crop: Some(&self.crop),
+            crop_seq: self.crop_seq,
+            movers: &[],
+            dt: self.params.dt_s,
+        };
+        let proposal = nav.tick(&self.base, &view);
+        let mut tick = self.drive(proposal.aimed, false);
+        let nav = self.nav.as_mut().expect("navigator mode");
+        nav.judged(tick.verdict, now);
+        if tick.owner.is_operator() {
+            nav.pause();
+        }
+        self.state = nav.state();
+        let rev = nav.path_revision();
+        tick.state = self.state;
+        tick.control = proposal.control;
+        tick.replanned = rev > rev0 && rev > self.goal_rev0 + 1;
+        tick
+    }
+
+    /// Serve the navigator's plan request, if one is due; the planner's refusal, if it refused.
+    fn serve(&mut self, now: u64) -> Option<PlanError> {
+        let start = self.believed();
+        let nav = self.nav.as_mut()?;
+        let req = nav.plan_request(now)?;
+        let planned = match req.clear_around_m {
+            None => self.planner.plan(&self.cost, start, req.goal),
+            Some(r) => {
+                let cleared = clear_around(&self.world, start.x_m, start.y_m, r);
+                let cost = costmap(&cleared, &self.params.cost);
+                self.planner.plan(&cost, start, req.goal)
+            }
+        };
+        let err = planned.as_ref().err().copied();
+        let result = planned.map(|path| Planned {
+            unknown_m: unknown_m(&self.world, &path),
+            path,
+        });
+        let view = View {
+            now_ns: now,
+            pose: start,
+            crop: Some(&self.crop),
+            crop_seq: self.crop_seq,
+            movers: &[],
+            dt: self.params.dt_s,
+        };
+        nav.plan_result(req.seq, result, &view);
+        err
+    }
+
+    /// [`Sim::serve`] on a goal just set or resumed: `Err` only when it aborted the goal.
+    fn serve_settled(&mut self, now: u64) -> Result<(), PlanError> {
+        let err = self.serve(now);
+        let state = self.nav.as_ref().map_or(self.state, Navigator::state);
+        self.state = state;
+        match (state, err) {
+            (NavState::Aborted(_), Some(e)) => Err(e),
+            (NavState::Aborted(_), None) => Err(PlanError::NoPath),
+            _ => Ok(()),
+        }
+    }
+
+    /// Nanoseconds since the sim started, on the tick about to run.
+    fn now_ns(&self) -> u64 {
+        self.ticks * (self.params.dt_s * 1e9).round() as u64
+    }
+
     /// A fresh crop round the base, on the ticks one is due.
     fn sense(&mut self) {
         if self.ticks.is_multiple_of(u64::from(self.params.crop_every)) {
+            self.crop_seq += 1;
+            let at = self.believed();
             self.crop = crop_costmap(
                 &self.world,
-                self.pose.x_m,
-                self.pose.y_m,
+                at.x_m,
+                at.y_m,
                 self.params.crop_cells,
                 &self.params.cost,
             );
         }
     }
 
-    /// The tick's tail, the same for every source: guard, mux, base model.
-    fn drive(&mut self, nav: Aimed) -> Tick {
+    /// The tick's tail, the same for every source: guard, mux, base model. `plain`: the loop
+    /// without a navigator, which tells the controller of a stop and pauses the goal itself.
+    fn drive(&mut self, nav: Aimed, plain: bool) -> Tick {
         let p = &self.params;
-        let guarded = |aimed| {
-            guard_aimed(
-                aimed,
-                self.pose,
-                Some(&self.crop),
-                0,
-                &[],
-                &self.base,
-                &p.guard,
-            )
+        let areas = Areas {
+            keepouts: &[],
+            speed: Some(&self.speed_zones),
         };
+        let at = self.believed();
+        let guarded =
+            |aimed| guard_zoned(aimed, at, Some(&self.crop), 0, areas, &self.base, &p.guard);
         let (nav_cmd, verdict) = guarded(nav);
         let teleop_cmd = self
             .teleop
             .take()
             .map(|cmd| guarded(Aimed { cmd, turn_to: None }).0);
-        if matches!(verdict, Verdict::Stopped(_)) {
+        if plain && matches!(verdict, Verdict::Stopped(_)) {
             self.controller.note_stopped();
         }
         // Nav speaks on every tick (rest, with no goal), so the wheels never run on a stale twist.
@@ -445,12 +886,15 @@ impl Sim {
             .tick(now_ns, teleop_cmd, Some(nav_cmd), self.estop, true)
             .unwrap_or_else(|| guarded(held).0);
         let owner = self.mux.owner();
-        if owner.is_operator() {
+        if plain && owner.is_operator() {
             self.state = next(self.state, Event::Pause);
         }
         self.pose = self.base.step(self.pose, self.wheels, p.dt_s);
+        let read = self.slip.read(self.wheels, &mut self.slip_noise);
+        self.odom = self.base.step(self.odom, read, p.dt_s);
         self.ticks += 1;
         let (x, y, th) = (self.pose.x_m, self.pose.y_m, self.pose.theta_rad);
+        let truth = self.truth.as_ref().map_or(&self.cost, |t| &t.1);
         Tick {
             t_s: self.time_s(),
             pose: self.pose,
@@ -461,7 +905,7 @@ impl Sim {
             state: self.state,
             control: ControlStep::default(),
             replanned: false,
-            contact: p.footprint.first_hit(&self.cost, x, y, th).is_some(),
+            contact: p.footprint.first_hit(truth, x, y, th).is_some(),
         }
     }
 }
@@ -678,5 +1122,171 @@ mod tests {
             (p.cost.footprint, p.plan.footprint, p.guard.footprint),
             (fp, fp, fp)
         );
+    }
+}
+
+#[cfg(test)]
+mod sensing_tests {
+    use super::*;
+
+    /// A closed square room, walls 0.1 m thick, inner faces at +-2 m.
+    fn square() -> Grid<i8> {
+        room(
+            6.0,
+            0.05,
+            &[
+                (-2.1, -2.1, 2.1, -2.0),
+                (-2.1, 2.0, 2.1, 2.1),
+                (-2.1, -2.1, -2.0, 2.1),
+                (2.0, -2.1, 2.1, 2.1),
+            ],
+        )
+    }
+
+    #[test]
+    fn a_scan_reads_the_walls_within_a_cell_and_its_noise() {
+        let world = square();
+        let sensor = RangeSensor {
+            rays: 360,
+            ..RangeSensor::default()
+        };
+        let at = Pose2 {
+            x_m: 0.4,
+            y_m: -0.3,
+            theta_rad: 0.7,
+        };
+        let scan = sensor.scan(&world, at, &mut Noise::new(1));
+        assert_eq!(scan.ranges_m.len(), 360);
+        for (i, &r) in scan.ranges_m.iter().enumerate() {
+            let a = at.theta_rad + scan.angle(i);
+            let (c, s) = (a.cos(), a.sin());
+            // The ray's first crossing of a wall's inner face.
+            let tx = if c > 0.0 {
+                (2.0 - at.x_m) / c
+            } else {
+                (-2.0 - at.x_m) / c
+            };
+            let ty = if s > 0.0 {
+                (2.0 - at.y_m) / s
+            } else {
+                (-2.0 - at.y_m) / s
+            };
+            let truth = tx.min(ty);
+            assert!(
+                (r - truth).abs() <= 0.05 + 3.0 * sensor.noise_m,
+                "ray {i}: {r} against {truth}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_scan_without_noise_draws_nothing_and_a_seed_repeats() {
+        let world = square();
+        let quiet = RangeSensor {
+            noise_m: 0.0,
+            ..RangeSensor::default()
+        };
+        let mut n = Noise::new(5);
+        let a = quiet.scan(&world, Pose2::IDENTITY, &mut n);
+        let b = quiet.scan(&world, Pose2::IDENTITY, &mut n);
+        let bits = |s: &RangeScan| s.ranges_m.iter().map(|r| r.to_bits()).collect::<Vec<_>>();
+        assert_eq!(bits(&a), bits(&b));
+        assert_eq!(n.uniform(), Noise::new(5).uniform(), "no draw was made");
+        let noisy = RangeSensor::default();
+        let one = noisy.scan(&world, Pose2::IDENTITY, &mut Noise::new(1));
+        let again = noisy.scan(&world, Pose2::IDENTITY, &mut Noise::new(1));
+        let other = noisy.scan(&world, Pose2::IDENTITY, &mut Noise::new(2));
+        assert_eq!(bits(&one), bits(&again));
+        assert_ne!(bits(&one), bits(&other));
+        // Dropout: rays with no return.
+        let lossy = RangeSensor {
+            dropout: 0.5,
+            ..quiet
+        };
+        let s = lossy.scan(&world, Pose2::IDENTITY, &mut Noise::new(3));
+        let lost = s.ranges_m.iter().filter(|r| !r.is_finite()).count();
+        assert!((40..140).contains(&lost), "{lost} of 180 lost");
+    }
+
+    fn drive_round(sim: &mut Sim) {
+        for i in 0..200 {
+            let cmd = if i < 100 {
+                DiffTwist { v: 0.2, w: 0.3 }
+            } else {
+                DiffTwist { v: 0.1, w: -0.2 }
+            };
+            sim.step_with(cmd);
+        }
+    }
+
+    #[test]
+    fn with_no_slip_the_odometry_is_the_pose() {
+        let mut sim =
+            Sim::new(room(8.0, 0.05, &[]), Pose2::default(), SimParams::default()).unwrap();
+        drive_round(&mut sim);
+        assert!(sim.pose().x_m > 0.5);
+        assert_eq!(sim.odom(), sim.pose());
+        assert_eq!(sim.believed(), sim.pose());
+    }
+
+    #[test]
+    fn a_turn_gain_over_reads_a_quarter_turn() {
+        let mut sim =
+            Sim::new(room(8.0, 0.05, &[]), Pose2::default(), SimParams::default()).unwrap();
+        sim.set_slip(Slip {
+            w_gain: 0.1,
+            ..Slip::default()
+        });
+        let target = std::f64::consts::FRAC_PI_2;
+        while sim.pose().theta_rad < target - 1e-3 {
+            let left = target - sim.pose().theta_rad;
+            sim.step_with(DiffTwist {
+                v: 0.0,
+                w: (left / sim.params().dt_s).min(0.5),
+            });
+        }
+        let turned = sim.odom().theta_rad.to_degrees();
+        assert!((sim.pose().theta_rad.to_degrees() - 90.0).abs() < 0.1);
+        assert!((turned - 99.0).abs() < 0.5, "odometry turned {turned} deg");
+    }
+
+    #[test]
+    fn an_identity_correction_reaches_the_goal_as_the_true_pose_does() {
+        let world = room(6.0, 0.05, &[]);
+        let goal = Pose2 {
+            x_m: 1.5,
+            y_m: 0.5,
+            theta_rad: 0.0,
+        };
+        let mut a = Sim::new(world.clone(), Pose2::default(), SimParams::default()).unwrap();
+        let mut b = Sim::new(world, Pose2::default(), SimParams::default()).unwrap();
+        b.set_correction(Some(Pose2::IDENTITY));
+        a.set_goal(goal).unwrap();
+        b.set_goal(goal).unwrap();
+        assert_eq!(a.run(60.0, |_| {}), NavState::Succeeded);
+        assert_eq!(b.run(60.0, |_| {}), NavState::Succeeded);
+        let (p, q) = (a.pose(), b.pose());
+        assert!((p.x_m - q.x_m).hypot(p.y_m - q.y_m) < 0.02, "{p:?} {q:?}");
+    }
+
+    #[test]
+    fn contact_reads_the_truth_and_not_the_map() {
+        let mapped = room(6.0, 0.05, &[]);
+        let truth = room(6.0, 0.05, &[(-0.1, -0.1, 0.1, 0.1)]);
+        let mut sim = Sim::new(mapped, Pose2::default(), SimParams::default()).unwrap();
+        assert!(!sim.step_with(DiffTwist::ZERO).contact);
+        sim.set_truth(truth);
+        assert!(
+            sim.step_with(DiffTwist::ZERO).contact,
+            "the true box under the base"
+        );
+        // The sensor reads the truth too: the box is right there.
+        let r = sim
+            .scan()
+            .ranges_m
+            .iter()
+            .cloned()
+            .fold(f64::INFINITY, f64::min);
+        assert!(r < 0.15, "{r}");
     }
 }

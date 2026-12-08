@@ -3,13 +3,21 @@
 //! The trait has no velocity command. A base moves only toward a goal ([`NavBackend::send_goal`])
 //! that the stack plans and follows, and every twist on the way passes the guard; a back end
 //! that drove a real base would have to keep that, and nothing here gives a caller a way round it.
+//!
+//! The simulator runs through the navigator with [`OnBlock::Ask`]: a goal whose recovery runs
+//! out parks in [`NavState::Blocked`] with a [`BlockedReport`] for the caller to answer
+//! ([`NavBackend::resolve`]), instead of the base standing against what blocks it.
 
 use nav_core::{Grid, Pose2};
 use nav_rs::costmap::{Circle, costmap, paint_keepouts};
+use nav_rs::goals::{self, Evidence, GoalCheck, GoalRefusal, Mission, MissionCmd, MissionPhase};
 use nav_rs::guard::{StopReason, Verdict};
+use nav_rs::localize::{LocalizeParams, LocalizeStatus, Localizer, Reference, SearchWindow};
+use nav_rs::navigator::{BlockCause, BlockedReport, NavigatorParams, OnBlock, ResolveError};
 use nav_rs::planner::{PlanError, Planner, TurningAStar, first_blocked};
-use nav_rs::sim::{Sim, SimParams, WALL_LOGIT};
-use nav_rs::state::NavState;
+use nav_rs::sim::{Sim, SimParams, Slip, WALL_LOGIT};
+use nav_rs::state::{Choice, NavState};
+use nav_rs::zones::SpeedZones;
 
 /// Where the base is and what it is doing about its goal.
 #[derive(Clone, Debug, PartialEq)]
@@ -22,6 +30,24 @@ pub struct Status {
     pub path: Vec<(f64, f64)>,
     /// Seconds simulated so far.
     pub time_s: f64,
+    /// The goal is parked on a report the caller must answer ([`NavBackend::report`]).
+    pub blocked: bool,
+    /// What the navigator is recovering from or blocked on, if anything.
+    pub cause: Option<BlockCause>,
+}
+
+/// How well the base knows where it is, once the odometry can slip ([`NavBackend::set_slip`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Localization {
+    /// Scans correct the odometry. `false` before [`NavBackend::set_slip`], or when it was told
+    /// not to.
+    pub enabled: bool,
+    /// The localizer's last status, when enabled.
+    pub status: Option<LocalizeStatus>,
+    /// `map <- odom` in force: the stack believes it is at `correction.compose(odom)`.
+    pub correction: Pose2,
+    /// From the pose the stack believes to the true one, metres.
+    pub error_m: f64,
 }
 
 /// What a [`NavBackend::step`] did.
@@ -32,12 +58,18 @@ pub struct StepReport {
     /// Ticks on which the guard stopped the base, and the reason of the last.
     pub stops: usize,
     pub last_stop: Option<StopReason>,
-    /// Ticks the guard slowed the base.
+    /// Ticks the guard slowed the base for cost on its sweep.
     pub slowed: usize,
+    /// Ticks the guard held the base to a speed zone's limit.
+    pub limited: usize,
     /// Times the kept path was blocked and planned again.
     pub replans: usize,
     /// Ticks with the base's outline on an occupied cell. The guard keeps this at zero.
     pub contacts: usize,
+    /// The goal became blocked and the step stopped there.
+    pub blocked: bool,
+    /// Where the mission is after the step, when there is one.
+    pub mission: Option<MissionPhase>,
     pub status: Status,
 }
 
@@ -49,21 +81,46 @@ pub trait NavBackend: Send {
     fn map(&self) -> &Grid<i8>;
     /// How far from the base's centre its outline reaches: the radius a goal needs clear.
     fn clearance_m(&self) -> f64;
-    /// The path a goal would be given from where the base stands, with nothing sent.
+    /// The path a goal would be given from where the stack believes the base stands, with
+    /// nothing sent.
     fn plan(&self, goal: Pose2) -> Result<Vec<(f64, f64)>, PlanError>;
     /// Where `path` first meets an obstacle for the base's outline, if it does.
     fn first_blocked(&self, path: &[(f64, f64)]) -> Option<(f64, f64)>;
     /// Make `circles` the keep-outs (none clears them): discs nothing may enter.
     fn set_keepouts(&mut self, circles: &[Circle]) -> Result<(), String>;
     fn keepouts(&self) -> &[Circle];
-    /// Plan to `goal` and start following it, preempting any goal held. A refusal aborts it.
+    /// Plan to `goal` and start following it, preempting any goal held. A refused goal is not
+    /// sent, and a goal held stops: nothing moves.
     fn send_goal(&mut self, goal: Pose2) -> Result<(), PlanError>;
     fn status(&self) -> Status;
     /// Give the goal up: the base stops on its next tick.
     fn cancel(&mut self);
-    /// Run the loop for up to `seconds`, stopping early when the goal is done.
+    /// Run the loop for up to `seconds`, stopping early when the goal is done or becomes
+    /// blocked. Time runs while a goal is worked on or a mission is in progress.
     fn step(&mut self, seconds: f64) -> StepReport;
+    /// Why a goal would be refused: [`goals::check_goal`] on what the stack knows, then the
+    /// planner ([`goals::refuse_plan`]). The path it would be given when it would not be.
+    fn check_goal(&self, goal: Pose2) -> Result<Vec<(f64, f64)>, GoalRefusal>;
+    /// The report in force while the goal is blocked.
+    fn report(&self) -> Option<BlockedReport>;
+    /// Answer the report `seq` with `choice`.
+    fn resolve(&mut self, seq: u64, choice: Choice) -> Result<(), ResolveError>;
+    /// Replace the speed zones; empty clears them.
+    fn set_speed_zones(&mut self, zones: SpeedZones);
+    fn speed_zones(&self) -> &SpeedZones;
+    fn localization(&self) -> Localization;
+    /// Make the odometry slip, and choose whether scans correct it. A map scans cannot be
+    /// matched against is refused when `localize` is asked, and nothing changes.
+    fn set_slip(&mut self, slip: Slip, localize: bool) -> Result<(), String>;
+    /// Start `mission`, replacing one in progress: its first goal is sent at once.
+    fn start_mission(&mut self, mission: Mission);
+    fn mission(&self) -> Option<&Mission>;
+    /// Stop the mission and the goal it is driving; whether there was one in progress.
+    fn cancel_mission(&mut self) -> bool;
 }
+
+/// Scans between two updates of the localizer, in control ticks.
+pub const LOCALIZE_EVERY: u64 = 4;
 
 /// The stack's own simulator: a world grid, the base on it, every command guarded.
 pub struct SimBackend {
@@ -75,12 +132,26 @@ pub struct SimBackend {
     /// The costmap of the world with its keep-outs: what `plan` and `first_blocked` read.
     cost: Grid<u8>,
     planner: TurningAStar,
+    mission: Option<Mission>,
+    /// The localizer correcting the odometry; `None` before `set_slip`, or when it was told not
+    /// to localise.
+    localizer: Option<Localizer>,
+    /// Ticks run since the session started.
+    ticks: u64,
 }
 
 impl SimBackend {
-    /// A session on `map` with the base at `start`, the stack's default parameters.
+    /// A session on `map` with the base at `start`, the stack's default parameters with the
+    /// navigator on and asking when recovery runs out.
     pub fn new(map: Grid<i8>, start: Pose2) -> Result<Self, String> {
-        Self::with_params(map, start, SimParams::default())
+        let params = SimParams {
+            navigator: Some(NavigatorParams {
+                on_block: OnBlock::Ask,
+                ..NavigatorParams::default()
+            }),
+            ..SimParams::default()
+        };
+        Self::with_params(map, start, params)
     }
 
     pub fn with_params(map: Grid<i8>, start: Pose2, params: SimParams) -> Result<Self, String> {
@@ -100,7 +171,57 @@ impl SimBackend {
             keepouts: Vec::new(),
             sim,
             cost,
+            mission: None,
+            localizer: None,
+            ticks: 0,
         })
+    }
+
+    fn now_ns(&self) -> u64 {
+        (self.sim.time_s() * 1e9).round() as u64
+    }
+
+    fn evidence(&self) -> Evidence<'_> {
+        Evidence {
+            pose: Some(self.sim.believed()),
+            pose_age_s: 0.0,
+            map: Some(self.sim.world()),
+            map_age_s: 0.0,
+            keepouts: &self.keepouts,
+            zones: None,
+            footprint: &self.params.footprint,
+        }
+    }
+
+    /// Carry out what the mission asks. A goal the planner refuses aborts it, which the mission
+    /// reads as a failed try.
+    fn apply(&mut self, cmd: MissionCmd) {
+        match cmd {
+            MissionCmd::Goto(goal) => {
+                let _ = self.sim.set_goal(goal);
+            }
+            MissionCmd::Cancel => self.sim.cancel(),
+            _ => {}
+        }
+    }
+
+    fn mission_running(&self) -> bool {
+        self.mission.as_ref().is_some_and(|m| {
+            matches!(
+                m.phase(),
+                MissionPhase::Driving { .. } | MissionPhase::Dwelling { .. }
+            )
+        })
+    }
+
+    /// One scan matched, and the correction it leaves in force handed to the stack.
+    fn localize(&mut self) {
+        let Some(loc) = self.localizer.as_mut() else {
+            return;
+        };
+        let scan = self.sim.scan();
+        loc.update(&scan.points(), self.sim.odom(), SearchWindow::default());
+        self.sim.set_correction(Some(loc.correction()));
     }
 }
 
@@ -165,7 +286,7 @@ impl NavBackend for SimBackend {
 
     fn plan(&self, goal: Pose2) -> Result<Vec<(f64, f64)>, PlanError> {
         let mut planner = self.planner;
-        match planner.plan(&self.cost, self.sim.pose(), goal) {
+        match planner.plan(&self.cost, self.sim.believed(), goal) {
             Ok(path) if path.len() < 2 => Err(PlanError::NoPath),
             planned => planned,
         }
@@ -205,16 +326,27 @@ impl NavBackend for SimBackend {
     }
 
     fn send_goal(&mut self, goal: Pose2) -> Result<(), PlanError> {
+        // Planned here first: the navigator keeps a goal it may still recover in planning, and
+        // a refused goal must not move the base.
+        if let Err(e) = self.plan(goal) {
+            if self.sim.state().holds_goal() {
+                self.sim.cancel();
+            }
+            return Err(e);
+        }
         self.sim.set_goal(goal)
     }
 
     fn status(&self) -> Status {
+        let state = self.sim.state();
         Status {
             pose: self.sim.pose(),
-            state: self.sim.state(),
+            state,
             goal: self.sim.goal(),
             path: self.sim.path().to_vec(),
             time_s: self.sim.time_s(),
+            blocked: state == NavState::Blocked,
+            cause: self.sim.navigator().and_then(|n| n.cause()),
         }
     }
 
@@ -224,29 +356,128 @@ impl NavBackend for SimBackend {
 
     fn step(&mut self, seconds: f64) -> StepReport {
         let t0 = self.sim.time_s();
-        let (mut stops, mut slowed, mut replans, mut contacts) = (0, 0, 0, 0);
+        let (mut stops, mut slowed, mut limited, mut replans, mut contacts) = (0, 0, 0, 0, 0);
         let mut last_stop = None;
-        self.sim.run(seconds, |t| {
+        let mut blocked = false;
+        let ticks = (seconds / self.params.dt_s) as u64;
+        for _ in 0..ticks {
+            let state = self.sim.state();
+            if !(state.is_active() || self.mission_running()) {
+                break;
+            }
+            let t = self.sim.step();
+            self.ticks += 1;
             match t.verdict {
                 Verdict::Stopped(why) => {
                     stops += 1;
                     last_stop = Some(why);
                 }
                 Verdict::Slowed => slowed += 1,
-                Verdict::Admit => {}
+                Verdict::Limited => limited += 1,
+                _ => {}
             }
             replans += usize::from(t.replanned);
             contacts += usize::from(t.contact);
-        });
+            if self.ticks.is_multiple_of(LOCALIZE_EVERY) {
+                self.localize();
+            }
+            if self.mission_running() {
+                let now = self.now_ns();
+                let after = self.sim.state();
+                if let Some(cmd) = self.mission.as_mut().map(|m| m.tick(after, now)) {
+                    self.apply(cmd);
+                }
+            }
+            if t.state == NavState::Blocked && state != NavState::Blocked {
+                blocked = true;
+                break;
+            }
+        }
         StepReport {
             ran_s: self.sim.time_s() - t0,
             stops,
             last_stop,
             slowed,
+            limited,
             replans,
             contacts,
+            blocked,
+            mission: self.mission.as_ref().map(Mission::phase),
             status: self.status(),
         }
+    }
+
+    fn check_goal(&self, goal: Pose2) -> Result<Vec<(f64, f64)>, GoalRefusal> {
+        let ev = self.evidence();
+        let p = GoalCheck::default();
+        goals::check_goal(goal, &ev, &p)?;
+        self.plan(goal)
+            .map_err(|e| goals::refuse_plan(e, goal, &ev, &p))
+    }
+
+    fn report(&self) -> Option<BlockedReport> {
+        self.sim.report().cloned()
+    }
+
+    fn resolve(&mut self, seq: u64, choice: Choice) -> Result<(), ResolveError> {
+        self.sim.resolve(seq, choice)
+    }
+
+    fn set_speed_zones(&mut self, zones: SpeedZones) {
+        self.sim.set_speed_zones(zones);
+    }
+
+    fn speed_zones(&self) -> &SpeedZones {
+        self.sim.speed_zones()
+    }
+
+    fn localization(&self) -> Localization {
+        let (believed, truth) = (self.sim.believed(), self.sim.pose());
+        let odom = self.sim.odom();
+        Localization {
+            enabled: self.localizer.is_some(),
+            status: self.localizer.as_ref().map(Localizer::status),
+            correction: believed.compose(odom.inverse()),
+            error_m: (believed.x_m - truth.x_m).hypot(believed.y_m - truth.y_m),
+        }
+    }
+
+    fn set_slip(&mut self, slip: Slip, localize: bool) -> Result<(), String> {
+        slip.validate()?;
+        // The stack's belief as it stands is the prior the scans refine; without them, the
+        // correction stays where it is and the odometry's drift is the stack's.
+        let correction = self.sim.believed().compose(self.sim.odom().inverse());
+        let localizer = if localize {
+            let params = LocalizeParams::default();
+            // Built before anything changes: a refused map leaves the session as it was.
+            let reference = Reference::new(&self.base, &params)
+                .map_err(|e| format!("this map cannot be localised against ({e:?}): {e}"))?;
+            Some(Localizer::new(reference, params, correction)?)
+        } else {
+            None
+        };
+        self.sim.set_slip(slip);
+        self.sim.set_correction(Some(correction));
+        self.localizer = localizer;
+        Ok(())
+    }
+
+    fn start_mission(&mut self, mut mission: Mission) {
+        let cmd = mission.start(self.now_ns());
+        self.mission = Some(mission);
+        self.apply(cmd);
+    }
+
+    fn mission(&self) -> Option<&Mission> {
+        self.mission.as_ref()
+    }
+
+    fn cancel_mission(&mut self) -> bool {
+        let running = self.mission_running();
+        if let Some(cmd) = self.mission.as_mut().map(Mission::cancel) {
+            self.apply(cmd);
+        }
+        running
     }
 }
 

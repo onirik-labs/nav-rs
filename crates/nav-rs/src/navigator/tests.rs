@@ -1,0 +1,1038 @@
+//! The navigator driven by a scripted host: crops, plans and verdicts given by hand, time
+//! stepped by hand, no simulator.
+
+use super::*;
+use crate::costmap::{CostParams, costmap};
+use crate::follow::{DiffDriveBase, Follower, Limits};
+use crate::sim::room;
+
+const DT_NS: u64 = 50_000_000;
+const T0: u64 = 5_000_000_000;
+const FP: Footprint = Footprint::Circle { radius_m: 0.2 };
+const GOAL: Pose2 = Pose2 {
+    x_m: 2.0,
+    y_m: 0.0,
+    theta_rad: 0.0,
+};
+
+/// A follower that counts its steps and stops, can say it avoids blocks and can report that
+/// it fell back.
+#[derive(Clone, Debug)]
+struct Probe {
+    inner: Follower,
+    avoid: bool,
+    fall_back: bool,
+    steps: u32,
+    stops: u32,
+}
+
+impl Probe {
+    fn rpp() -> Self {
+        Self {
+            inner: Follower::new(crate::follow::FollowParams::default()),
+            avoid: false,
+            fall_back: false,
+            steps: 0,
+            stops: 0,
+        }
+    }
+}
+
+impl Controller for Probe {
+    fn new_path(&mut self) {
+        self.inner.reset();
+    }
+    fn note_stopped(&mut self) {
+        self.stops += 1;
+        Follower::note_stopped(&mut self.inner);
+    }
+    fn done(&self) -> bool {
+        self.inner.done()
+    }
+    fn remaining(&self, pose: Pose2, path: &[(f64, f64)]) -> Vec<(f64, f64)> {
+        self.inner.remaining(pose, path)
+    }
+    fn step<B: Base>(&mut self, base: &B, input: &ControlInput) -> ControlStep {
+        self.steps += 1;
+        let s = Controller::step(&mut self.inner, base, input);
+        ControlStep {
+            fell_back: self.fall_back,
+            ..s
+        }
+    }
+    fn avoids(&self) -> bool {
+        self.avoid
+    }
+}
+
+fn cost_params() -> CostParams {
+    CostParams {
+        footprint: FP,
+        ..CostParams::default()
+    }
+}
+
+/// A 6 m room, nothing in it.
+fn clear_crop() -> Grid<u8> {
+    costmap(&room(6.0, 0.05, &[]), &cost_params())
+}
+
+/// A wall at x 1.0..1.1 across y -0.5..0.5: on the straight path, with room round it.
+fn blocked_crop() -> Grid<u8> {
+    costmap(&room(6.0, 0.05, &[(1.0, -0.5, 1.1, 0.5)]), &cost_params())
+}
+
+fn straight() -> Planned {
+    Planned {
+        path: vec![(0.0, 0.0), (2.0, 0.0)],
+        unknown_m: 0.0,
+    }
+}
+
+/// Round the wall, a little longer than the straight path: a detour that fits.
+fn short_detour() -> Planned {
+    Planned {
+        path: vec![(0.0, 0.0), (0.7, 0.8), (1.4, 0.8), (2.0, 0.0)],
+        unknown_m: 0.0,
+    }
+}
+
+/// The short detour's mirror image: as long, on the other side.
+fn mirrored_detour() -> Planned {
+    Planned {
+        path: vec![(0.0, 0.0), (0.7, -0.8), (1.4, -0.8), (2.0, 0.0)],
+        unknown_m: 0.0,
+    }
+}
+
+/// Round the wall, far longer than the straight path.
+fn long_detour() -> Planned {
+    Planned {
+        path: vec![(0.0, 0.0), (0.0, 1.5), (2.0, 1.5), (2.0, 0.0)],
+        unknown_m: 0.0,
+    }
+}
+
+struct Host<C: Controller> {
+    nav: Navigator<C>,
+    base: DiffDriveBase,
+    now: u64,
+    pose: Pose2,
+    crop: Option<Grid<u8>>,
+    seq: u64,
+    /// Integrate the proposal into the pose.
+    drive: bool,
+}
+
+impl<C: Controller> Host<C> {
+    fn new(params: NavigatorParams, controller: C) -> Self {
+        Self {
+            nav: Navigator::new(params, FP, controller).unwrap(),
+            base: DiffDriveBase {
+                limits: Limits::default(),
+            },
+            now: T0,
+            pose: Pose2::default(),
+            crop: Some(clear_crop()),
+            seq: 1,
+            drive: false,
+        }
+    }
+
+    fn view(&self) -> View<'_> {
+        View {
+            now_ns: self.now,
+            pose: self.pose,
+            crop: self.crop.as_ref(),
+            crop_seq: self.seq,
+            movers: &[],
+            dt: DT_NS as f64 * 1e-9,
+        }
+    }
+
+    fn set_crop(&mut self, crop: Grid<u8>) {
+        self.crop = Some(crop);
+        self.seq += 1;
+    }
+
+    /// One tick judged `verdict`; time moves on by one period.
+    fn tick(&mut self, verdict: Verdict) -> Proposal {
+        let view = View {
+            now_ns: self.now,
+            pose: self.pose,
+            crop: self.crop.as_ref(),
+            crop_seq: self.seq,
+            movers: &[],
+            dt: DT_NS as f64 * 1e-9,
+        };
+        let p = self.nav.tick(&self.base, &view);
+        self.nav.judged(verdict, self.now);
+        if self.drive {
+            self.pose = self.base.step(self.pose, p.aimed.cmd, DT_NS as f64 * 1e-9);
+        }
+        self.now += DT_NS;
+        p
+    }
+
+    fn ticks(&mut self, n: usize, verdict: Verdict) {
+        for _ in 0..n {
+            self.tick(verdict);
+        }
+    }
+
+    /// Answer the request due now, if there is one; the request answered.
+    fn answer(&mut self, result: Result<Planned, PlanError>) -> Option<PlanRequest> {
+        let req = self.nav.plan_request(self.now)?;
+        let view = View {
+            now_ns: self.now,
+            pose: self.pose,
+            crop: self.crop.as_ref(),
+            crop_seq: self.seq,
+            movers: &[],
+            dt: DT_NS as f64 * 1e-9,
+        };
+        self.nav.plan_result(req.seq, result, &view);
+        Some(req)
+    }
+
+    /// Answer as if to request `seq`, whether or not it is the one owed.
+    fn answer_as(&mut self, seq: u64, result: Result<Planned, PlanError>) {
+        let view = View {
+            now_ns: self.now,
+            pose: self.pose,
+            crop: self.crop.as_ref(),
+            crop_seq: self.seq,
+            movers: &[],
+            dt: DT_NS as f64 * 1e-9,
+        };
+        self.nav.plan_result(seq, result, &view);
+    }
+
+    /// A goal at [`GOAL`], planned straight.
+    fn following(&mut self) {
+        self.nav.set_goal(GOAL, self.now);
+        self.answer(Ok(straight())).expect("the goal's request");
+        assert_eq!(self.nav.state(), NavState::Following);
+    }
+
+    /// Two blocked crops on two ticks: the block is confirmed.
+    fn confirm_block(&mut self) {
+        for _ in 0..2 {
+            self.set_crop(blocked_crop());
+            self.tick(Verdict::Admit);
+        }
+    }
+}
+
+fn params(on_block: OnBlock) -> NavigatorParams {
+    NavigatorParams {
+        on_block,
+        ..NavigatorParams::default()
+    }
+}
+
+fn rpp_host(on_block: OnBlock) -> Host<Probe> {
+    Host::new(params(on_block), Probe::rpp())
+}
+
+/// `n` seconds of ticks.
+fn ticks_in(s: f64) -> usize {
+    (s * 1e9 / DT_NS as f64).round() as usize
+}
+
+#[test]
+fn a_goal_is_planned_followed_and_reached() {
+    let mut h = rpp_host(OnBlock::Recover);
+    h.drive = true;
+    h.nav.set_goal(GOAL, h.now);
+    assert_eq!(h.nav.state(), NavState::Planning);
+    assert_eq!(h.tick(Verdict::Admit), Proposal::REST, "planning rests");
+    h.answer(Ok(straight())).unwrap();
+    assert_eq!(h.nav.state(), NavState::Following);
+    assert_eq!(h.nav.path_revision(), 1);
+    for _ in 0..600 {
+        if h.nav.state() != NavState::Following {
+            break;
+        }
+        h.tick(Verdict::Admit);
+    }
+    assert_eq!(h.nav.state(), NavState::Succeeded);
+    assert!((h.pose.x_m - 2.0).abs() < 0.1, "{:?}", h.pose);
+}
+
+#[test]
+fn a_block_is_confirmed_on_two_crops_of_three_each_counted_once() {
+    let mut h = rpp_host(OnBlock::Recover);
+    h.following();
+    h.set_crop(blocked_crop());
+    h.tick(Verdict::Admit);
+    // The same crop again is not a second reading.
+    h.tick(Verdict::Admit);
+    h.tick(Verdict::Admit);
+    assert_eq!(h.nav.cause(), None, "one crop is not believed");
+    h.set_crop(clear_crop());
+    h.tick(Verdict::Admit);
+    assert_eq!(h.nav.cause(), None, "1 of 2");
+    h.set_crop(blocked_crop());
+    let p = h.tick(Verdict::Admit);
+    assert_eq!(h.nav.cause(), Some(BlockCause::PathBlocked), "2 of 3");
+    assert_eq!(p, Proposal::REST);
+
+    // One blocked crop of three does not confirm.
+    let mut h = rpp_host(OnBlock::Recover);
+    h.following();
+    for crop in [blocked_crop(), clear_crop(), clear_crop()] {
+        h.set_crop(crop);
+        h.tick(Verdict::Admit);
+    }
+    assert_eq!(h.nav.cause(), None);
+
+    // A reading older than the window is forgotten.
+    let mut h = rpp_host(OnBlock::Recover);
+    h.following();
+    h.set_crop(blocked_crop());
+    h.tick(Verdict::Admit);
+    h.now += 2_000_000_000;
+    h.set_crop(blocked_crop());
+    h.tick(Verdict::Admit);
+    assert_eq!(h.nav.cause(), None, "the first reading is stale");
+}
+
+#[test]
+fn rpp_parks_on_a_confirmed_block_and_an_avoiding_controller_drives_on() {
+    let mut h = rpp_host(OnBlock::Recover);
+    h.following();
+    h.confirm_block();
+    let (steps, stops) = (h.nav.controller().steps, h.nav.controller().stops);
+    let p = h.tick(Verdict::Admit);
+    assert_eq!(p, Proposal::REST, "parked");
+    assert_eq!(
+        h.nav.controller().steps,
+        steps,
+        "the controller is not stepped"
+    );
+    assert_eq!(
+        h.nav.controller().stops,
+        stops,
+        "told of the stop once, on parking"
+    );
+    assert_eq!(stops, 1);
+
+    let avoiding = Probe {
+        avoid: true,
+        ..Probe::rpp()
+    };
+    let mut h = Host::new(params(OnBlock::Recover), avoiding.clone());
+    h.following();
+    h.confirm_block();
+    let steps = h.nav.controller().steps;
+    h.tick(Verdict::Admit);
+    assert_eq!(h.nav.controller().steps, steps + 1, "it drives on");
+    assert_eq!(h.nav.cause(), Some(BlockCause::PathBlocked));
+
+    // Nearer than `near_block_m`, even an avoiding controller parks.
+    let near = NavigatorParams {
+        near_block_m: 5.0,
+        ..params(OnBlock::Recover)
+    };
+    let mut h = Host::new(near, avoiding);
+    h.following();
+    h.confirm_block();
+    let steps = h.nav.controller().steps;
+    assert_eq!(h.tick(Verdict::Admit), Proposal::REST);
+    assert_eq!(h.nav.controller().steps, steps);
+}
+
+#[test]
+fn a_detour_that_fits_is_taken_at_once_and_one_through_the_block_is_dropped() {
+    let mut h = rpp_host(OnBlock::Recover);
+    h.following();
+    h.confirm_block();
+    let req = h
+        .answer(Ok(short_detour()))
+        .expect("a request on confirmation");
+    assert_eq!(req.clear_around_m, None);
+    assert_eq!(h.nav.path_revision(), 2);
+    assert_eq!(h.nav.path(), short_detour().path.as_slice());
+    assert_eq!(h.nav.cause(), None);
+
+    let mut h = rpp_host(OnBlock::Recover);
+    h.following();
+    h.confirm_block();
+    h.answer(Ok(straight())).unwrap();
+    assert_eq!(
+        h.nav.path_revision(),
+        1,
+        "a replan through the block is dropped"
+    );
+}
+
+#[test]
+fn a_long_detour_waits_under_recover_and_is_offered_under_ask() {
+    let mut h = rpp_host(OnBlock::Recover);
+    h.following();
+    h.confirm_block();
+    h.answer(Ok(long_detour())).unwrap();
+    assert_eq!(h.nav.path_revision(), 1, "too long to take at once");
+    let mut adopted_after = None;
+    for i in 0..ticks_in(4.0) {
+        h.set_crop(blocked_crop());
+        h.tick(Verdict::Admit);
+        if h.answer(Ok(long_detour())).is_some() && h.nav.path_revision() == 2 {
+            adopted_after = Some(i);
+            break;
+        }
+    }
+    let i = adopted_after.expect("taken once the block stood");
+    let stood = (i + 3) as f64 * DT_NS as f64 * 1e-9;
+    assert!(stood >= 2.0, "taken after {stood} s");
+
+    let mut h = rpp_host(OnBlock::Ask);
+    h.following();
+    h.confirm_block();
+    h.answer(Ok(long_detour())).unwrap();
+    for _ in 0..ticks_in(1.0) {
+        h.set_crop(blocked_crop());
+        h.tick(Verdict::Admit);
+    }
+    assert_eq!(h.nav.state(), NavState::Blocked);
+    let r = h.nav.report().unwrap();
+    assert_eq!(r.options[0].choice, Choice::Reroute);
+    assert!(r.options[0].feasible);
+    let opt = r.options[0].reroute.as_ref().unwrap();
+    assert_eq!(opt.path, long_detour().path);
+    assert!((opt.extra_m - 3.0).abs() < 1e-9, "{opt:?}");
+}
+
+#[test]
+fn a_recoverable_refusal_clears_round_the_base_once_then_counts_to_the_limit() {
+    let mut h = rpp_host(OnBlock::Recover);
+    h.nav.set_goal(GOAL, h.now);
+    h.answer(Err(PlanError::NoPath)).unwrap();
+    assert_eq!(h.nav.state(), NavState::Planning);
+    assert_eq!(h.nav.plan_request(h.now), None, "the clearing waits");
+    h.ticks(ticks_in(1.0) - 1, Verdict::Admit);
+    assert_eq!(h.nav.plan_request(h.now), None);
+    h.tick(Verdict::Admit);
+    let req = h.nav.plan_request(h.now).expect("due after clear_wait_s");
+    let r = req.clear_around_m.expect("cleared round the base");
+    assert!((r - (FP.circumscribed_m() + 0.3)).abs() < 1e-12);
+    h.answer(Err(PlanError::GoalInLethal)).unwrap();
+    h.ticks(ticks_in(1.0), Verdict::Admit);
+    let req = h.nav.plan_request(h.now).expect("a plain retry");
+    assert_eq!(req.clear_around_m, None, "cleared once per goal");
+    h.answer(Err(PlanError::NoPath)).unwrap();
+    assert_eq!(h.nav.state(), NavState::Aborted(AbortReason::NoPath));
+}
+
+#[test]
+fn clear_around_frees_occupied_cells_in_reach_and_nothing_else() {
+    use nav_core::cells::GRID_UNKNOWN;
+    let mut x = 0x1234_5678_9abc_def1u64;
+    let mut draw = move || {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        (x >> 11) as f64 / (1u64 << 53) as f64
+    };
+    for case in 0..200 {
+        let (w, h) = (10 + (draw() * 30.0) as usize, 10 + (draw() * 30.0) as usize);
+        let mut g = Grid::new(-1.0, -1.0, 0.1, w, h, 0i8);
+        for c in &mut g.data {
+            *c = match (draw() * 4.0) as u32 {
+                0 => GRID_UNKNOWN,
+                1 => -40,
+                2 => 0,
+                _ => 60,
+            };
+        }
+        let (cx, cy, r) = (draw() * 3.0 - 1.0, draw() * 3.0 - 1.0, draw() * 1.5);
+        let out = clear_around(&g, cx, cy, r);
+        for iy in 0..h {
+            for ix in 0..w {
+                let (before, after) = (g.at(ix, iy), out.at(ix, iy));
+                let (px, py) = g.center(ix, iy);
+                let inside = (px - cx).hypot(py - cy) <= r;
+                if before == GRID_UNKNOWN || !inside || !is_occupied(before) {
+                    assert_eq!(after, before, "case {case}: ({ix}, {iy}) changed");
+                } else {
+                    assert_eq!(after, FREE_LOGIT, "case {case}: ({ix}, {iy}) kept");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_refusal_no_clearing_can_lift_aborts_at_once() {
+    let mut h = rpp_host(OnBlock::Recover);
+    h.nav.set_goal(GOAL, h.now);
+    h.answer(Err(PlanError::GoalOffGrid)).unwrap();
+    assert_eq!(h.nav.state(), NavState::Aborted(AbortReason::OffGrid));
+    let mut h = rpp_host(OnBlock::Recover);
+    h.nav.set_goal(GOAL, h.now);
+    h.answer(Err(PlanError::RouteBlockedByKeepout)).unwrap();
+    assert_eq!(
+        h.nav.state(),
+        NavState::Aborted(AbortReason::RouteBlockedByKeepout)
+    );
+}
+
+#[test]
+fn a_plan_that_never_comes_times_out() {
+    let mut h = rpp_host(OnBlock::Recover);
+    h.nav.set_goal(GOAL, h.now);
+    h.ticks(ticks_in(10.0), Verdict::Admit);
+    assert_eq!(h.nav.state(), NavState::Planning, "9.95 s");
+    h.tick(Verdict::Admit);
+    assert_eq!(h.nav.state(), NavState::Aborted(AbortReason::PlanTimeout));
+}
+
+const COLLISION: Verdict = Verdict::Stopped(StopReason::Collision);
+
+#[test]
+fn a_held_base_asks_for_another_way_and_takes_only_another_way() {
+    // The same way back: recovery is over.
+    let mut h = rpp_host(OnBlock::Recover);
+    h.following();
+    h.ticks(ticks_in(5.0), COLLISION);
+    assert_eq!(h.nav.plan_request(h.now), None, "not held yet");
+    h.tick(COLLISION);
+    assert_eq!(
+        h.nav.cause(),
+        Some(BlockCause::GuardHeld(StopReason::Collision))
+    );
+    h.answer(Ok(straight()))
+        .expect("a hold reroute is asked for");
+    assert_eq!(h.nav.state(), NavState::Aborted(AbortReason::GuardHeld));
+
+    // Another way: taken and counted.
+    let mut h = rpp_host(OnBlock::Recover);
+    h.following();
+    h.ticks(ticks_in(5.0) + 1, COLLISION);
+    h.answer(Ok(short_detour())).unwrap();
+    assert_eq!(h.nav.state(), NavState::Following);
+    assert_eq!(h.nav.path_revision(), 2);
+    assert_eq!(h.nav.hold_reroutes, 1);
+    // Held twice more: the second reroute is taken, the third is past the limit.
+    h.ticks(ticks_in(5.0) + 1, COLLISION);
+    h.answer(Ok(mirrored_detour())).unwrap();
+    assert_eq!(h.nav.path_revision(), 3, "two reroutes per goal");
+    h.ticks(ticks_in(5.0) + 1, COLLISION);
+    assert_eq!(h.nav.plan_request(h.now), None);
+    assert_eq!(h.nav.state(), NavState::Aborted(AbortReason::GuardHeld));
+}
+
+#[test]
+fn a_keepout_hold_ends_recovery_without_a_reroute() {
+    let mut h = rpp_host(OnBlock::Recover);
+    h.following();
+    h.ticks(ticks_in(5.0) + 1, Verdict::Stopped(StopReason::Keepout));
+    assert_eq!(h.nav.plan_request(h.now), None);
+    assert_eq!(h.nav.state(), NavState::Aborted(AbortReason::GuardHeld));
+}
+
+#[test]
+fn short_gaps_between_stops_keep_the_hold_clock_and_long_ones_restart_it() {
+    // 0.5 s of stops, 0.25 s admitted: one hold, 5 s after the first stop.
+    let mut h = rpp_host(OnBlock::Recover);
+    h.following();
+    let mut held_at = None;
+    for i in 0..ticks_in(8.0) {
+        let v = if i % 15 < 10 {
+            COLLISION
+        } else {
+            Verdict::Admit
+        };
+        h.tick(v);
+        if h.nav.plan_request(h.now).is_some() {
+            held_at = Some(i);
+            break;
+        }
+    }
+    let i = held_at.expect("held");
+    assert!(
+        (ticks_in(5.0)..ticks_in(5.5)).contains(&i),
+        "held at tick {i}"
+    );
+
+    // 0.5 s of stops, 1.5 s admitted: the clock restarts every time.
+    let mut h = rpp_host(OnBlock::Recover);
+    h.following();
+    for i in 0..ticks_in(12.0) {
+        let v = if i % 40 < 10 {
+            COLLISION
+        } else {
+            Verdict::Admit
+        };
+        h.tick(v);
+        assert_eq!(h.nav.plan_request(h.now), None, "tick {i}");
+    }
+    assert_eq!(h.nav.state(), NavState::Following);
+}
+
+#[test]
+fn stops_on_a_fallback_end_recovery_as_no_free_rollout() {
+    let p = NavigatorParams {
+        hold_reroutes_max: 0,
+        ..params(OnBlock::Ask)
+    };
+    let mut h = Host::new(
+        p,
+        Probe {
+            fall_back: true,
+            ..Probe::rpp()
+        },
+    );
+    h.following();
+    h.ticks(ticks_in(0.5) + 1, COLLISION);
+    assert_eq!(h.nav.state(), NavState::Blocked);
+    assert_eq!(h.nav.report().unwrap().cause, BlockCause::NoFreeRollout);
+    assert_eq!(
+        BlockCause::NoFreeRollout.abort_reason(),
+        AbortReason::GuardHeld
+    );
+}
+
+#[test]
+fn no_progress_asks_one_replan_then_ends_recovery() {
+    let mut h = rpp_host(OnBlock::Recover);
+    h.following();
+    h.ticks(ticks_in(20.0) + 1, Verdict::Admit);
+    h.answer(Ok(straight())).expect("one replan");
+    assert_eq!(h.nav.path_revision(), 2);
+    assert_eq!(h.nav.state(), NavState::Following);
+    h.ticks(ticks_in(20.0) + 1, Verdict::Admit);
+    assert_eq!(h.nav.plan_request(h.now), None);
+    assert_eq!(h.nav.state(), NavState::Aborted(AbortReason::NoProgress));
+
+    // Near the goal it may take its time.
+    let mut h = rpp_host(OnBlock::Recover);
+    h.pose = Pose2 {
+        x_m: 1.8,
+        y_m: 0.0,
+        theta_rad: 3.0,
+    };
+    h.nav.set_goal(GOAL, h.now);
+    h.answer(Ok(Planned {
+        path: vec![(1.8, 0.0), (2.0, 0.0)],
+        unknown_m: 0.0,
+    }))
+    .unwrap();
+    h.ticks(ticks_in(45.0), Verdict::Admit);
+    assert_eq!(h.nav.state(), NavState::Following);
+    assert_eq!(h.nav.plan_request(h.now), None);
+}
+
+/// Pins that the block timeout ends the goal: under `OnBlock::Recover`, a base held by a block
+/// with no way round ends `Aborted(Blocked)` once the timeout has run.
+/// `a_wall_across_the_way_ends_the_goal_blocked_with_the_base_parked` (`tests/navigator.rs`)
+/// pins the same through the simulator.
+#[test]
+fn a_parked_block_ends_the_goal_blocked_under_recover() {
+    for avoid in [false, true] {
+        let mut h = Host::new(
+            params(OnBlock::Recover),
+            Probe {
+                avoid,
+                ..Probe::rpp()
+            },
+        );
+        h.following();
+        let mut ended = None;
+        for i in 0..ticks_in(12.0) {
+            h.set_crop(blocked_crop());
+            h.tick(Verdict::Admit);
+            h.answer(Err(PlanError::NoPath));
+            if h.nav.state() != NavState::Following {
+                ended = Some(i);
+                break;
+            }
+        }
+        let i = ended.unwrap_or_else(|| panic!("avoid {avoid}: never ended"));
+        assert_eq!(
+            h.nav.state(),
+            NavState::Aborted(AbortReason::Blocked),
+            "avoid {avoid}"
+        );
+        let after = (i + 1) as f64 * DT_NS as f64 * 1e-9;
+        assert!(
+            (10.0..10.5).contains(&after),
+            "avoid {avoid}: ended after {after} s"
+        );
+    }
+}
+
+#[test]
+fn recover_aborts_with_the_cause_and_ask_parks_with_four_options() {
+    let mut h = rpp_host(OnBlock::Recover);
+    h.following();
+    for _ in 0..ticks_in(10.5) {
+        h.set_crop(blocked_crop());
+        h.tick(Verdict::Admit);
+    }
+    assert_eq!(h.nav.state(), NavState::Aborted(AbortReason::Blocked));
+    assert!(h.nav.report().is_none());
+
+    let h = blocked_host();
+    let r = h.nav.report().unwrap();
+    assert_eq!(r.seq, 1);
+    assert_eq!(r.cause, BlockCause::PathBlocked);
+    assert!(r.blocked_at.is_some());
+    let got: Vec<_> = r.options.iter().map(|o| (o.choice, o.feasible)).collect();
+    assert_eq!(
+        got,
+        [
+            (Choice::Reroute, false),
+            (Choice::Wait, true),
+            (Choice::ResumeGoal, true),
+            (Choice::GiveUp, true)
+        ]
+    );
+}
+
+/// An RPP host parked on a block under [`OnBlock::Ask`], its first report issued.
+fn blocked_host() -> Host<Probe> {
+    let mut h = rpp_host(OnBlock::Ask);
+    h.following();
+    h.confirm_block();
+    for _ in 0..ticks_in(1.0) {
+        if h.nav.state() == NavState::Blocked {
+            break;
+        }
+        h.set_crop(blocked_crop());
+        h.tick(Verdict::Admit);
+    }
+    assert_eq!(h.nav.state(), NavState::Blocked);
+    // Drop the block's own replan; the candidate requests come on the next ticks.
+    h
+}
+
+#[test]
+fn resolve_refuses_what_it_cannot_do() {
+    let mut h = rpp_host(OnBlock::Ask);
+    assert_eq!(
+        h.nav.resolve(1, Choice::Wait, h.now),
+        Err(ResolveError::NotBlocked)
+    );
+    let mut h = blocked_host();
+    let seq = h.nav.report().unwrap().seq;
+    assert_eq!(
+        h.nav.resolve(seq + 1, Choice::Wait, h.now),
+        Err(ResolveError::Stale { current: seq })
+    );
+    assert_eq!(
+        h.nav.resolve(seq, Choice::Reroute, h.now),
+        Err(ResolveError::Infeasible)
+    );
+    for c in [
+        Choice::Push,
+        Choice::PickPlace,
+        Choice::AskHuman,
+        Choice::Act,
+    ] {
+        assert_eq!(
+            h.nav.resolve(seq, c, h.now),
+            Err(ResolveError::Unsupported(c))
+        );
+    }
+    assert_eq!(h.nav.state(), NavState::Blocked);
+    assert!(ResolveError::Stale { current: 3 }.to_string().contains('3'));
+}
+
+#[test]
+fn each_choice_lands_where_it_says() {
+    // Reroute, once a way round is in hand.
+    let mut h = blocked_host();
+    h.set_crop(blocked_crop());
+    h.tick(Verdict::Admit);
+    h.answer(Ok(short_detour())).expect("a candidate request");
+    let r = h.nav.report().unwrap();
+    assert!(r.options[0].feasible);
+    let seq = r.seq;
+    assert_eq!(h.nav.resolve(seq, Choice::Reroute, h.now), Ok(()));
+    assert_eq!(h.nav.state(), NavState::Following);
+    assert_eq!(h.nav.path(), short_detour().path.as_slice());
+    assert!(h.nav.report().is_none());
+
+    // Wait: still blocked, the report issued again after `wait_s`.
+    let mut h = blocked_host();
+    let seq = h.nav.report().unwrap().seq;
+    assert_eq!(h.nav.resolve(seq, Choice::Wait, h.now), Ok(()));
+    assert_eq!(h.nav.state(), NavState::Blocked);
+    for _ in 0..ticks_in(10.0) + 1 {
+        h.set_crop(blocked_crop());
+        h.tick(Verdict::Admit);
+        h.answer(Err(PlanError::NoPath));
+    }
+    assert_eq!(h.nav.state(), NavState::Blocked);
+    assert_eq!(h.nav.report().unwrap().seq, seq + 1);
+
+    // Resume: a fresh plan.
+    let mut h = blocked_host();
+    let seq = h.nav.report().unwrap().seq;
+    assert_eq!(h.nav.resolve(seq, Choice::ResumeGoal, h.now), Ok(()));
+    assert_eq!(h.nav.state(), NavState::Planning);
+    assert!(h.nav.plan_request(h.now).is_some());
+    assert!(h.nav.report().is_none());
+
+    // Give up.
+    let mut h = blocked_host();
+    let seq = h.nav.report().unwrap().seq;
+    assert_eq!(h.nav.resolve(seq, Choice::GiveUp, h.now), Ok(()));
+    assert_eq!(h.nav.state(), NavState::Aborted(AbortReason::GivenUp));
+}
+
+#[test]
+fn a_path_that_clears_carries_on_and_a_block_that_stays_runs_out_of_budget() {
+    let mut h = blocked_host();
+    let rev = h.nav.path_revision();
+    for _ in 0..ticks_in(1.0) {
+        h.set_crop(clear_crop());
+        h.tick(Verdict::Admit);
+        if h.nav.state() != NavState::Blocked {
+            break;
+        }
+    }
+    assert_eq!(h.nav.state(), NavState::Following);
+    assert_eq!(h.nav.path_revision(), rev, "the kept path");
+    assert!(h.nav.report().is_none());
+
+    let p = NavigatorParams {
+        blocked_budget_s: 3.0,
+        ..params(OnBlock::Ask)
+    };
+    let mut h = Host::new(p, Probe::rpp());
+    h.following();
+    h.confirm_block();
+    let mut n = 0;
+    while h.nav.state() != NavState::Aborted(AbortReason::Blocked) && n < ticks_in(5.0) {
+        h.set_crop(blocked_crop());
+        h.tick(Verdict::Admit);
+        n += 1;
+    }
+    assert_eq!(h.nav.state(), NavState::Aborted(AbortReason::Blocked));
+}
+
+#[test]
+fn pause_resume_and_cancel_from_each_active_state() {
+    type Setup = fn(&mut Host<Probe>);
+    let setups: [(&str, Setup); 3] = [
+        ("planning", |h| h.nav.set_goal(GOAL, h.now)),
+        ("following", |h| h.following()),
+        ("blocked", |h| *h = blocked_host()),
+    ];
+    for (name, setup) in setups {
+        let mut h = rpp_host(OnBlock::Ask);
+        setup(&mut h);
+        h.nav.pause();
+        assert_eq!(h.nav.state(), NavState::PausedTeleop, "{name}");
+        assert_eq!(h.nav.plan_request(h.now), None, "{name}");
+        assert!(h.nav.report().is_none(), "{name}");
+        assert_eq!(h.tick(Verdict::Admit), Proposal::REST);
+        h.nav.resume(h.now);
+        assert_eq!(h.nav.state(), NavState::Planning, "{name}");
+        h.answer(Ok(straight())).expect("a fresh plan");
+        assert_eq!(h.nav.state(), NavState::Following, "{name}");
+
+        let mut h = rpp_host(OnBlock::Ask);
+        setup(&mut h);
+        h.nav.cancel();
+        assert_eq!(h.nav.state(), NavState::Canceled, "{name}");
+        assert_eq!(h.nav.plan_request(h.now), None, "{name}");
+        assert!(h.nav.report().is_none(), "{name}");
+    }
+}
+
+#[test]
+fn an_answer_to_another_request_is_dropped() {
+    let mut h = rpp_host(OnBlock::Recover);
+    h.nav.set_goal(GOAL, h.now);
+    let req = h.nav.plan_request(h.now).unwrap();
+    let view = h.view();
+    let mut nav = h.nav.clone();
+    nav.plan_result(req.seq + 1, Ok(straight()), &view);
+    assert_eq!(nav.state(), NavState::Planning);
+    assert_eq!(nav.plan_request(h.now), Some(req), "still owed");
+    nav.plan_result(req.seq, Ok(straight()), &view);
+    assert_eq!(nav.state(), NavState::Following);
+}
+
+#[test]
+fn choice_words_round_trip() {
+    for c in (1..=8).filter_map(Choice::from_code) {
+        if let Some(name) = choice_name(c) {
+            assert_eq!(choice_from_name(name), Some(c));
+        }
+    }
+    assert_eq!(choice_name(Choice::GiveUp), Some("abandon"));
+    assert_eq!(choice_name(Choice::ResumeGoal), Some("resume"));
+    assert_eq!(choice_name(Choice::Push), None);
+    assert_eq!(choice_from_name("push"), None);
+}
+
+#[test]
+fn params_refuse_what_the_navigator_cannot_run() {
+    assert_eq!(NavigatorParams::default().validate(), Ok(()));
+    let bad = [
+        NavigatorParams {
+            block_hits: 0,
+            ..NavigatorParams::default()
+        },
+        NavigatorParams {
+            block_hits: 4,
+            ..NavigatorParams::default()
+        },
+        NavigatorParams {
+            block_window: 17,
+            block_hits: 2,
+            ..NavigatorParams::default()
+        },
+        NavigatorParams {
+            max_plan_failures: 0,
+            ..NavigatorParams::default()
+        },
+        NavigatorParams {
+            replan_period_s: 0.0,
+            ..NavigatorParams::default()
+        },
+        NavigatorParams {
+            wait_s: f64::NAN,
+            ..NavigatorParams::default()
+        },
+        NavigatorParams {
+            near_block_m: -1.0,
+            ..NavigatorParams::default()
+        },
+    ];
+    for p in bad {
+        assert!(p.validate().is_err(), "{p:?}");
+        assert!(Navigator::new(p, FP, Probe::rpp()).is_err());
+    }
+}
+
+/// Every event `state::next` knows.
+fn all_events() -> Vec<Event> {
+    let reasons = (1..=14).filter_map(AbortReason::from_code);
+    let choices = (1..=8).filter_map(Choice::from_code);
+    let mut out = vec![
+        Event::Goal,
+        Event::Cancel,
+        Event::PlanOk,
+        Event::Reached,
+        Event::Pause,
+        Event::Resume { has_plan: true },
+        Event::Resume { has_plan: false },
+        Event::Blocked,
+        Event::PathCleared,
+        Event::ActEnded,
+        Event::GoalResumed { replan: true },
+        Event::GoalResumed { replan: false },
+        Event::Deliver,
+        Event::Delivered,
+        Event::Move,
+        Event::MoveEnded,
+    ];
+    for r in reasons {
+        out.extend([Event::Rejected(r), Event::PlanFailed(r), Event::GaveUp(r)]);
+    }
+    out.extend(choices.map(Event::Decided));
+    out
+}
+
+#[test]
+fn seeded_event_storms_keep_the_invariants() {
+    let events = all_events();
+    let mut x = 0x00c0_ffee_5eedu64;
+    let mut draw = move |n: u64| {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        x % n
+    };
+    for case in 0..500 {
+        let on = if case % 2 == 0 {
+            OnBlock::Recover
+        } else {
+            OnBlock::Ask
+        };
+        let p = NavigatorParams {
+            guard_held_s: 1.0,
+            progress_window_s: 3.0,
+            block_timeout_s: 2.0,
+            wait_s: 1.0,
+            blocked_budget_s: 6.0,
+            ..params(on)
+        };
+        let mut h = Host::new(
+            p,
+            Probe {
+                avoid: case % 3 == 0,
+                ..Probe::rpp()
+            },
+        );
+        let mut last_seq = 0;
+        for step in 0..300 {
+            let before = h.nav.state();
+            match draw(12) {
+                0 => h.nav.set_goal(GOAL, h.now),
+                1 => h.nav.cancel(),
+                2 => h.nav.pause(),
+                3 => h.nav.resume(h.now),
+                4 => {
+                    let r = match draw(5) {
+                        0 => Ok(straight()),
+                        1 => Ok(short_detour()),
+                        2 => Ok(long_detour()),
+                        3 => Err(PlanError::NoPath),
+                        _ => Err(PlanError::GoalOffGrid),
+                    };
+                    h.answer(r);
+                }
+                5 => h.answer_as(draw(50), Ok(straight())),
+                6 => h.set_crop(if draw(2) == 0 {
+                    clear_crop()
+                } else {
+                    blocked_crop()
+                }),
+                7 => {
+                    let seq = h.nav.report().map_or(0, |r| r.seq) + draw(2);
+                    let c = Choice::from_code(1 + draw(8) as u8).unwrap();
+                    let _ = h.nav.resolve(seq, c, h.now);
+                }
+                8 => h.now += draw(3_000_000_000),
+                _ => {
+                    let v = match draw(4) {
+                        0 => COLLISION,
+                        1 => Verdict::Stopped(StopReason::Keepout),
+                        _ => Verdict::Admit,
+                    };
+                    let following = h.nav.state() == NavState::Following;
+                    let prop = h.tick(v);
+                    if !following {
+                        assert_eq!(prop, Proposal::REST, "case {case} step {step}");
+                    }
+                }
+            }
+            let after = h.nav.state();
+            assert!(
+                after == before || events.iter().any(|&e| next(before, e) == after),
+                "case {case} step {step}: {before:?} -> {after:?}"
+            );
+            assert_eq!(
+                h.nav.report().is_some(),
+                after == NavState::Blocked,
+                "case {case} step {step}: {after:?}"
+            );
+            let (a, b) = (h.nav.plan_request(h.now), h.nav.plan_request(h.now));
+            assert_eq!(a, b);
+            if let Some(r) = a {
+                assert!(r.seq >= last_seq, "case {case} step {step}");
+                last_seq = r.seq;
+            }
+            if !after.holds_goal() {
+                assert_eq!(h.nav.plan_request(h.now), None, "case {case} step {step}");
+            }
+        }
+    }
+}

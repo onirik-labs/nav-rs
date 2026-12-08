@@ -23,6 +23,9 @@
 //! A resolution the margin cannot be dilated on is known only at [`ZoneLayer::rasterise`], which
 //! fails closed there: every cell lethal.
 //!
+//! Speed zones ([`SpeedZones`]) are polygons with a top speed. They are not painted: the guard
+//! applies them to every command ([`crate::guard::guard_zoned`]).
+//!
 //! NOT a safety-rated function: a zone moves with the robot's localisation error.
 
 use std::fmt;
@@ -68,6 +71,8 @@ pub enum ZoneError {
     NotSimple { zone: usize },
     /// The margin is not in `0..=MAX_MARGIN_M`.
     BadMargin(f64),
+    /// Speed zone `zone`'s limit is not finite or is under [`MIN_SPEED_LIMIT_MPS`].
+    BadSpeed { zone: usize },
 }
 
 impl fmt::Display for ZoneError {
@@ -75,25 +80,29 @@ impl fmt::Display for ZoneError {
         match self {
             Self::TooFewVertices { zone, vertices } => write!(
                 f,
-                "keep-out zone {zone} has {vertices} vertices, fewer than {MIN_VERTICES}"
+                "zone {zone} has {vertices} vertices, fewer than {MIN_VERTICES}"
             ),
             Self::TooManyVertices { zone, vertices } => write!(
                 f,
-                "keep-out zone {zone} has {vertices} vertices, more than {MAX_VERTICES}"
+                "zone {zone} has {vertices} vertices, more than {MAX_VERTICES}"
             ),
             Self::TooManyZones(n) => {
-                write!(f, "{n} keep-out zones, more than {MAX_ZONES}")
+                write!(f, "{n} zones, more than {MAX_ZONES}")
             }
             Self::BadCoordinate { zone } => write!(
                 f,
-                "keep-out zone {zone} has a vertex that is not finite or past {MAX_COORD_M} m"
+                "zone {zone} has a vertex that is not finite or past {MAX_COORD_M} m"
             ),
             Self::NotSimple { zone } => {
-                write!(f, "keep-out zone {zone} is not a simple ring")
+                write!(f, "zone {zone} is not a simple ring")
             }
             Self::BadMargin(m) => {
                 write!(f, "keep-out margin {m} m must be in 0..={MAX_MARGIN_M}")
             }
+            Self::BadSpeed { zone } => write!(
+                f,
+                "speed zone {zone} has a limit that is not finite or under {MIN_SPEED_LIMIT_MPS} m/s"
+            ),
         }
     }
 }
@@ -278,6 +287,81 @@ impl ZoneLayer {
     pub fn touches(&self, mask: &Grid<bool>, fp: &Footprint, x: f64, y: f64, theta: f64) -> bool {
         footprint_touches(mask, fp, x, y, theta) || self.within(fp, x, y, theta, self.margin_m)
     }
+}
+
+/// The lowest top speed a speed zone may set, m/s. A zone nothing may move in is a keep-out.
+pub const MIN_SPEED_LIMIT_MPS: f64 = 0.02;
+
+/// A polygon the base may cross no faster than `v_max` m/s.
+#[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(deny_unknown_fields))]
+pub struct SpeedZone {
+    /// An open ring `[x, y]` in metres, either winding, the first vertex not repeated.
+    pub polygon: Vec<[f64; 2]>,
+    /// The top speed inside, m/s.
+    pub v_max: f64,
+}
+
+/// A set of speed zones as the guard applies them, and the set's revision (echoed, never read).
+/// Built only through [`SpeedZones::new`]. No zones: nothing is limited.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SpeedZones {
+    zones: Vec<SpeedZone>,
+    revision: u64,
+}
+
+impl SpeedZones {
+    /// The polygon rules of [`ZoneLayer::new`] (vertex counts, finite coordinates, a simple
+    /// ring, at most [`MAX_ZONES`]), and each `v_max` finite and at least
+    /// [`MIN_SPEED_LIMIT_MPS`].
+    pub fn new(zones: Vec<SpeedZone>, revision: u64) -> Result<Self, ZoneError> {
+        let polygons = zones.iter().map(|z| z.polygon.clone()).collect();
+        ZoneLayer::new(polygons, 0.0, revision)?;
+        if let Some(zone) = zones
+            .iter()
+            .position(|z| !(z.v_max.is_finite() && z.v_max >= MIN_SPEED_LIMIT_MPS))
+        {
+            return Err(ZoneError::BadSpeed { zone });
+        }
+        Ok(Self { zones, revision })
+    }
+
+    pub fn zones(&self) -> &[SpeedZone] {
+        &self.zones
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// No zones: nothing is limited.
+    pub fn is_empty(&self) -> bool {
+        self.zones.is_empty()
+    }
+
+    /// The lowest `v_max` among the zones holding `(x, y)`, the edge counted inside; `None`
+    /// outside all of them.
+    pub fn limit_at(&self, x: f64, y: f64) -> Option<f64> {
+        self.zones
+            .iter()
+            .filter(|z| on_or_inside((x, y), &z.polygon))
+            .map(|z| z.v_max)
+            .reduce(f64::min)
+    }
+}
+
+/// Inside `poly` or on its ring.
+fn on_or_inside(p: (f64, f64), poly: &[[f64; 2]]) -> bool {
+    let (lo, hi) = bbox(poly);
+    if p.0 < lo[0] || p.0 > hi[0] || p.1 < lo[1] || p.1 > hi[1] {
+        return false;
+    }
+    inside(p, poly)
+        || (0..poly.len()).any(|i| {
+            let (a, b) = (poly[i], poly[(i + 1) % poly.len()]);
+            point_segment(p, (a[0], a[1]), (b[0], b[1])) <= 1e-12
+        })
 }
 
 /// Write [`GRID_LOGIT_CLAMP`] into every cell of `logits` that `mask` marks: a layer's mask

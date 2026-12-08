@@ -1,8 +1,11 @@
 //! Frontier exploration: a base that sees only what is near it and in line of sight explores two
 //! rooms, one frontier goal after another, until no frontier is left. The known grid starts
 //! unknown, is revealed round the base as it moves and is handed to the sim (`set_world`), and
-//! the next goal is the first reachable frontier. Unknown space is forbidden to the planner and
-//! the guard, so the base only drives where it has seen floor.
+//! the next goal is the first reachable one [`explore::next_goals`] offers. A goal that ends
+//! without one new cell seen goes on a skip list, so it is not set again. Unknown space is
+//! forbidden to the planner and the guard, so the base only drives where it has seen floor.
+//!
+//! [`explore::next_goals`]: nav_rs::explore::next_goals
 //!
 //! ```sh
 //! cargo run --release -p nav-rs --example explore
@@ -11,12 +14,11 @@
 use nav_core::cells::GRID_UNKNOWN;
 use nav_rs::controller::ControllerSpec;
 use nav_rs::costmap::{CostParams, UnknownPolicy};
-use nav_rs::explore::{frontiers, known_free, nearest_free};
+use nav_rs::explore::{frontiers, known_free, nearest_free, next_goals};
 use nav_rs::follow::FollowParams;
 use nav_rs::footprint::REFERENCE_BOX;
 use nav_rs::guard::GuardParams;
 use nav_rs::sim::{Rect, Sim, SimParams, room};
-use nav_rs::state::NavState;
 use nav_rs::{Grid, Pose2};
 
 /// Two rooms joined by a door, the east one half split by a short wall.
@@ -34,6 +36,8 @@ const SIGHT_M: f64 = 2.5;
 /// Frontier search: clearance round a goal, m, and the fewest cells a frontier counts with.
 const CLEARANCE_M: f64 = 0.5;
 const MIN_CELLS: usize = 8;
+/// A goal this near the base, or near one that ended with nothing new, is not set.
+const REACHED_M: f64 = 0.25;
 /// The known grid goes to the sim every this many ticks, when it has grown.
 const WORLD_EVERY: u64 = 10;
 /// A goal still running after this many ticks is given up.
@@ -97,8 +101,8 @@ struct Report {
     coverage: f64,
     contacts: usize,
     frontiers_left: usize,
-    /// Why the run ended early, if it did.
-    stalled: Option<String>,
+    /// Goals that ended without a new cell seen, kept off from then on.
+    no_gain: usize,
     pose: Pose2,
     /// The nearest point to the room's centre the base could stand on, by the known grid.
     centre_stand: Option<(f64, f64)>,
@@ -141,21 +145,22 @@ fn run(max_ticks: u64) -> Report {
     let (mut goals, mut contacts, mut ticks, mut goal_ticks) = (0, 0, 0u64, 0u64);
     // Cells revealed since the current goal was set.
     let mut revealed = 0usize;
-    let mut stalled = None;
+    let mut skip: Vec<(f64, f64)> = Vec::new();
+    let mut current: Option<Pose2> = None;
     while ticks < max_ticks {
         if !sim.state().is_active() {
-            // A goal reached without a single new cell would be set again forever.
-            if goals > 0 && sim.state() == NavState::Succeeded && revealed == 0 {
-                stalled = Some(format!(
-                    "goal {goals} succeeded with no new cell seen: stopping rather than loop"
-                ));
-                break;
+            // A goal that ended without a single new cell would be set again forever.
+            if let Some(g) = current.take()
+                && revealed == 0
+            {
+                skip.push((g.x_m, g.y_m));
             }
             sim.set_world(known.clone());
-            let found = frontiers(&known, sim.pose(), CLEARANCE_M, MIN_CELLS);
-            if !found.iter().any(|f| sim.set_goal(f.goal).is_ok()) {
+            let offered = next_goals(&known, sim.pose(), CLEARANCE_M, MIN_CELLS, REACHED_M, &skip);
+            let Some(g) = offered.into_iter().find(|&g| sim.set_goal(g).is_ok()) else {
                 break;
-            }
+            };
+            current = Some(g);
             goals += 1;
             goal_ticks = 0;
             revealed = 0;
@@ -183,7 +188,7 @@ fn run(max_ticks: u64) -> Report {
         coverage: coverage(&truth, &known),
         contacts,
         frontiers_left: frontiers(&known, pose, CLEARANCE_M, MIN_CELLS).len(),
-        stalled,
+        no_gain: skip.len(),
         pose,
         centre_stand: nearest_free(&known, 0.0, 0.0, radius, 2.0),
         stands_known_free: known_free(&known, pose.x_m, pose.y_m, REFERENCE_BOX.inscribed_m()),
@@ -192,10 +197,7 @@ fn run(max_ticks: u64) -> Report {
 
 fn main() {
     let r = run(MAX_TICKS);
-    if let Some(why) = &r.stalled {
-        println!("stalled: {why}");
-    }
-    println!("goals: {}", r.goals);
+    println!("goals: {}, ended with nothing new: {}", r.goals, r.no_gain);
     println!("ticks: {}, time_s: {:.2}", r.ticks, r.ticks as f64 * 0.05);
     println!(
         "coverage: {:.1} % of the free floor known (start {:.1} %), frontiers left: {}",
@@ -212,7 +214,6 @@ fn main() {
         None => println!("nearest standable point to the centre: none within 2 m"),
     }
     println!("contacts: {}", r.contacts);
-    assert!(r.stalled.is_none());
     assert!(r.coverage >= 0.99, "only {:.3} known", r.coverage);
     assert_eq!(r.contacts, 0);
 }

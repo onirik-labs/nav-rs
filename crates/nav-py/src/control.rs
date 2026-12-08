@@ -8,7 +8,7 @@ use nav_rs::controller::{
 use nav_rs::costmap::Circle;
 use nav_rs::follow::{DiffDriveBase, DiffTwist, FollowParams, Limits};
 use nav_rs::footprint::Footprint;
-use nav_rs::guard::{Aimed, GuardParams, StopReason, Verdict, guard_aimed};
+use nav_rs::guard::{Aimed, Areas, GuardParams, StopReason, Verdict, guard_zoned};
 use nav_rs::mppi::MppiParams;
 use numpy::{AllowTypeChange, PyArray2, PyArrayLike2};
 use pyo3::PyClassInitializer;
@@ -16,6 +16,7 @@ use pyo3::prelude::*;
 
 use crate::convert::{self, finite, path_out, snake, value_error};
 use crate::grid::CostGrid;
+use crate::planning::SpeedZones;
 
 /// `(x, y, theta)` as a pose; `what` names it in the error when it is not finite, or `(x, y)` is
 /// farther than [`crate::convert::MAX_COORD_M`] from the origin.
@@ -40,17 +41,50 @@ pub fn repr_opt(s: &Option<String>) -> String {
     s.as_ref().map_or("None".into(), |s| format!("{s:?}"))
 }
 
-/// `(verdict, reason)`: `"admit"`, `"slowed"` or `"stopped"` and, for a stop, why.
+/// `(verdict, reason)`: `"admit"`, `"slowed"`, `"limited"` or `"stopped"` and, for a stop, why.
 pub fn verdict_name(v: Verdict) -> (&'static str, Option<String>) {
     match v {
         Verdict::Admit => ("admit", None),
         Verdict::Slowed => ("slowed", None),
+        Verdict::Limited => ("limited", None),
         Verdict::Stopped(r) => ("stopped", Some(stop_reason(r))),
+        // A verdict this build does not name: reported, never read as an admit.
+        _ => ("unknown", None),
     }
 }
 
-fn stop_reason(r: StopReason) -> String {
+/// The stop reasons, as Python spells them.
+const STOP_REASONS: [StopReason; 6] = [
+    StopReason::NoCostmap,
+    StopReason::StaleCostmap,
+    StopReason::Collision,
+    StopReason::TurnBlocked,
+    StopReason::Keepout,
+    StopReason::Unsweepable,
+];
+
+/// `no_costmap`, `stale_costmap`, `collision`, `turn_blocked`, `keepout` or `unsweepable`.
+pub fn stop_reason(r: StopReason) -> String {
     snake(&format!("{r:?}"))
+}
+
+/// The verdict a `(verdict, reason)` pair names: the inverse of [`verdict_name`].
+pub fn verdict_of(verdict: &str, reason: Option<&str>) -> PyResult<Verdict> {
+    match (verdict, reason) {
+        ("admit", None) => Ok(Verdict::Admit),
+        ("slowed", None) => Ok(Verdict::Slowed),
+        ("limited", None) => Ok(Verdict::Limited),
+        ("stopped", Some(r)) => STOP_REASONS
+            .into_iter()
+            .find(|&s| stop_reason(s) == r)
+            .map(Verdict::Stopped)
+            .ok_or_else(|| value_error(format!("no stop reason is named {r:?}"))),
+        ("stopped", None) => Err(value_error("a stop needs its reason")),
+        (v, Some(_)) if v != "stopped" => Err(value_error(format!("{v:?} carries no reason"))),
+        (v, _) => Err(value_error(format!(
+            "verdict {v:?} is not admit, slowed, limited or stopped"
+        ))),
+    }
 }
 
 /// One control step's outcome.
@@ -66,16 +100,19 @@ pub struct Step {
     pub samples: u32,
     /// Rollouts that stayed off inscribed and lethal cells.
     pub free: u32,
+    /// The heading a turn in place stops at, when the step is one: give it to `guard`.
+    pub turn_to: Option<f64>,
 }
 
-impl From<ControlStep> for Step {
-    fn from(s: ControlStep) -> Self {
+impl Step {
+    pub fn of(s: ControlStep, turn_to: Option<f64>) -> Self {
         Self {
             cmd: (s.cmd.v, s.cmd.w),
             fell_back: s.fell_back,
             evaluated: s.evaluated,
             samples: s.samples,
             free: s.free,
+            turn_to,
         }
     }
 }
@@ -84,8 +121,8 @@ impl From<ControlStep> for Step {
 impl Step {
     fn __repr__(&self) -> String {
         format!(
-            "Step(cmd={:?}, fell_back={}, evaluated={}/{}, free={})",
-            self.cmd, self.fell_back, self.evaluated, self.samples, self.free
+            "Step(cmd={:?}, fell_back={}, evaluated={}/{}, free={}, turn_to={:?})",
+            self.cmd, self.fell_back, self.evaluated, self.samples, self.free, self.turn_to
         )
     }
 }
@@ -95,9 +132,10 @@ impl Step {
 pub struct Guarded {
     /// `(v, w)` after the guard: the twist, slowed, or `(0, 0)` for a stop.
     pub cmd: (f64, f64),
-    /// `"admit"`, `"slowed"` or `"stopped"`.
+    /// `"admit"`, `"slowed"`, `"limited"` (held to a speed zone's limit) or `"stopped"`.
     pub verdict: &'static str,
-    /// For a stop: `no_costmap`, `stale_costmap`, `collision`, `turn_blocked` or `keepout`.
+    /// For a stop: `no_costmap`, `stale_costmap`, `collision`, `turn_blocked`, `keepout` or
+    /// `unsweepable` (a command or a sweep the guard cannot sample).
     pub reason: Option<String>,
 }
 
@@ -116,10 +154,11 @@ impl Guarded {
 /// The guard: admit, slow or stop `cmd` from `pose` against the cost crop `crop`.
 ///
 /// A stop is `(0, 0)`. `turn_to` is the heading a turn in place stops at, when known;
-/// `keepouts` are `(x, y, r)` discs checked on every sample; `age_ms` is the crop's age. No crop
-/// at all is a stop.
+/// `keepouts` are `(x, y, r)` discs checked on every sample; `age_ms` is the crop's age;
+/// `speed_zones` hold the command to each zone's top speed along its sweep. No crop at all is a
+/// stop.
 #[pyfunction]
-#[pyo3(signature = (cmd, pose, crop, params=None, limits=None, age_ms=0, turn_to=None, keepouts=None))]
+#[pyo3(signature = (cmd, pose, crop, params=None, limits=None, age_ms=0, turn_to=None, keepouts=None, speed_zones=None))]
 #[allow(clippy::too_many_arguments)]
 pub fn guard(
     py: Python<'_>,
@@ -131,6 +170,7 @@ pub fn guard(
     age_ms: u64,
     turn_to: Option<f64>,
     keepouts: Option<Vec<[f64; 3]>>,
+    speed_zones: Option<PyRef<'_, SpeedZones>>,
 ) -> PyResult<Guarded> {
     let params: GuardParams = convert::params(py, params, None)?;
     let base = DiffDriveBase {
@@ -151,12 +191,16 @@ pub fn guard(
             Ok(Circle { x, y, r })
         })
         .collect::<PyResult<Vec<Circle>>>()?;
-    let (out, verdict) = guard_aimed(
+    let areas = Areas {
+        keepouts: &keepouts,
+        speed: speed_zones.as_ref().map(|z| &z.zones),
+    };
+    let (out, verdict) = guard_zoned(
         aimed,
         pose2("pose", pose)?,
         crop.as_ref().map(|c| &c.g),
         age_ms,
-        &keepouts,
+        areas,
         &base,
         &params,
     );
@@ -231,6 +275,13 @@ impl Controller {
         self.inner.turning_to()
     }
 
+    /// Whether the controller steers round what it sees itself (MPPI) rather than holding to
+    /// the path and leaving the stop to the guard (RPP).
+    #[getter]
+    fn avoids(&self) -> bool {
+        self.inner.avoids()
+    }
+
     /// The part of `path` still ahead of `pose`, as an `(N, 2)` array.
     fn remaining<'py>(
         &self,
@@ -279,12 +330,11 @@ impl Controller {
             footprint: self.footprint,
         };
         let (inner, base) = (&mut self.inner, &self.base);
-        Ok(py
-            .detach(|| {
-                inner.prepare(base, &input);
-                inner.step(base, &input)
-            })
-            .into())
+        Ok(py.detach(|| {
+            inner.prepare(base, &input);
+            let s = inner.step(base, &input);
+            Step::of(s, inner.turning_to())
+        }))
     }
 }
 

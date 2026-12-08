@@ -6,6 +6,80 @@ All notable changes to the nav-rs crates. The format follows
 change bumps the minor number and a patch release never removes or changes a public item.
 The five crates share one version.
 
+## [0.2.0]
+
+### Breaking
+
+- `guard::StopReason::Unsweepable`: a command the guard cannot sweep (a twist or a pose that is
+  not finite, a sweep too long to sample) is stopped with this reason and not with `Collision`.
+  Python reports it as `"unsweepable"`.
+- `#[non_exhaustive]` on `guard::StopReason`, `guard::Verdict`, `planner::PlanError` and
+  `state::AbortReason`: a `match` on them needs a wildcard arm.
+- `guard::Verdict::Limited`: a command held to a speed zone's limit. Python reports it as
+  `"limited"`.
+- `explore::FREE` is `explore::FREE_CELL` and `explore::OCCUPIED` is `explore::OCCUPIED_CELL`;
+  `footprint::occupied_within` is `footprint::lethal_within`. `costmap::FREE` and
+  `explore::occupied_within` keep their names.
+- `blocked::options::unknown_length_m` is removed: `explore::unknown_m` is the one measure of a
+  path's length over unknown cells, sampled every half cell. `RerouteOpt::unknown_m` uses it.
+- `sim::SimParams` has three more fields (`navigator`, `sensor`, `slip`) and `explore::Frontier`
+  one (`nearest`): a struct literal without `..` needs them.
+- `sim::SimParams::validate` checks the guard's parameters (`guard::GuardParams::validate`).
+- `zones::ZoneError::BadSpeed`; the texts of `ZoneError` say "zone".
+- `nav-mcp`: `NavBackend` has more required methods (`check_goal`, `report`, `resolve`,
+  `set_speed_zones`, `speed_zones`, `localization`, `set_slip`, `start_mission`, `mission`,
+  `cancel_mission`); `Status` has `blocked` and `cause`, `StepReport` has `limited`, `blocked`
+  and `mission`; `maps::SYNTHETIC` lists four rooms. The simulator behind the server runs the
+  navigator and reports a blocked goal instead of standing against it.
+- `nav-mcp`: a refused goal is not sent, so `nav_status` does not show it aborted; a goal held
+  when another is refused stops. A refusal's JSON carries `reason`, `why` and `nearest_free`
+  beside the planner's `code` and `name`, which are `null` for a refusal the planner did not
+  make.
+- `nav-py`: `Step` has a `turn_to` field.
+
+### Added
+
+- `nav_core::Pose2::{compose, inverse, between, apply, IDENTITY}`.
+- `navigator`: a goal's supervision as a pure state machine. Blocks are confirmed over several
+  crops, small detours are taken at once, a base the guard holds is rerouted another way, a base
+  that makes no progress is replanned once; when recovery runs out the goal aborts with its cause
+  or, with `OnBlock::Ask`, waits on a `BlockedReport` answered through `Navigator::resolve`.
+- `sim::SimParams::navigator`: the simulator runs through the navigator when set. Unset, the
+  loop is the plain one, tick for tick.
+- `goals`: `check_goal` says why a goal is refused before it is planned (`GoalRefusal`, with the
+  nearest free spot); `places` are named poses; `mission` drives goals in sequence with dwell,
+  timeout and retries.
+- `zones::SpeedZones` and `guard::guard_zoned`: polygons with a top speed that the guard applies
+  to every command.
+- `localize`: a correlative scan matcher that refines a pose against a map, agreement over
+  several scans before a correction is adopted, a quality reading and the reason of each refusal.
+- `mapping`: a log-odds occupancy grid built from range scans.
+- `sim`: a range sensor with seeded noise, odometry with slip, a believed pose
+  (`Sim::set_correction`) and a true world apart from the mapped one (`Sim::set_truth`).
+- `explore::next_goals` and `explore::approach_goal`: frontier goals that are never the spot the
+  base already stands on.
+- `guard::GuardParams::validate`; `controller::Controller::avoids`.
+- Python: all of the above (`Navigator`, `Mission`, `Places`, `SpeedZones`, `Localizer`, `Mapper`,
+  `RangeScan`, `check_goal`, `GoalRefusal`, `compose`, `inverse`, `between`, `clear_around`,
+  `next_goals`, `approach_goal`), the `Sim` additions (`report`, `resolve`, `set_speed_zones`,
+  `set_truth`, `scan`, `odom`, `believed`, `set_slip`, `set_correction`), `Controller.avoids`,
+  `Frontier.nearest`, a `speed_zones` keyword on `guard`, and seven more parameter sets in
+  `default_params`. `Navigator.resolve` takes the time, as every other navigator call does.
+- MCP tools: `places_list`, `places_set`, `places_remove`, `places_load`, `places_save`,
+  `nav_goto_place`, `mission_start`, `mission_status`, `mission_cancel`, `nav_blocked`,
+  `resolve_blocked`, `speed_zones_set`, `localization_status`, `sim_set_slip`; the `rooms` map.
+  Refusals carry a reason name and the nearest free spot. `step_sim` reports `limited`,
+  `blocked` and the mission's phase, and stops when the goal becomes blocked; `nav_status`
+  reports `blocked` and `cause`; `frontiers` gives each frontier's `nearest` cell.
+- Examples `navigator_recovery`, `mission`, `localize_slip`, `agentic_loop.py`; scenario tests for
+  a cluttered room in which the guard holds RPP and MPPI goes round, and for exploring with a
+  short sight.
+
+### Changed
+
+- The `explore` example picks its goals with `explore::next_goals`.
+- `nav-mcp` builds `nav-rs` with its `serde` feature, for the places files.
+
 ## [0.1.1]
 
 ### Fixed

@@ -314,7 +314,7 @@ impl Footprint {
     /// The first occupied cell within the circumscribed circle at `(x, y)`: what a turn in place
     /// could swing a corner into.
     pub fn turn_hit(&self, cost: &Grid<u8>, x: f64, y: f64) -> Option<Hit> {
-        occupied_within(cost, x, y, self.circumscribed_m())
+        lethal_within(cost, x, y, self.circumscribed_m())
     }
 
     /// The first occupied cell the outline covers turning in place at `(x, y)` from `from`
@@ -355,7 +355,7 @@ impl Pressed {
 }
 
 /// The first [`LETHAL`] cell whose centre is within `r` of `(x, y)`.
-pub fn occupied_within(cost: &Grid<u8>, x: f64, y: f64, r: f64) -> Option<Hit> {
+pub fn lethal_within(cost: &Grid<u8>, x: f64, y: f64, r: f64) -> Option<Hit> {
     let n = (r / cost.res).ceil() as isize + 1;
     let cx = ((x - cost.origin_x) / cost.res).floor() as isize;
     let cy = ((y - cost.origin_y) / cost.res).floor() as isize;
