@@ -2,21 +2,28 @@
 
 nav-rs is a set of functions and small state machines. There are no nodes, no executor and no
 clock inside; a caller (a robot process, the simulator, a Python script, the MCP server) supplies
-time and transport.
+time and transport. Time is passed in as `now_ns`, never read.
 
 ## Data flow
 
 ```text
- grid (i8 logits) --> denoise / zones --> costmap (u8) --> crop round the robot
-                                                              |
- goal --> state machine --> planner (A*) --> path ------------+
-                                                              v
-                                   controller (RPP or MPPI) --> twist
-                                                              |
-                                   guard (sweep the outline) --+--> admit, slow or stop
-                                                              v
-                       mux (estop > operator > autonomy) --> base
+ scans --> mapping --> grid (i8 logits) --> denoise / zones --> costmap (u8) --> crop round the robot
+   \                                                                              |
+    +--> localize (correction to the odometry pose)                               |
+                                                                                  |
+ goal --> check_goal --> navigator <--> planner (A*) --> path --------------------+
+            (mission,       |  (state machine, recovery)                          v
+             places)        +------------> controller (RPP or MPPI) --> twist proposed
+                            ^                                                     |
+                            |        guard (sweep the outline, speed zones) ------+--> admit, slow, limit or stop
+                            +--------------- verdict -----------------------------+
+                                                                                  v
+                                            mux (estop > operator > autonomy) --> base
 ```
+
+The navigator sits between the goal state machine and the controller: it holds the goal and the
+kept path, asks the host for plans, steps the controller and reads back what the guard made of
+the twist. It proposes; the guard disposes, and stays the last stage before the mux.
 
 | Stage | Module | Contract |
 |---|---|---|
@@ -25,13 +32,17 @@ time and transport.
 | Cost | `costmap` | `i8` logits to `u8` costs: `FREE` 0 up to `LETHAL` 254, `NO_INFORMATION` 255, inflation by the footprint. `UnknownPolicy` is `Traverse` or `Forbid`. |
 | Plan | `planner` | `plan`, `plan_turning`, `plan_with_zones`; the `Planner` trait. `plan_valid` and `first_blocked` check a path against a newer costmap. |
 | Control | `follow` (regulated pure pursuit), `mppi`, `controller` | The `Controller` trait; `LocalController` is the enum the loop holds. MPPI falls back to RPP when no rollout is drivable. |
-| Guard | `guard` | Sweeps the outline along the command over a stopping horizon; returns `Verdict::{Admit, Slowed, Stopped(reason)}`. A command it cannot sweep (a non-finite twist or pose, a sweep too long to sample) is stopped. |
+| Guard | `guard` | Sweeps the outline along the command over a stopping horizon; returns `Verdict::{Admit, Slowed, Limited, Stopped(reason)}`. `guard_zoned` first holds the command to the top speed of any speed zone on its sweep. A command it cannot sweep (a non-finite twist or pose, a sweep too long to sample) is stopped as `Unsweepable`. |
 | Mux | `mux` | One owner rule: estop, then a fresh operator stick, then autonomy, then nobody. |
 | State | `state` | Goal lifecycle (`Idle`, `Planning`, `Following`, `Succeeded`, `Aborted`, `Canceled`, `PausedTeleop`, `Blocked`, `Acting`) and its transition function. |
+| Navigator | `navigator` | One goal's supervision as a pure state machine over `state::next`: confirms a block over several crops, takes small detours, reroutes out of guard holds, replans once on no progress, then aborts with the cause or parks with a `BlockedReport` for `resolve`. The host contract: serve `plan_request`, `tick`, one guard pass, `judged`. |
+| Goals | `goals` | `check_goal`: why a goal is refused before it is planned, with the nearest free spot. `places`: named poses. `mission`: a sequencer over the navigation state with dwell, timeout and retries. |
+| Mapping | `mapping` | `RangeScan`; `Mapper` builds a log-odds grid from scans, once per cell per scan, a hit over a miss. |
+| Localize | `localize` | A correlative scan matcher near a prior: gates (too few points, one direction of wall, no overlap, window edge, ambiguous, plateau), agreement over several scans across motion before a correction is adopted, and a quality. |
 | Behaviors | `behaviors` | `MoveRun`: one guarded relative move with contact accounting. |
 | Blocked | `blocked` | Reasoning about what blocks a path: blocker, options, person. |
-| Explore | `explore` | Frontiers and grid queries: `known_free`, `nearest_free`, `occupied_within`, `unknown_m`. |
-| Sim | `sim` | The whole loop above over a world grid and a no-slip diff-drive base. Deterministic. Shared by tests, the examples, the MCP server and the pictures in `docs/media`. `Sim::controller` and `Mppi::rollouts` expose what the controller decided, for inspection. |
+| Explore | `explore` | Frontiers, `next_goals` (a spot beside the frontier when its own goal is where the base stands), and grid queries: `known_free`, `nearest_free`, `occupied_within`, `unknown_m`. |
+| Sim | `sim` | The whole loop above over a world grid and a diff-drive base, plain or through the navigator (`SimParams::navigator`). A range sensor, odometry with slip, a believed pose (`set_correction`) and a true world apart from the mapped one (`set_truth`). Deterministic: every noise source is seeded. Shared by tests, the examples, the MCP server and the pictures in `docs/media`. `Sim::controller` and `Mppi::rollouts` expose what the controller decided, for inspection. |
 
 `nav-odometry` sits beside this: wheel rates to a body twist (`Kinematics`), a tick integrator
 (`TickIntegrator`), and `gyro_yaw` to fuse a gyro into the heading. Its output is a `Pose2`
@@ -54,7 +65,11 @@ build possible (`just wasm`).
 ## Invariants
 
 - Every command that reaches a base passes through `guard`. This includes operator and caller
-  commands in the simulator.
+  commands in the simulator. The navigator proposes, the guard disposes: nothing it decides
+  skips the guard.
+- Time is passed in (`now_ns`, or `now_s` in Python). The one clock read is MPPI's solve
+  `budget`; with it set to `Duration::MAX` the same events give the same decisions on any
+  machine.
 - Frozen values: the `u8` codes in `state` and `planner`, the cost constants in `costmap`, the
   limits in `zones`. They are a wire format; do not renumber.
 - Seeded MPPI results are part of the contract: `just bench` prints a decision hash that must not
@@ -65,7 +80,7 @@ build possible (`just wasm`).
 | Nav2 | nav-rs | Notes |
 |---|---|---|
 | Costmap2D, static layer | `costmap::costmap` over a `Grid<i8>` | Logits in, `u8` costs out; one pass, no plugin list. |
-| Obstacle / voxel layer | the grid you pass in | Mapping is yours; nav-rs consumes the grid. |
+| Obstacle / voxel layer | the grid you pass in, or `mapping::Mapper` | A planar log-odds mapper from range scans; anything richer is yours. |
 | Inflation layer | `CostParams` (inscribed radius, inflation, `inflation_cost`) | Same cost scale: 253 inscribed, 254 lethal, 255 no information. |
 | Keepout filter | `zones::ZoneLayer`, `costmap::paint_keepouts` | Polygons and circles, with margins and caps. |
 | Planner server (NavFn, Smac) | `planner` (`plan`, `plan_turning`) and the `Planner` trait | A* on the costmap; `TurningAStar` models in-place turns. |
@@ -73,10 +88,13 @@ build possible (`just wasm`).
 | Controller server (MPPI) | `mppi::Mppi`, `MppiFollower` | Seeded, deterministic; scores rollouts by the guard's rules. |
 | Controller plugin interface | `controller::Controller` | Closed enum `LocalController` on the hot path. |
 | Collision monitor | `guard::guard` | A stop or a slow-down on the command, never a replan. |
-| Behavior server | `behaviors::MoveRun`, `state`, `blocked` | Recovery policy (when to back up, reroute) is the caller's. |
+| Behavior server | `behaviors::MoveRun`, `blocked` | One guarded relative move; reasoning about what blocks a path. |
 | Velocity smoother | `follow::Limits`, `Base::step` | Acceleration limits live in the base model. |
 | Twist mux | `mux::select`, `Mux` | One explicit zero when the owner changes. |
-| BT navigator | `state::next` | A pure transition function; no behavior tree. |
+| BT navigator, recoveries | `navigator::Navigator` over `state::next` | A fixed recovery ladder (confirm, detour, reroute, replan, then abort or ask) as a pure state machine; no behavior tree. |
+| Speed filter | `zones::SpeedZones`, `guard::guard_zoned` | Polygons with a top speed, applied by the guard to every command. |
+| AMCL | `localize::Localizer` | Refines a prior pose against a known map from scans; no global localisation. |
 | lifecycle, params | none | Plain structs with `validate()`, optionally serde. |
-| Waypoint follower, route server | not provided | Sequence goals in your own code. |
-| Gazebo | `sim` | Kinematic only: no slip, no lag, no sensors. |
+| Waypoint follower | `goals::Mission`, `goals::Places` | Goals in sequence with dwell, timeout and retries; named poses. |
+| Route server | not provided | |
+| Gazebo | `sim` | Kinematic: a planar range sensor and odometry slip, no dynamics, no lag. |

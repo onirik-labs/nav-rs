@@ -16,7 +16,6 @@ use nav_rs::blocked::blocker::{
 use nav_rs::blocked::options::{
     APPROACH_GAP_M, Infeasible, PickOpt, PickParams, PushOpt, PushParams, RerouteOpt,
     UNMAPPED_SHARE, direction_near, pick_place, push, reroute, through_unmapped, to_path,
-    unknown_length_m,
 };
 use nav_rs::blocked::person::{
     HORIZON_S, MIN_SPAN_NS, MOVING_MPS, Motion, MotionKind, WINDOW_NS, clear_after, motion,
@@ -32,28 +31,48 @@ use nav_rs::costmap::{
 };
 use nav_rs::denoise::{SPECK_WINDOW_MAX, SpeckFilter, denoise_keeping, with_raw_near};
 use nav_rs::explore::{
-    FREE as EXPLORE_FREE, FRONTIER_REACH_M, Frontier, MAX_FRONTIERS, OCCUPIED, decode, frontiers,
-    is_free, known_free, nearest_free, occupied_within as explore_occupied_within, unknown_m,
+    FREE_CELL, FRONTIER_REACH_M, Frontier, MAX_FRONTIERS, OCCUPIED_CELL, approach_goal, decode,
+    frontiers, is_free, known_free, nearest_free, next_goals,
+    occupied_within as explore_occupied_within, unknown_m,
 };
 use nav_rs::follow::{Base, DiffDriveBase, DiffTwist, FollowParams, Follower, Limits, Phase};
 use nav_rs::footprint::{
-    Footprint, Hit, Pressed, REFERENCE_BOX, REFERENCE_BOX_M, REFERENCE_PADDING_M, occupied_within,
+    Footprint, Hit, Pressed, REFERENCE_BOX, REFERENCE_BOX_M, REFERENCE_PADDING_M, lethal_within,
 };
-use nav_rs::guard::{Aimed, GuardParams, StopReason, Verdict, guard, guard_aimed};
+use nav_rs::goals::mission::{
+    Leg, LegEnd, LegRecord, Mission, MissionCmd, MissionParams, MissionPhase, OnFailure,
+};
+use nav_rs::goals::places::{Place, PlaceError, Places};
+use nav_rs::goals::{Evidence, GoalCheck, GoalRefusal, RefusalReason, check_goal, refuse_plan};
+use nav_rs::guard::{
+    Aimed, Areas, GuardParams, StopReason, Verdict, guard, guard_aimed, guard_zoned,
+};
+use nav_rs::localize::{
+    Agreement, Consensus, LocalizeParams, LocalizeStatus, Localizer, MapRefused, Match,
+    MatchRefused, Quality, Reference, SearchWindow,
+};
+use nav_rs::mapping::{Mapper, MapperParams, RangeScan};
 use nav_rs::mppi::{
     BoxRules, Mppi, MppiFollower, MppiParams, MppiWeights, Solution, Target, WindowPoint,
     path_window,
 };
 use nav_rs::mux::{Holds, Mux, Owner, select};
+use nav_rs::navigator::{
+    BlockCause, BlockedOption, BlockedReport, Navigator, NavigatorParams, OnBlock, PlanRequest,
+    Planned, Proposal, ResolveError, View, choice_from_name, choice_name, clear_around,
+};
 use nav_rs::planner::{
     AStar, PlanError, PlanOpts, Planner, TurningAStar, Turns, ZonedAStar, first_blocked,
     path_length, plan, plan_turning, plan_valid, plan_with_zones, simplify,
 };
-use nav_rs::sim::{FLOOR_LOGIT, Rect, Sim, SimParams, Tick, WALL_LOGIT, room, room_where};
+use nav_rs::sim::{
+    FLOOR_LOGIT, Noise, RangeSensor, Rect, Sim, SimParams, Slip, Tick, WALL_LOGIT, room, room_where,
+};
 use nav_rs::state::{AbortReason, Choice, Event, NavState, next};
 use nav_rs::zones::{
     DEFAULT_MARGIN_M, MAX_COORD_M, MAX_MARGIN_CELLS, MAX_MARGIN_M, MAX_VERTICES, MAX_ZONES,
-    MIN_RES_M, MIN_VERTICES, ZoneError, ZoneLayer, footprint_touches, repaint,
+    MIN_RES_M, MIN_SPEED_LIMIT_MPS, MIN_VERTICES, SpeedZone, SpeedZones, ZoneError, ZoneLayer,
+    footprint_touches, repaint,
 };
 use nav_rs::{Grid, Pose2, denoise, wrap};
 

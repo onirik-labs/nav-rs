@@ -108,7 +108,7 @@ fn starts_with_turn(path: &[(f64, f64)], yaw: f64, t: &Turns) -> bool {
 
 /// Whether a final turn near `q` (anywhere within `xy_tol_m` of it) may hit an occupied cell.
 fn goal_turn_hit(cost: &Grid<u8>, fp: &Footprint, q: (f64, f64), t: &Turns) -> bool {
-    crate::footprint::occupied_within(cost, q.0, q.1, fp.circumscribed_m() + t.xy_tol_m).is_some()
+    crate::footprint::lethal_within(cost, q.0, q.1, fp.circumscribed_m() + t.xy_tol_m).is_some()
 }
 
 /// Whether arriving along `path` needs a turn in place onto `goal_yaw`: its last leg is off the
@@ -670,7 +670,7 @@ mod tests {
         let p = plan_turning(&c, start, goal, &box_opts(), &turns(0.0, up)).unwrap();
         let end = *p.last().unwrap();
         assert!(
-            crate::footprint::occupied_within(&c, end.0, end.1, 0.4714 + 0.08).is_none(),
+            crate::footprint::lethal_within(&c, end.0, end.1, 0.4714 + 0.08).is_none(),
             "{end:?}"
         );
         assert!((end.0 - goal.0).hypot(end.1 - goal.1) <= 0.25, "{end:?}");

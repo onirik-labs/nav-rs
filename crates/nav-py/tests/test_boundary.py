@@ -125,3 +125,8 @@ def test_a_pose_or_point_far_past_any_map_is_refused(world):
         sim.set_goal((1e300, 0.0, 0.0))
     with pytest.raises(ValueError, match="within"):
         nav_rs.nearest_free(world, 1e300, 0.0, 0.3, 1.0)
+
+
+def test_a_sweep_the_guard_cannot_sample_is_unsweepable_not_a_collision(open_crop):
+    out = nav_rs.guard((0.2, 0.0), (0.0, 0.0, 0.0), open_crop, {"footprint": BOX, "sample_s": 0.0})
+    assert (out.verdict, out.reason, out.cmd) == ("stopped", "unsweepable", (0.0, 0.0))

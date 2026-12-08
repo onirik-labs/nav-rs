@@ -30,6 +30,7 @@ use crate::{Grid, Pose2};
 /// Why there is no plan. The discriminants are stable wire codes: never renumber.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
+#[non_exhaustive]
 pub enum PlanError {
     StartOffGrid = 1,
     GoalOffGrid = 2,

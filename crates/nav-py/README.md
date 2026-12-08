@@ -1,13 +1,14 @@
 # nav-rs for Python
 
 Python bindings for the nav-rs navigation stack: costmap, A* planning, regulated pure pursuit,
-MPPI, the safety guard, keep-out zones, frontier queries, wheel odometry and a kinematic
-simulator, with numpy arrays in and out. The module is `nav_rs`.
+MPPI, the safety guard, keep-out and speed zones, the navigator, goal checks, named places and
+missions, frontier queries, mapping and localisation from range scans, wheel odometry and a
+kinematic simulator, with numpy arrays in and out. The module is `nav_rs`.
 
 The bindings are thin on purpose. Every behaviour is the Rust library's; this package only moves
 numpy arrays and parameter dicts across, and releases the GIL while the stack works on data it
-owns. It does not talk to a robot or build maps: you give it a grid and poses, it gives you paths,
-twists and verdicts.
+owns. It does not talk to a robot: you give it grids, scans and poses, it gives you paths,
+twists, verdicts, maps and corrections.
 
 ## Install from source
 
@@ -45,9 +46,14 @@ the base arrives.
 | Grids | `LogitGrid` (int8 log-odds, `from_occupancy` for an occupancy message's values), `CostGrid` (uint8 costs), `room`, `GRID_UNKNOWN`, the `COST_*` constants |
 | Costmap and planning | `costmap`, `crop_costmap`, `plan`, `first_blocked`, `path_length`, `PlanError`, `reference_footprint` |
 | Control | `Follower` (regulated pure pursuit), `Mppi`, `guard`, `ZoneLayer` |
-| Queries | `frontiers`, `known_free`, `nearest_free`, `occupied_within`, `unknown_m` |
+| Speed zones | `SpeedZones` (polygons with a top speed), applied through `guard(..., speed_zones=...)` and `Sim.set_speed_zones` |
+| Navigator | `Navigator` (a goal's supervision: `plan_request`, `plan_result`, `tick`, `judged`, `resolve`); `clear_around` |
+| Goals | `check_goal` and `GoalRefusal` (the reason, the nearest free spot and a detail dict), `Places`, `Mission` |
+| Sensing | `RangeScan`, `Mapper` (an occupancy grid from scans), `Localizer` (scans matched against a map) |
+| Pose algebra | `compose`, `inverse`, `between` |
+| Queries | `frontiers`, `next_goals`, `approach_goal`, `known_free`, `nearest_free`, `occupied_within`, `unknown_m` |
 | Odometry | `Integrator` (`diff_drive` or `kiwi3`), which returns `Odometry` readings |
-| Simulator | `Sim`, which returns a `Tick` per step |
+| Simulator | `Sim`, which returns a `Tick` per step; with `params["navigator"]` set it runs through the navigator and, while blocked, offers `report` and `resolve`. `scan`, `odom`, `believed`, `set_slip`, `set_correction` and `set_truth` model a range sensor, slipping odometry and the pose the stack believes |
 | Parameters | `default_params(name)`: the defaults of a parameter set, as a dict to edit |
 
 ## Conventions
@@ -62,16 +68,25 @@ the base arrives.
   `ValueError`, so a misspelt key cannot be silently ignored.
 - A goal the planner refuses raises `PlanError`: `str(e)` is the reason (`no_path`, for one),
   and the error carries its `code` and whether it is `recoverable` or caused by a `keepout`.
+- `check_goal` raises `GoalRefusal`: `str(e)` is the sentence, `e.reason` the name (`occupied`,
+  `unknown`, `off_map`, ...), `e.nearest_free` a free spot near the goal or `None`, and
+  `e.detail` the reason's own fields (`{"at": (x, y)}` for `occupied`).
+- Times given to the `Navigator` and the `Mission` are float seconds (`now_s`), on any clock
+  that does not go backwards. They read no clock of their own.
+- States, reasons and choices are snake_case strings: `"following"`, `"blocked"`,
+  `"given_up"`, and the four choices of a blocked report, `"reroute"`, `"wait"`, `"resume"`
+  and `"abandon"`.
 
 ## Examples
 
-Three scripts live in the repository's `crates/nav-py/examples` directory:
+Four scripts live in the repository's `crates/nav-py/examples` directory:
 
 | Script | Shows |
 |---|---|
 | `quickstart.py` | the snippet above, then a goal driven to the end |
 | `python_controller.py` | a plain Python callable as the controller inside the simulator, with the guard on its output |
 | `plot_plan.py` | the costmap and a plan as numpy arrays, drawn with matplotlib when it is installed |
+| `agentic_loop.py` | a goal blocked by a wall, its report printed and answered with `"abandon"`, then a goal refused by `check_goal` with the nearest free spot |
 
 ## Typing
 

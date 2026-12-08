@@ -15,6 +15,7 @@ use crate::costmap::{
 };
 use crate::follow::{Base, DiffTwist};
 use crate::footprint::Footprint;
+use crate::zones::SpeedZones;
 use crate::{Grid, Pose2};
 
 /// Where to look for the obstacle a centre inside the inscribed ring is pressed against: past
@@ -69,12 +70,35 @@ impl Default for GuardParams {
     }
 }
 
+impl GuardParams {
+    /// Refuse a set the guard cannot sweep with. [`guard_aimed`] does not call it: an unchecked
+    /// set it cannot sweep with stops the base ([`StopReason::Unsweepable`]).
+    pub fn validate(&self) -> Result<(), String> {
+        if !(self.sample_s.is_finite() && self.sample_s > 0.0) {
+            return Err(format!("sample_s {} must be finite and > 0", self.sample_s));
+        }
+        if !(self.extra_horizon_s.is_finite() && self.extra_horizon_s >= 0.0) {
+            return Err(format!(
+                "extra_horizon_s {} must be finite and >= 0",
+                self.extra_horizon_s
+            ));
+        }
+        if !(0.0..=1.0).contains(&self.slow_min_frac) {
+            return Err(format!(
+                "slow_min_frac {} must be in 0..=1",
+                self.slow_min_frac
+            ));
+        }
+        self.footprint.validate()
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum StopReason {
     NoCostmap,
     StaleCostmap,
-    /// The sweep reaches an obstacle, or the command could not be swept: it or the pose is not
-    /// finite.
+    /// The sweep reaches an obstacle, or, under [`UnknownPolicy::Forbid`], leaves the crop.
     Collision,
     /// A turn in place with an occupied cell inside the circumscribed circle (or, aimed, inside
     /// the outline's own sweep to where it stops): a corner would swing into it. Distinct, so a
@@ -82,13 +106,29 @@ pub enum StopReason {
     TurnBlocked,
     /// The sweep takes the centre into, or deeper into, a person's keep-out.
     Keepout,
+    /// The command cannot be swept: the twist or the pose is not finite, or the sweep is too
+    /// long to sample (a stop time or a sample period that is not a real one).
+    Unsweepable,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Verdict {
     Admit,
+    /// Cost on the sweep scaled the command down (a speed zone may have limited it too).
     Slowed,
+    /// A speed zone on the sweep held the command to its limit, and nothing else scaled it.
+    Limited,
     Stopped(StopReason),
+}
+
+/// The areas a command is judged against besides the crop.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Areas<'a> {
+    /// Discs the centre may not enter or close on.
+    pub keepouts: &'a [Circle],
+    /// Top speeds by area; `None` or empty: nothing is limited.
+    pub speed: Option<&'a SpeedZones>,
 }
 
 /// A twist and, for a turn in place, the heading it stops at (`Controller::turning_to`).
@@ -101,7 +141,7 @@ pub struct Aimed {
 /// Admit, slow or stop `cmd` from `pose`. A stop is [`DiffTwist::ZERO`]. `keepouts` are checked on
 /// every sample before cost: the crop they are painted into can be a publish old. A command that
 /// could not be swept (it or the pose is not finite, or its sweep is too long to sample) is a
-/// [`StopReason::Collision`].
+/// [`StopReason::Unsweepable`] stop.
 pub fn guard(
     cmd: DiffTwist,
     pose: Pose2,
@@ -118,7 +158,8 @@ pub fn guard(
 /// [`guard`], told where a turn in place stops: one whose circumscribed circle is blocked is
 /// still admitted when the outline swept from the heading now to `turn_to`, the way `cmd` turns,
 /// covers no occupied cell. A trim of a few degrees in a doorway (a controller may arrive
-/// several degrees off) sweeps little of the circle.
+/// several degrees off) sweeps little of the circle. As in [`guard`], a command it cannot sweep
+/// is a [`StopReason::Unsweepable`] stop.
 pub fn guard_aimed(
     aimed: Aimed,
     pose: Pose2,
@@ -128,7 +169,31 @@ pub fn guard_aimed(
     base: &impl Base,
     p: &GuardParams,
 ) -> (DiffTwist, Verdict) {
-    let cmd = aimed.cmd;
+    let areas = Areas {
+        keepouts,
+        speed: None,
+    };
+    guard_zoned(aimed, pose, crop, age_ms, areas, base, p)
+}
+
+/// [`guard_aimed`], with speed zones. The limit is read along the asked command's own sweep
+/// (the centre at `pose` and at every sample to where it stops), so the base is already at the
+/// limit when its centre enters a zone. The command is scaled to it before anything else is
+/// judged, `v` and `w` together (the same arc, only slower); a turn in place is never limited.
+/// The collision sweep and the cost slow-down then run on the limited command. Verdicts rank
+/// `Stopped` over `Slowed` over [`Verdict::Limited`] over `Admit`. With no zone in reach the
+/// command and the verdict are [`guard_aimed`]'s.
+pub fn guard_zoned(
+    aimed: Aimed,
+    pose: Pose2,
+    crop: Option<&Grid<u8>>,
+    age_ms: u64,
+    areas: Areas<'_>,
+    base: &impl Base,
+    p: &GuardParams,
+) -> (DiffTwist, Verdict) {
+    let keepouts = areas.keepouts;
+    let mut cmd = aimed.cmd;
     let stop = |r| (DiffTwist::ZERO, Verdict::Stopped(r));
     let Some(crop) = crop else {
         return stop(StopReason::NoCostmap);
@@ -143,7 +208,26 @@ pub fn guard_aimed(
     // nothing would show it blocked.
     let finite = |q: Pose2| q.x_m.is_finite() && q.y_m.is_finite() && q.theta_rad.is_finite();
     if !(cmd.v.is_finite() && cmd.w.is_finite() && finite(pose)) {
-        return stop(StopReason::Collision);
+        return stop(StopReason::Unsweepable);
+    }
+    let mut limited = false;
+    if let Some(zones) = areas.speed.filter(|z| !z.is_empty())
+        && cmd.v.abs() >= SPIN_V_EPS
+    {
+        let Some(limit) = sweep_limit(zones, cmd, pose, base, p) else {
+            return stop(StopReason::Unsweepable);
+        };
+        if let Some(limit) = limit {
+            let k = limit / cmd.v.abs();
+            if k < 1.0 {
+                // `v` lands on the limit exactly; `w` keeps the arc's curvature.
+                cmd = DiffTwist {
+                    v: limit.copysign(cmd.v),
+                    w: cmd.w * k,
+                };
+                limited = true;
+            }
+        }
     }
     // Off the crop is unknown: free under Traverse (as always), a stop under Forbid (checked in
     // the sweep below).
@@ -178,13 +262,9 @@ pub fn guard_aimed(
     let hit = |q: Pose2, c: u8| {
         c >= INSCRIBED || (boxed && fp.first_hit(crop, q.x_m, q.y_m, q.theta_rad).is_some())
     };
-    let horizon = base.stop_time(cmd) + p.extra_horizon_s;
-    let samples = (horizon / p.sample_s).ceil();
-    // NaN compares false both ways: name it, or a NaN stop time would sweep one sample and pass.
-    if samples.is_nan() || samples > MAX_SWEEP_SAMPLES {
-        return stop(StopReason::Collision);
-    }
-    let n = samples.max(1.0) as usize;
+    let Some(n) = sweep_samples(cmd, base, p) else {
+        return stop(StopReason::Unsweepable);
+    };
     let mut worst = 0u8;
     let mut q = pose;
     let mut left_ring = !inside;
@@ -236,7 +316,42 @@ pub fn guard_aimed(
             Verdict::Slowed,
         );
     }
+    if limited {
+        return (cmd, Verdict::Limited);
+    }
     (cmd, Verdict::Admit)
+}
+
+/// How many samples sweep `cmd` to where it stops, `None` when that is no real count.
+fn sweep_samples(cmd: DiffTwist, base: &impl Base, p: &GuardParams) -> Option<usize> {
+    let horizon = base.stop_time(cmd) + p.extra_horizon_s;
+    let samples = (horizon / p.sample_s).ceil();
+    // NaN compares false both ways: name it, or a NaN stop time would sweep one sample and pass.
+    if samples.is_nan() || samples > MAX_SWEEP_SAMPLES {
+        return None;
+    }
+    Some(samples.max(1.0) as usize)
+}
+
+/// The lowest speed limit on `cmd`'s sweep from `pose` (the centre at `pose` and at every
+/// sample): `Some(None)` with no zone on it, `None` when the sweep cannot be sampled.
+fn sweep_limit(
+    zones: &SpeedZones,
+    cmd: DiffTwist,
+    pose: Pose2,
+    base: &impl Base,
+    p: &GuardParams,
+) -> Option<Option<f64>> {
+    let n = sweep_samples(cmd, base, p)?;
+    let mut limit = zones.limit_at(pose.x_m, pose.y_m);
+    let mut q = pose;
+    for _ in 0..n {
+        q = base.step(q, cmd, p.sample_s);
+        if let Some(l) = zones.limit_at(q.x_m, q.y_m) {
+            limit = Some(limit.map_or(l, |m: f64| m.min(l)));
+        }
+    }
+    Some(limit)
 }
 
 /// The first occupied cell `fp` covers turning in place at `(x, y)` from `from` through `by`
@@ -1437,7 +1552,7 @@ mod tests {
     }
 
     const STOPPED: (DiffTwist, Verdict) =
-        (DiffTwist::ZERO, Verdict::Stopped(StopReason::Collision));
+        (DiffTwist::ZERO, Verdict::Stopped(StopReason::Unsweepable));
 
     #[test]
     fn a_twist_that_is_not_finite_is_stopped() {
@@ -1562,6 +1677,64 @@ mod tests {
     }
 
     #[test]
+    fn guard_params_refuse_a_set_the_sweep_cannot_use() {
+        assert_eq!(GuardParams::default().validate(), Ok(()));
+        let bad = [
+            GuardParams {
+                sample_s: 0.0,
+                ..GuardParams::default()
+            },
+            GuardParams {
+                sample_s: f64::NAN,
+                ..GuardParams::default()
+            },
+            GuardParams {
+                sample_s: f64::INFINITY,
+                ..GuardParams::default()
+            },
+            GuardParams {
+                extra_horizon_s: -0.1,
+                ..GuardParams::default()
+            },
+            GuardParams {
+                extra_horizon_s: f64::NAN,
+                ..GuardParams::default()
+            },
+            GuardParams {
+                slow_min_frac: 1.5,
+                ..GuardParams::default()
+            },
+            GuardParams {
+                slow_min_frac: f64::NAN,
+                ..GuardParams::default()
+            },
+            GuardParams {
+                footprint: Footprint::Circle { radius_m: -1.0 },
+                ..GuardParams::default()
+            },
+        ];
+        for p in bad {
+            assert!(p.validate().is_err(), "{p:?}");
+        }
+        // Unchecked, a zero period still stops the base rather than sweeping nothing.
+        let p = GuardParams {
+            sample_s: 0.0,
+            ..GuardParams::default()
+        };
+        let cmd = DiffTwist { v: 0.2, w: 0.0 };
+        let out = guard(
+            cmd,
+            Pose2::default(),
+            Some(&free_crop()),
+            0,
+            &[],
+            &base(),
+            &p,
+        );
+        assert_eq!(out, STOPPED);
+    }
+
+    #[test]
     fn a_turn_target_that_is_not_finite_is_no_target() {
         use crate::footprint::REFERENCE_BOX;
         let cost = CostParams {
@@ -1602,6 +1775,329 @@ mod tests {
                 Verdict::Stopped(StopReason::TurnBlocked),
                 "turn_to {to}"
             );
+        }
+    }
+}
+
+#[cfg(test)]
+mod speed_tests {
+    use super::*;
+    use crate::costmap::{CostParams, costmap};
+    use crate::test_support::base;
+    use crate::zones::{MIN_SPEED_LIMIT_MPS, SpeedZone, ZoneError};
+
+    fn square(x0: f64, y0: f64, x1: f64, y1: f64) -> Vec<[f64; 2]> {
+        vec![[x0, y0], [x1, y0], [x1, y1], [x0, y1]]
+    }
+
+    fn zones(list: &[(Vec<[f64; 2]>, f64)]) -> SpeedZones {
+        let zs = list
+            .iter()
+            .map(|(polygon, v_max)| SpeedZone {
+                polygon: polygon.clone(),
+                v_max: *v_max,
+            })
+            .collect();
+        SpeedZones::new(zs, 1).expect("valid zones")
+    }
+
+    fn free_crop() -> Grid<u8> {
+        costmap(&crate::sim::room(8.0, 0.05, &[]), &CostParams::default())
+    }
+
+    fn zoned(
+        cmd: DiffTwist,
+        pose: Pose2,
+        crop: &Grid<u8>,
+        speed: Option<&SpeedZones>,
+    ) -> (DiffTwist, Verdict) {
+        let areas = Areas {
+            keepouts: &[],
+            speed,
+        };
+        let aimed = Aimed { cmd, turn_to: None };
+        guard_zoned(
+            aimed,
+            pose,
+            Some(crop),
+            0,
+            areas,
+            &base(),
+            &GuardParams::default(),
+        )
+    }
+
+    /// A fixed xorshift, so a failure reproduces.
+    struct Draw(u64);
+    impl Draw {
+        fn unit(&mut self) -> f64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            (self.0 >> 11) as f64 / (1u64 << 53) as f64
+        }
+        fn span(&mut self, lo: f64, hi: f64) -> f64 {
+            lo + (hi - lo) * self.unit()
+        }
+    }
+
+    #[test]
+    fn with_no_zone_in_reach_the_guard_judges_as_guard_aimed() {
+        let mut d = Draw(0x005e_ed0f_2000);
+        let far = zones(&[(square(50.0, 50.0, 51.0, 51.0), 0.05)]);
+        let empty = SpeedZones::default();
+        for i in 0..2000 {
+            // Up to three boxes in an 8 m room, moved from case to case.
+            let walls: Vec<_> = (0..(i % 4))
+                .map(|k| {
+                    let x = -3.0 + k as f64 * 1.5 + (i % 7) as f64 * 0.1;
+                    (x, -0.5, x + 0.3, 0.5)
+                })
+                .collect();
+            let crop = costmap(&crate::sim::room(8.0, 0.05, &walls), &CostParams::default());
+            let pose = Pose2 {
+                x_m: d.span(-3.0, 3.0),
+                y_m: d.span(-3.0, 3.0),
+                theta_rad: d.span(-3.2, 3.2),
+            };
+            let cmd = DiffTwist {
+                v: d.span(-0.4, 0.4),
+                w: d.span(-1.0, 1.0),
+            };
+            let plain = guard_aimed(
+                Aimed { cmd, turn_to: None },
+                pose,
+                Some(&crop),
+                0,
+                &[],
+                &base(),
+                &GuardParams::default(),
+            );
+            let bits = |o: (DiffTwist, Verdict)| (o.0.v.to_bits(), o.0.w.to_bits(), o.1);
+            for speed in [None, Some(&empty), Some(&far)] {
+                let z = zoned(cmd, pose, &crop, speed);
+                assert_eq!(bits(z), bits(plain), "case {i}: {cmd:?} at {pose:?}");
+            }
+        }
+    }
+
+    /// Pins that the limit scales `v` and `w` together, so the arc the command drives is kept.
+    #[test]
+    fn a_limited_command_keeps_its_curvature() {
+        let z = zones(&[(square(-1.0, -1.0, 1.0, 1.0), 0.1)]);
+        let crop = free_crop();
+        for cmd in [
+            DiffTwist { v: 0.3, w: 0.2 },
+            DiffTwist { v: 0.25, w: -0.6 },
+            DiffTwist { v: -0.3, w: 0.4 },
+        ] {
+            let (out, v) = zoned(cmd, Pose2::default(), &crop, Some(&z));
+            assert_eq!(v, Verdict::Limited, "{cmd:?}");
+            assert_eq!(out.v.abs(), 0.1, "{cmd:?}: exactly the limit");
+            assert_eq!(out.v.signum(), cmd.v.signum());
+            assert!(
+                (out.w / out.v - cmd.w / cmd.v).abs() < 1e-12,
+                "{cmd:?} -> {out:?}: the arc bent"
+            );
+        }
+    }
+
+    #[test]
+    fn a_command_under_the_limit_and_a_turn_in_place_pass_untouched() {
+        let z = zones(&[(square(-1.0, -1.0, 1.0, 1.0), 0.1)]);
+        let crop = free_crop();
+        let slow = DiffTwist { v: 0.08, w: 0.3 };
+        assert_eq!(
+            zoned(slow, Pose2::default(), &crop, Some(&z)),
+            (slow, Verdict::Admit)
+        );
+        let spin = DiffTwist { v: 0.0, w: 0.8 };
+        assert_eq!(
+            zoned(spin, Pose2::default(), &crop, Some(&z)),
+            (spin, Verdict::Admit)
+        );
+    }
+
+    #[test]
+    fn a_zone_is_seen_from_outside_before_the_centre_enters() {
+        let z = zones(&[(square(0.0, -1.0, 2.0, 1.0), 0.1)]);
+        let crop = free_crop();
+        let fast = DiffTwist { v: 0.3, w: 0.0 };
+        // Stop time 0.375 s + 0.3 s at 0.3 m/s sweeps 0.2 m ahead.
+        let outside = Pose2 {
+            x_m: -0.15,
+            ..Pose2::default()
+        };
+        assert_eq!(z.limit_at(outside.x_m, outside.y_m), None);
+        assert_eq!(zoned(fast, outside, &crop, Some(&z)).1, Verdict::Limited);
+        let farther = Pose2 {
+            x_m: -0.5,
+            ..Pose2::default()
+        };
+        assert_eq!(
+            zoned(fast, farther, &crop, Some(&z)),
+            (fast, Verdict::Admit)
+        );
+    }
+
+    /// Pins that the limit is read along the swept motion, not at the pose alone: the base is
+    /// already at the zone's limit when it crosses into it.
+    #[test]
+    fn the_base_is_at_the_limit_when_it_enters_a_zone() {
+        let z = zones(&[(square(0.0, -1.0, 2.0, 1.0), 0.1)]);
+        let crop = free_crop();
+        let b = base();
+        let mut q = Pose2 {
+            x_m: -2.0,
+            ..Pose2::default()
+        };
+        let mut first_limited = None;
+        let mut entered = false;
+        for tick in 0..200 {
+            let (cmd, v) = zoned(DiffTwist { v: 0.3, w: 0.0 }, q, &crop, Some(&z));
+            if v == Verdict::Limited && first_limited.is_none() {
+                assert_eq!(
+                    z.limit_at(q.x_m, q.y_m),
+                    None,
+                    "tick {tick}: already inside"
+                );
+                first_limited = Some(tick);
+            }
+            let next = b.step(q, cmd, 0.05);
+            if !entered && z.limit_at(next.x_m, next.y_m).is_some() {
+                entered = true;
+                assert!(
+                    cmd.v <= 0.1 + 1e-12,
+                    "tick {tick}: entered the zone at {} m/s",
+                    cmd.v
+                );
+            }
+            q = next;
+        }
+        assert!(first_limited.is_some() && entered);
+    }
+
+    #[test]
+    fn a_stop_and_a_slow_down_outrank_the_limit_and_overlaps_take_the_lowest() {
+        let z = zones(&[(square(-1.0, -1.0, 1.0, 1.0), 0.2)]);
+        // A wall 0.45 m ahead: even the limited sweep reaches its inscribed ring, a stop.
+        let wall = costmap(
+            &crate::sim::room(8.0, 0.05, &[(0.45, -1.0, 0.5, 1.0)]),
+            &CostParams::default(),
+        );
+        let fast = DiffTwist { v: 0.3, w: 0.0 };
+        assert_eq!(
+            zoned(fast, Pose2::default(), &wall, Some(&z)),
+            (DiffTwist::ZERO, Verdict::Stopped(StopReason::Collision))
+        );
+        // Cost on the sweep, no stop: slowed below the limit, never above it.
+        let near = costmap(
+            &crate::sim::room(8.0, 0.05, &[(0.6, -1.0, 0.65, 1.0)]),
+            &CostParams::default(),
+        );
+        let (out, v) = zoned(fast, Pose2::default(), &near, Some(&z));
+        assert_eq!(v, Verdict::Slowed);
+        assert!(out.v > 0.0 && out.v < 0.2, "{out:?}");
+        let (plain, pv) = zoned(DiffTwist { v: 0.2, w: 0.0 }, Pose2::default(), &near, None);
+        assert_eq!(pv, Verdict::Slowed);
+        assert_eq!(out, plain, "the slow-down multiplies the limited command");
+        // Two zones over the pose: the lower limit holds.
+        let both = zones(&[
+            (square(-1.0, -1.0, 1.0, 1.0), 0.2),
+            (square(-0.5, -0.5, 0.5, 0.5), 0.05),
+        ]);
+        let (out, v) = zoned(fast, Pose2::default(), &free_crop(), Some(&both));
+        assert_eq!((out.v, v), (0.05, Verdict::Limited));
+    }
+
+    #[test]
+    fn speed_zones_refuse_what_keepouts_refuse_and_a_bad_limit() {
+        let ok = square(0.0, 0.0, 1.0, 1.0);
+        let mk =
+            |polygon: Vec<[f64; 2]>, v_max| SpeedZones::new(vec![SpeedZone { polygon, v_max }], 0);
+        assert!(mk(ok.clone(), 0.2).is_ok());
+        assert!(mk(ok.clone(), MIN_SPEED_LIMIT_MPS).is_ok());
+        assert!(matches!(
+            mk(vec![[0.0, 0.0], [1.0, 0.0]], 0.2),
+            Err(ZoneError::TooFewVertices { zone: 0, .. })
+        ));
+        assert!(matches!(
+            mk(vec![[0.0, 0.0], [1.0, 1.0], [1.0, 0.0], [0.0, 1.0]], 0.2),
+            Err(ZoneError::NotSimple { zone: 0 })
+        ));
+        assert!(matches!(
+            mk(vec![[0.0, 0.0], [f64::NAN, 0.0], [0.0, 1.0]], 0.2),
+            Err(ZoneError::BadCoordinate { zone: 0 })
+        ));
+        for v in [
+            0.0,
+            MIN_SPEED_LIMIT_MPS / 2.0,
+            -0.3,
+            f64::NAN,
+            f64::INFINITY,
+        ] {
+            assert_eq!(
+                mk(ok.clone(), v),
+                Err(ZoneError::BadSpeed { zone: 0 }),
+                "{v}"
+            );
+        }
+        let many = (0..33)
+            .map(|i| SpeedZone {
+                polygon: square(i as f64 * 2.0, 0.0, i as f64 * 2.0 + 1.0, 1.0),
+                v_max: 0.2,
+            })
+            .collect();
+        assert!(matches!(
+            SpeedZones::new(many, 0),
+            Err(ZoneError::TooManyZones(33))
+        ));
+        assert!(
+            ZoneError::BadSpeed { zone: 2 }
+                .to_string()
+                .contains("zone 2")
+        );
+        // The edge is inside.
+        let z = zones(&[(ok, 0.2)]);
+        assert_eq!(z.limit_at(1.0, 0.5), Some(0.2));
+        assert_eq!(z.limit_at(0.0, 0.0), Some(0.2));
+        assert_eq!(z.limit_at(1.01, 0.5), None);
+    }
+
+    #[test]
+    fn the_guarded_speed_never_exceeds_the_lowest_limit_on_the_sweep_or_the_ask() {
+        let mut d = Draw(0x0bad_cafe_1000);
+        let crop = free_crop();
+        let p = GuardParams::default();
+        for i in 0..1000 {
+            let n = 1 + (i % 3);
+            let list: Vec<_> = (0..n)
+                .map(|_| {
+                    let (x, y) = (d.span(-3.0, 2.0), d.span(-3.0, 2.0));
+                    let (w, h) = (d.span(0.2, 1.5), d.span(0.2, 1.5));
+                    (square(x, y, x + w, y + h), d.span(0.02, 0.5))
+                })
+                .collect();
+            let z = zones(&list);
+            let pose = Pose2 {
+                x_m: d.span(-3.0, 3.0),
+                y_m: d.span(-3.0, 3.0),
+                theta_rad: d.span(-3.2, 3.2),
+            };
+            let cmd = DiffTwist {
+                v: d.span(-0.4, 0.4),
+                w: d.span(-1.0, 1.0),
+            };
+            let (out, _) = zoned(cmd, pose, &crop, Some(&z));
+            assert!(out.v.abs() <= cmd.v.abs(), "case {i}");
+            if cmd.v.abs() >= SPIN_V_EPS
+                && let Some(Some(limit)) = sweep_limit(&z, cmd, pose, &base(), &p)
+            {
+                assert!(
+                    out.v.abs() <= limit + 1e-12,
+                    "case {i}: {out:?} over {limit}"
+                );
+            }
         }
     }
 }

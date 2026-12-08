@@ -219,7 +219,7 @@ fn a_twist_that_is_not_finite_never_moves_the_base() {
         let t = sim.step_with(cmd);
         assert_eq!(
             t.verdict,
-            Verdict::Stopped(StopReason::Collision),
+            Verdict::Stopped(StopReason::Unsweepable),
             "{cmd:?}"
         );
         assert_eq!(t.cmd, DiffTwist::ZERO, "{cmd:?}");

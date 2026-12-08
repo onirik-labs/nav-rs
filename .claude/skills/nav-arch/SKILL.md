@@ -5,20 +5,27 @@ description: Use when you need the map of the nav-rs workspace: which crate or m
 
 # nav-rs architecture
 
-Crates: `nav-core` (Pose2, Twist2, Grid, cell constants) <- `nav-rs` (the stack) and
+Crates: `nav-core` (Pose2 and its frame algebra, Twist2, Grid, cell constants) <- `nav-rs` (the stack) and
 `nav-odometry` (kinematics, dead reckoning); `nav-py` and `nav-mcp` sit on top.
 
 Flow: grid (`Grid<i8>` logits) -> `denoise`/`zones` -> `costmap` (`Grid<u8>`) -> crop -> `planner`
--> `controller` (`follow` RPP or `mppi`) -> `guard` -> `mux` -> base. `sim` runs the whole loop.
+-> `controller` (`follow` RPP or `mppi`) -> `guard` -> `mux` -> base. The `navigator` sits between
+the goal state machine and the controller (asks for plans, proposes the twist, reads the guard's
+verdict back); `goals` checks a goal before it is planned and sequences missions; `mapping` and
+`localize` turn range scans into a grid and a pose correction. `sim` runs the whole loop, plain
+or through the navigator.
 
 Where things live in `crates/nav-rs/src`: `planner/` (`mod.rs` the `Planner` trait and
 `PlanError`, `astar.rs` A* and its collision checks, `turning.rs`, `zones.rs`, `check.rs` path
 checks), `mppi/` (`params.rs`, `rollout.rs`, `cost.rs`, `pool.rs`, `follower.rs`), `guard.rs`,
-`state.rs` goal lifecycle, `behaviors.rs` guarded relative move, `blocked/` what blocks a path,
-`explore.rs` frontiers and grid queries, `sim.rs` the closed loop.
+`state.rs` goal lifecycle, `navigator/` goal supervision and recovery, `goals/` (`check_goal`,
+`places.rs`, `mission.rs`), `behaviors.rs` guarded relative move, `blocked/` what blocks a path,
+`explore.rs` frontiers and grid queries, `mapping.rs`, `localize.rs`, `zones.rs` keep-out and
+speed zones, `sim.rs` the closed loop.
 
 Runnable entry points: `crates/nav-rs/examples/` (`quickstart`, `bring_your_own_loop`,
-`custom_controller`, `keepout_zones`, `explore`, `mppi_bench`) and
+`custom_controller`, `keepout_zones`, `explore`, `navigator_recovery`, `mission`, `localize_slip`,
+`mppi_bench`) and
 `crates/nav-odometry/examples/wheel_odometry.rs`. Each crate has a `README.md`.
 
 Features: `parallel` (default, MPPI helper threads), `serde` (additive).
