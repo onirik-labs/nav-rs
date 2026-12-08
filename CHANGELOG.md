@@ -10,6 +10,9 @@ The five crates share one version.
 
 ### Breaking
 
+- nav-mcp's file tools (`places_load`, `places_save`, a map file in `load_map`) take a bare file
+  name in the directory `NAV_MCP_DATA_DIR` names, and are off without it. A path is refused:
+  an agent's arguments are untrusted.
 - `guard::StopReason::Unsweepable`: a command the guard cannot sweep (a twist or a pose that is
   not finite, a sweep too long to sample) is stopped with this reason and not with `Collision`.
   Python reports it as `"unsweepable"`.

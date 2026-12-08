@@ -7,7 +7,7 @@ description: Use when starting or driving the nav-rs MCP server: how to launch i
 
 Start (stdio, no flags): `cargo run -p nav-mcp`. Register it in your MCP client as a stdio command.
 The session starts on the `empty` room; `load_map` takes `empty`, `wall`, `doorway`, `rooms` (the
-one a scan can be localised in), or a `.pgm` or `.json` grid path. Time runs only under
+one a scan can be localised in), or a `.pgm` or `.json` grid file named bare, in the directory `NAV_MCP_DATA_DIR` names. Time runs only under
 `step_sim`, and only while a goal or a mission is in progress.
 
 Tools: `load_map`, `map_view`, `robot_state`, `plan_path`, `preview_goal`, `is_route_clear`,
