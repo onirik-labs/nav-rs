@@ -36,7 +36,9 @@ class EventParams:
     ahead_m: tuple[float, float] = (1.0, 2.5)
     barrier_min_m: float = 0.6
     barrier_max_m: float = 2.4
-    barrier_pad_m: float = 0.1
+    # Negative: the barrier is shorter than the gap. The world's collision boxes are all 1.2 m
+    # tall, so a barrier longer than the gap lands on them and the base drives under it.
+    barrier_pad_m: float = -0.1
     barrier_thick_m: float = 0.25
     exclusion_m: float = 0.6
     fallback_arm_s: float = 240.0
@@ -46,6 +48,10 @@ class EventParams:
     slip_s: float = 2.0
     seen_margin_m: float = 0.1
     seen_min_cells: int = 3
+    # The barrier is lifted once it was answered (resolved, or seen and routed round) and the
+    # mission moved past its first leg, or this long after it fell: a barrier left for the rest
+    # of the take sends every later trip through the scene's tightest corridors.
+    lift_after_s: float = 90.0
 
 
 @dataclass
@@ -192,6 +198,7 @@ class EventEngine:
     e1_resolved: bool = False
     e2_fired_t: Optional[float] = None
     e2_ended: bool = False
+    lifted: bool = False
     driven: float = 0.0
     last_est: Optional[tuple[float, float]] = None
     fast_since: Optional[float] = None
@@ -242,6 +249,14 @@ class EventEngine:
                                           "length": drop.length, "free_width_m": drop.width_m})
         elif self.drop is not None and not self.seen and out.scan:
             self.seen_check(s)
+        # the barrier lifted (see `EventParams.lift_after_s`)
+        if self.drop is not None and not self.lifted:
+            answered = self.e1_resolved or self.seen
+            past_leg0 = (out.mission or {}).get("leg", 0) >= 1 or out.state == "succeeded"
+            if (answered and past_leg0) or s.t - self.e1_fired_t >= p.lift_after_s:
+                s.phys.lift_prop(self.drop.kind)
+                self.lifted = True
+                s.event("prop_lifted", {"kind": self.drop.kind})
         # E2
         e2_armed = self.e1_fired_t is not None and (self.e1_resolved or s.t - self.e1_fired_t >= p.e2_after_s)
         if e2_armed and self.e2_fired_t is None:

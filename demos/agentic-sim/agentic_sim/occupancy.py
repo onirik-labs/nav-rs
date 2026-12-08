@@ -216,6 +216,17 @@ def iou(a: np.ndarray, b: np.ndarray) -> float:
     return 1.0 if u == 0 else np.count_nonzero(a & b) / u
 
 
+def tolerant_iou(a: np.ndarray, b: np.ndarray, r: int = 1) -> float:
+    """IoU where a cell of one mask counts as matched when the other mask has a cell within `r`
+    (Chebyshev). A splat slice spreads each surface over about a cell either way (gaussian extent,
+    centres quantised to the grid), so a strict IoU of a splat against a mesh stays near 0.5 even
+    in the right frame; the tolerance absorbs that fringe and a frame error still scores low."""
+    na, nb = np.count_nonzero(a), np.count_nonzero(b)
+    if na + nb == 0:
+        return 1.0
+    return (np.count_nonzero(a & dilate(b, r)) + np.count_nonzero(b & dilate(a, r))) / (na + nb)
+
+
 def rim(void: np.ndarray, floor: np.ndarray, cells: int = 2) -> np.ndarray:
     """Void cells within `cells` of a floor cell: the invisible wall round the captured floor."""
     return void & dilate(floor, cells)

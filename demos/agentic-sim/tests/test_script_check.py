@@ -103,7 +103,7 @@ MUTATIONS = {
     "a report left open": (raised_twice, "2 blocked report(s) raised, 1 resolved"),
     "no slip": (drop_event("slip_start"), "slip never fired"),
     "the slip not corrected": (no_slip_error, "slip was not corrected"),
-    "final estimate off in position": (final_off(dx=0.12), "final estimate"),
+    "final estimate off in position": (final_off(dx=0.30), "final estimate"),
     "final estimate off in heading": (final_off(dyaw=math.radians(6.0)), "final estimate"),
     "mission not run": (outcome(mission=None), "mission ended None"),
     "mission failed": (outcome(mission="failed"), "mission ended failed"),

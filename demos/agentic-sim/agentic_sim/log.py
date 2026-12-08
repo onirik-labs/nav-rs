@@ -37,7 +37,7 @@ REQUIRED: dict[str, tuple[str, ...]] = {
     "narrate": ("t", "seq", "text"),
     "end": ("t", "ticks", "counters"),
 }
-EVENT_KINDS = ("prop_drop", "prop_seen", "slip_start", "slip_end", "blocked_raised", "blocked_resolved", "refusal",
+EVENT_KINDS = ("prop_drop", "prop_seen", "prop_lifted", "slip_start", "slip_end", "blocked_raised", "blocked_resolved", "refusal",
                "loc_lost", "mission_leg", "gesture", "health_abort")
 # Field names that would carry a wall clock or a host identity: refused anywhere in a record.
 FORBIDDEN_KEYS = ("time", "timestamp", "wall", "wallclock", "date", "datetime", "session_id", "host",

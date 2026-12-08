@@ -146,7 +146,11 @@ class LinkParams:
     on_block: str = "ask"
     navigator: dict[str, Any] = field(default_factory=dict)
     mapper: dict[str, Any] = field(default_factory=dict)
-    localize: dict[str, Any] = field(default_factory=dict)
+    # The simulated scan (240 beams, 1 cm noise) is sharper than the extension's defaults assume:
+    # with `tol_m` 0.30 and a 3.3 cm fine step the match dithers a step either way and the error
+    # random-walks into the map (Go2-W smoke: mean 0.12 m off the truth); 0.15 m and a 1.7 cm
+    # step hold it at 0.07 m.
+    localize: dict[str, Any] = field(default_factory=lambda: {"tol_m": 0.15, "fine_div": 6})
     goal_check: dict[str, Any] = field(default_factory=dict)
     mission: dict[str, Any] = field(default_factory=dict)
     min_known_cells: int = 2000
@@ -223,7 +227,12 @@ class NavLink:
         )
         kw = dict(limits=params.limits, footprint=fp, dt=params.dt, follow=self.follow_params)
         if params.controller == "mppi":
-            kw["mppi"] = nav_rs.default_params("mppi")
+            mppi = nav_rs.default_params("mppi")
+            # Backing out costs 8 per metre, not 20: at 20 against 12 for progress a long base
+            # wedged beside a box keeps asking to turn, the guard refuses (`turn_blocked`) and it
+            # never leaves (Go2-W smoke: mission failed in 3 of 3 takes; at 8 done in all).
+            mppi["weights"]["reverse"] = 8.0
+            kw["mppi"] = mppi
         self.nav = nav_rs.Navigator(self.nav_params, controller=params.controller, **kw)
         self.places = nav_rs.Places()
         self.mission = None
@@ -231,6 +240,7 @@ class NavLink:
         self.speed = nav_rs.SpeedZones([], revision=0)
         self.speed_list: list[dict[str, Any]] = []
         self.keepouts: list[tuple[float, float, float]] = []
+        self._cost_cache: Optional[tuple[int, Any, Any]] = None
         self.zone_rev = 0
         # map, localiser, crop
         self.map_rev = 0
@@ -390,16 +400,19 @@ class NavLink:
             self.nav.plan_result(req["seq"], None, self.est, t, self.crop, self.crop_seq, error=e)
 
     def _plan(self, grid, start, goal):
-        return nav_rs.plan(
-            grid,
-            tuple(start),
-            tuple(goal),
-            plan=self.plan_params,
-            follow=self.follow_params,
-            v_max=self.p.limits["v_max"],
-            turning=True,
-            cost=self.cost_params,
-        )
+        if self.p.controller == "rpp":
+            return nav_rs.plan(grid, tuple(start), tuple(goal), plan=self.plan_params, follow=self.follow_params,
+                               v_max=self.p.limits["v_max"], cost=self.cost_params)
+        # On a LogitGrid `nav_rs.plan` always takes the turning planner, which charges and checks
+        # the in-place turns an RPP follower makes (`Turns::rpp`). MPPI turns on arcs: the long
+        # Go2-W outline was refused (`turn_blocked`) wherever it could not spin, though MPPI could
+        # drive on. On a CostGrid (keep-outs are painted in already, no zones) `turning=False`
+        # is plain A*.
+        key = id(grid)
+        if self._cost_cache is None or self._cost_cache[0] != key:
+            self._cost_cache = (key, grid, nav_rs.costmap(grid, self.cost_params))
+        return nav_rs.plan(self._cost_cache[2], tuple(start), tuple(goal), plan=self.plan_params,
+                           follow=self.follow_params, v_max=self.p.limits["v_max"], turning=False)
 
     def _guard(self, cmd, turn_to):
         age_ms = int(round((self.now - self.crop_t) * 1000.0))
