@@ -2,7 +2,7 @@
 //! base moves only toward a pose goal the stack plans, and every twist it is given on the way
 //! passes [`nav_rs::guard`] (see [`crate::backend`]).
 
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use nav_core::Pose2;
@@ -39,8 +39,8 @@ const MAX_REACH_M: f64 = 8.0;
 #[derive(Deserialize, schemars::JsonSchema)]
 pub struct LoadMapParams {
     /// `empty`, `wall` (a wall across the room, no way round) or `doorway` (the wall with a
-    /// 1.4 m gap): 8 m square rooms at 5 cm cells, the base at (-2, 0) facing +x. Or the path
-    /// of a `.pgm` image (dark occupied, light free, grey unknown; the first row is the top) or
+    /// 1.4 m gap): 8 m square rooms at 5 cm cells, the base at (-2, 0) facing +x. Or the file
+    /// name, in the server's data directory, of a `.pgm` image (dark occupied, light free, grey unknown; the first row is the top) or
     /// a `.json` occupancy grid `{width, height, resolution, origin: [x, y], data}`, row-major
     /// from the lower-left cell, -1 unknown, above 50 occupied.
     pub map: String,
@@ -143,7 +143,7 @@ pub struct PlaceSetParams {
 
 #[derive(Deserialize, schemars::JsonSchema)]
 pub struct PathParams {
-    /// A file path.
+    /// A file name in the server's data directory, such as `places.json`: no directory part.
     pub path: String,
 }
 
@@ -208,6 +208,8 @@ pub struct SlipParams {
 pub struct Server {
     backend: Arc<Mutex<Box<dyn NavBackend>>>,
     places: Arc<Mutex<Places>>,
+    /// The one directory the file tools read and write; none turns them off.
+    data_dir: Option<PathBuf>,
 }
 
 impl Server {
@@ -215,7 +217,49 @@ impl Server {
         Self {
             backend: Arc::new(Mutex::new(Box::new(backend))),
             places: Arc::new(Mutex::new(Places::default())),
+            data_dir: None,
         }
+    }
+
+    /// Let the file tools (`places_load`, `places_save`, a map file in `load_map`) use `dir`,
+    /// and nothing outside it: a tool gives a bare file name, never a path.
+    pub fn with_data_dir(mut self, dir: impl Into<PathBuf>) -> Self {
+        self.data_dir = Some(dir.into());
+        self
+    }
+
+    /// `name` in the data directory, refused unless it is a bare file name with one of `exts`
+    /// and not a link: a tool's caller is an agent, and its arguments may come from anywhere.
+    fn data_file(&self, name: &str, exts: &[&str]) -> Result<PathBuf, String> {
+        let dir = self.data_dir.as_ref().ok_or(
+            "file tools are off: start the server with NAV_MCP_DATA_DIR set to a directory",
+        )?;
+        let path = Path::new(name);
+        let bare = matches!(
+            path.components().collect::<Vec<_>>().as_slice(),
+            [Component::Normal(_)]
+        );
+        if !bare || name.starts_with('.') {
+            return Err(format!(
+                "{name:?} is not a bare file name (no directory, no leading dot)"
+            ));
+        }
+        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+        if !exts.contains(&ext) {
+            return Err(format!(
+                "{name:?}: the file must end in .{}",
+                exts.join(" or .")
+            ));
+        }
+        let dir = std::fs::canonicalize(dir)
+            .map_err(|e| format!("data directory {}: {e}", dir.display()))?;
+        let target = dir.join(path);
+        if std::fs::symlink_metadata(&target).is_ok_and(|m| m.file_type().is_symlink()) {
+            return Err(format!(
+                "{name:?} is a link; the file tools do not follow links"
+            ));
+        }
+        Ok(target)
     }
 
     fn lock(&self) -> Result<MutexGuard<'_, Box<dyn NavBackend>>, String> {
@@ -265,7 +309,7 @@ impl Server {
         description = "Load a map and put the base at rest on it: no goal, no keep-outs, no speed \
                        zones, no mission, no slip. `map` is a synthetic room (empty, wall, \
                        doorway, or rooms: two rooms with walls all round, the one a scan can be \
-                       localised in) or the path of a .pgm or .json grid. The session starts on \
+                       localised in) or the file name of a .pgm or .json grid in the server's data directory. The session starts on \
                        `empty`. Named places are kept."
     )]
     fn load_map(&self, Parameters(p): Parameters<LoadMapParams>) -> Result<String, String> {
@@ -276,7 +320,10 @@ impl Server {
                     resolution_m: p.resolution_m.unwrap_or(0.05),
                     origin: p.origin.map_or((0.0, 0.0), |o| (o[0], o[1])),
                 };
-                let grid = maps::from_file(Path::new(&p.map), placement)
+                let file = self
+                    .data_file(&p.map, &["pgm", "json"])
+                    .map_err(|e| format!("{e} (synthetic maps: {})", SYNTHETIC.join(", ")))?;
+                let grid = maps::from_file(&file, placement)
                     .map_err(|e| format!("{e} (synthetic maps: {})", SYNTHETIC.join(", ")))?;
                 let (x_m, y_m) = grid.center(grid.width / 2, grid.height / 2);
                 (
@@ -599,23 +646,26 @@ impl Server {
     }
 
     #[tool(
-        description = "Replace the named places with those in a JSON file: a list of {name, x_m, \
+        description = "Replace the named places with those in a JSON file (a bare name in the server's data directory): a list of {name, x_m, \
                        y_m, yaw_deg}."
     )]
     fn places_load(&self, Parameters(p): Parameters<PathParams>) -> Result<String, String> {
+        let file = self.data_file(&p.path, &["json"])?;
         let text =
-            std::fs::read_to_string(&p.path).map_err(|e| format!("cannot read {}: {e}", p.path))?;
+            std::fs::read_to_string(&file).map_err(|e| format!("cannot read {}: {e}", p.path))?;
         let loaded: Places = serde_json::from_str(&text).map_err(|e| format!("{}: {e}", p.path))?;
         let n = loaded.len();
         *self.places()? = loaded;
         Ok(json!({ "places": n }).to_string())
     }
 
-    #[tool(description = "Write the named places to a JSON file.")]
+    #[tool(
+        description = "Write the named places to a JSON file: a bare name such as places.json, in the server's data directory."
+    )]
     fn places_save(&self, Parameters(p): Parameters<PathParams>) -> Result<String, String> {
         let places = self.places()?.clone();
         let text = serde_json::to_string_pretty(&places).map_err(|e| e.to_string())? + "\n";
-        write_beside(Path::new(&p.path), &text)?;
+        write_beside(&self.data_file(&p.path, &["json"])?, &text)?;
         Ok(json!({ "places": places.len(), "path": p.path }).to_string())
     }
 

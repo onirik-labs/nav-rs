@@ -54,8 +54,8 @@ process; a generic client configuration:
 | `places_list` | none | the named places |
 | `places_set` | `name`, optional `x`, `y`, `yaw_deg` | the place set (where the base stands without `x` and `y`) and whether it replaced one |
 | `places_remove` | `name` | whether there was such a place |
-| `places_load` | `path` | the number of places read from a JSON file, a list of `{name, x_m, y_m, yaw_deg}`; they replace the ones held |
-| `places_save` | `path` | the number of places written, in the same format, beside the file and then renamed over it |
+| `places_load` | `path` (a bare file name) | the number of places read from a JSON file, a list of `{name, x_m, y_m, yaw_deg}`; they replace the ones held |
+| `places_save` | `path` (a bare file name) | the number of places written, in the same format, beside the file and then renamed over it |
 | `mission_start` | `legs` (at most 24, each `place`, or `x`, `y`, `yaw_deg`; optional `dwell_s`), optional `retries`, `leg_timeout_s`, `on_failure` (`stop` or `skip`) | the number of legs and the first; every leg is checked first and a refusal starts nothing |
 | `mission_status` | none | the phase, the leg being driven, and how each finished leg ended |
 | `mission_cancel` | none | the phase after stopping the mission and the goal it drives |
@@ -91,9 +91,17 @@ stops.
   `empty` (open floor), `wall` (a wall across the room at x = 0, no way round it) or `doorway`
   (the same wall with a 1.4 m gap); or `rooms`, two rooms joined by a doorway with walls all
   round and the base at (-2.5, -2) facing +y, the one map of the four a scan can be localised in;
-- the path of a `.pgm` image: dark occupied, light free, grey unknown, the first row at the top;
-- the path of a `.json` occupancy grid with `width`, `height`, `resolution`, `origin` (x and y)
+- the file name of a `.pgm` image in the data directory (see below): dark occupied, light free, grey unknown, the first row at the top;
+- the file name of a `.json` occupancy grid in the data directory, with `width`, `height`, `resolution`, `origin` (x and y)
   and `data`, row-major from the lower-left cell, -1 unknown, above 50 occupied.
+
+## Files
+
+The file tools (`places_load`, `places_save`, and a map file in `load_map`) are off unless the
+server starts with `NAV_MCP_DATA_DIR` set to a directory. They then take a bare file name in that
+directory (`places.json`, `site.pgm`): no directory part, no leading dot, the expected extension,
+and no symbolic link. An agent's arguments can come from anything it has read, so no tool takes
+a path.
 
 ## A session
 
