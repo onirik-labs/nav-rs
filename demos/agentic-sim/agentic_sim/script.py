@@ -144,8 +144,8 @@ def run_script(tb: Toolbox, start: tuple[float, float, float], bad: tuple[float,
                 d.out.places.append(name)
     if camera:
         d.call("camera_sweep", views=4)
-    # The barrier (E1) drops only on the mission's first leg, after `min_driven_m` with
-    # `min_path_left_m` still to go: that leg must be long. A short exploration from a corner
+    # The barrier (E1) drops on the first long goal or leg once armed, after `min_driven_m` with
+    # `min_path_left_m` still to go; the script makes leg 0 that long so the beat comes early. A short exploration from a corner
     # names places a metre apart, so one is added down the start heading (the longest free run,
     # see world.start_pose) at least `FIRST_LEG_M` from the robot; the farthest place is leg 0.
     p = d.state().get("pose") or {}
