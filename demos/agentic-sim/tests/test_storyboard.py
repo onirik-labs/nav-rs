@@ -21,7 +21,7 @@ def synthetic_run(t_end=300.0):
         {"t": 120.0, "kind": "blocked_resolved", "data": {}},
         {"t": 140.0, "kind": "slip_start", "data": {}},
         {"t": 142.0, "kind": "slip_end", "data": {}},
-        {"t": 200.0, "kind": "refusal", "data": {}},
+        {"t": 200.0, "kind": "refusal", "data": {"goal": [4.2, 0.1, 0.0], "refusal": {"reason": "occupied"}}},
     ]
     return render.Run(header={}, ticks=ticks, tools=tools, events=events, narrates=[], paths=[], maps=[],
                       zones=[], places=[], end=None)
@@ -97,3 +97,20 @@ def test_fit_gif_stops_at_the_first_fit_and_fails_with_every_try():
     assert size == 7_900_000 and len(tried) == 3 and s.width == 432 and s.fps == 8
     with pytest.raises(RuntimeError, match="does not fit"):
         encode.fit_gif(lambda s: encode.GIF_BUDGET + 1)
+
+
+def test_gif_beats_are_in_time_order_and_skip_the_turn_room_refusals():
+    run = synthetic_run()
+    run.events.insert(0, {"t": 20.0, "kind": "refusal", "data": {"refusal": {"reason": "turn_blocked"}}})
+    run.events.insert(0, {"t": 50.0, "kind": "refusal", "data": {"refusal": {"reason": "occupied"}}})  # before any leg
+    run.events.append({"t": 100.0, "kind": "mission_leg", "data": {"leg": 0}})
+    beats = render.gif_beats(run)
+    assert [b.t0 for b in beats] == sorted(b.t0 for b in beats)
+    assert beats[-1].title == "refusal repaired" and beats[-1].t0 == pytest.approx(199.0)
+
+
+def test_gif_caption_keeps_the_last_narration_never_a_tool_name():
+    run = synthetic_run()
+    assert render.gif_caption(run, 120.0) == ""
+    run.narrates.append({"t": 10.0, "text": "heading west"})
+    assert render.gif_caption(run, 120.0) == "heading west"

@@ -14,6 +14,8 @@ GIF canvas: the chase view full frame, the nav panel as an inset, one caption st
 
 from __future__ import annotations
 
+import textwrap
+
 from dataclasses import dataclass, field
 from typing import Any, Optional, Sequence
 
@@ -150,8 +152,11 @@ def _status(d, st: Status) -> None:
         _chip(d, x + 12 + 110 * k, y + 150, 100, 24, P.PALETTE[P.SLOWED if on else P.TRAIL], name)
 
 
+GIF_LINE_CHARS = 62
+
+
 def gif_frame(chase: np.ndarray, nav_rgb: np.ndarray, caption: str, width: int = 480, height: int = 270,
-              inset: int = 132, strip: int = 28) -> np.ndarray:
+              inset: int = 132, strip: int = 40) -> np.ndarray:
     """One GIF frame: the chase view, the nav panel inset bottom-right, a caption strip."""
     from PIL import Image, ImageDraw
 
@@ -160,7 +165,9 @@ def gif_frame(chase: np.ndarray, nav_rgb: np.ndarray, caption: str, width: int =
     c.paste(ins, (width - inset - 4, height - strip - inset - 4))
     d = ImageDraw.Draw(c)
     d.rectangle((0, height - strip, width, height), fill=BG)
-    d.text((8, height - strip + 6), caption[:48], fill=TEXT, font=font(14))
+    # Two lines, wrapped on words: a narrated line is up to 90 characters, one line holds ~60.
+    for k, line in enumerate(textwrap.wrap(caption, GIF_LINE_CHARS)[:2]):
+        d.text((8, height - strip + 4 + 17 * k), line, fill=TEXT, font=font(13))
     return np.asarray(c)
 
 

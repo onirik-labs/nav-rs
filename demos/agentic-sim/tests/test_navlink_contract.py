@@ -332,3 +332,59 @@ def test_a_dropped_prop_is_seen_once_the_live_map_holds_it(nav_rs, dropped):
         assert r.stopped_because == "event_seen" and eng.seen and r.ran_s <= 2.0, r
     else:
         assert r.stopped_because is None and not eng.seen, r
+
+
+# A dead-end pocket 0.85 m wide: the Go2-W outline fits, but has no room to turn in place.
+POCKET = [(-0.525, 0.0, -0.425, 1.3), (0.425, 0.0, 0.525, 1.3), (-0.525, 1.2, 0.525, 1.3)]
+BOX = RobotSpec(name="box", footprint={"x_min_m": -0.40, "x_max_m": 0.40, "y_min_m": -0.23, "y_max_m": 0.23},
+                limits={"v_max": 0.6, "w_max": 1.0, "a_lin": 0.8, "a_ang": 2.0}, wheel_radius=0.05, track=0.26)
+
+
+def pocket_session(nav_rs):
+    start = (0.0, 0.55, math.pi / 2)
+    d, origin = fakes.room_logits(8.0, 0.05, POCKET)
+    phys = fakes.FakePhysics(d > 0, 0.05, origin, start, radius=0.25)
+    params = navlink.LinkParams(footprint=BOX.footprint, limits=BOX.limits, controller="mppi")
+    link = navlink.NavLink(params, navlink.Extent(origin, d.shape[1], d.shape[0], 0.05), start)
+    odo = navlink.diff_drive_odometry(BOX.wheel_radius, BOX.track, BOX.ticks_per_rev)
+    s = Session(phys, link, BOX, SessionConfig(scan_dropout=0.0), seed=3, odometry=odo)
+    s.bootstrap()
+    return s, phys, link
+
+
+def test_a_path_opening_with_a_turn_the_guard_holds_is_refused_and_backing_up_frees_it(nav_rs):
+    """Nose in a pocket, a goal behind: the path opens with a turn in place that MPPI hands to
+    RPP and the guard holds every tick. Sent anyway, the base never moves (the live wedge); the
+    refusal says so first, and a straight move back to open floor lets the same goal through."""
+    s, phys, link = pocket_session(nav_rs)
+    goal = (0.0, -0.6, math.pi / 2)
+    assert not link.can_spin_at(link.est)
+    assert link.refusal(goal)["reason"] == "turn_blocked"
+    link.send_goal(goal, s.t)
+    r = s.run(10.0, s.step_reasons(True, False))
+    assert link.status()["state"] == "blocked" and r.contacts == 0
+    assert phys.true_pose()[1] == pytest.approx(0.55, abs=0.02)
+    link.cancel()
+    link.start_straight(-1.0)
+    r = s.run(12.0, lambda _s, out: "done" if link.straight_done() else ("held" if out.verdict == "stopped" else None))
+    link.stop_straight()
+    assert r.stopped_because == "done" and r.contacts == 0
+    assert abs(phys.true_pose()[0]) < 0.03 and abs(navlink.wrap(phys.true_pose()[2] - math.pi / 2)) < 0.05
+    assert link.can_spin_at(link.est) and link.refusal(goal) is None
+    link.send_goal(goal, s.t)
+    r = s.run(30.0, s.step_reasons(True, False))
+    assert r.stopped_because == "goal_succeeded" and r.contacts == 0
+
+
+def test_a_straight_move_back_stops_at_a_wall_behind(nav_rs):
+    s, phys, link = pocket_session(nav_rs)
+    link.start_straight(-0.3)
+    s.run(6.0, lambda _s, out: "done" if link.straight_done() else None)
+    link.stop_straight()
+    # forward into the end wall 0.25 m ahead of the nose: the guard stops it short
+    link.start_straight(1.0)
+    r = s.run(8.0, lambda _s, out: "done" if link.straight_done() else ("held" if out.verdict == "stopped" else None))
+    moved = link.straight_moved()
+    link.stop_straight()
+    assert r.stopped_because == "held" and r.contacts == 0
+    assert moved < 0.6 and phys.true_pose()[1] + 0.40 < 1.2

@@ -93,3 +93,23 @@ def test_an_unpublishable_take_renders_into_its_run_directory_only(tmp_path):
     assert render.output_dir({"publishable": True}, asked, run) == asked
     for header in ({"publishable": False}, {}, {"publishable": None}, {"publishable": "yes"}):
         assert render.output_dir(header, asked, run) == run / "media", header
+
+
+def test_the_committed_transcript_carries_the_replies_and_no_usage(tmp_path):
+    (tmp_path / "log.jsonl").write_text("\n".join(json.dumps(r) for r in [
+        {"type": "tool", "seq": 1, "name": "robot_state", "ok": True, "reply": '{"pose":1}'},
+        {"type": "tool", "seq": 2, "name": "nav_goto_pose", "ok": False, "reply": "refused: occupied"},
+    ]) + "\n")
+    (tmp_path / "transcript.jsonl").write_text("\n".join(json.dumps(r) for r in [
+        {"k": "assistant", "text": "", "thinking": "hmm", "usage": {"input_tokens": 2},
+         "tool_uses": [{"name": "mcp__sim__robot_state", "input": {}}]},
+        {"k": "user", "text": "", "tool_uses": []},
+        {"k": "assistant", "text": "", "tool_uses": [{"name": "mcp__sim__nav_goto_pose", "input": {"x": 1}}]},
+        {"k": "result", "text": "done", "total_cost_usd": 1.5, "model_usage": {}},
+    ]) + "\n")
+    lines, _ = render.transcript_lines(tmp_path / "transcript.jsonl")
+    rows = [json.loads(x) for x in lines]
+    assert [r["k"] for r in rows] == ["assistant", "assistant", "result"]
+    assert rows[0]["tool_uses"][0]["reply"] == '{"pose":1}'
+    assert rows[1]["tool_uses"][0]["reply"] == "error: refused: occupied"
+    assert not {"thinking", "usage", "total_cost_usd", "model_usage"} & {k for r in rows for k in r}

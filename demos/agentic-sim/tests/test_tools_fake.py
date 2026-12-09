@@ -30,7 +30,7 @@ def j(reply):
 
 def test_tool_names_match_the_mirrored_surface():
     names = tools.tool_names()
-    assert len(names) == len(set(names)) == 27
+    assert len(names) == len(set(names)) == 28
     for n in ("map_view", "robot_state", "nav_goto_pose", "step_sim", "places_set", "mission_start",
               "nav_blocked", "resolve_blocked", "speed_zones_set", "localization_status", "narrate"):
         assert n in names
@@ -181,7 +181,7 @@ ARGS = {
     "speed_zones_set": {"zones": []}, "look": {"pan_deg": 10.0}, "camera_sweep": {"views": 2},
     "narrate": {"text": "checking the clock"}, "step_sim": {"seconds": 0.5},
 }
-MOVERS = {"step_sim", "look", "camera_sweep"}
+MOVERS = {"step_sim", "look", "camera_sweep", "move_straight"}
 
 
 def test_sim_time_moves_only_in_step_sim_and_the_moving_camera_tools(tmp_path):
@@ -324,3 +324,30 @@ def test_a_twist_the_guard_did_not_give_aborts_the_tick(tmp_path):
     s.log.close()
     recs = list(logmod.read(tmp_path / "log.jsonl"))
     assert any(r["type"] == "event" and r["kind"] == "health_abort" for r in recs)
+
+
+def test_move_straight_goes_back_and_refuses_while_a_goal_is_held(tmp_path):
+    tb, s = box(tmp_path)
+    y0 = s.nav.est
+    out = j(tb.call("move_straight", {"distance_m": -0.3}))
+    assert out["done"] and out["moved_m"] == pytest.approx(-0.3, abs=0.05)
+    x1, y1, _ = s.nav.est
+    assert math.hypot(x1 - y0[0], y1 - y0[1]) == pytest.approx(0.3, abs=0.05)
+    assert not tb.call("move_straight", {"distance_m": 5.0}).ok
+    assert not tb.call("move_straight", {"distance_m": 0.01}).ok
+    assert tb.call("nav_goto_pose", {"x": -1.0, "y": -2.0}).ok
+    r = tb.call("move_straight", {})
+    assert not r.ok and "goal is held" in r.text
+    s.log.close()
+    assert logmod.validate(list(logmod.read(tmp_path / "log.jsonl"))) == []
+
+
+def test_a_fixed_camera_always_gives_the_view_ahead(tmp_path):
+    tb, s = box(tmp_path)
+    assert not s.spec.has_pan
+    for args in ({}, {"pan_deg": 0}, {"pan_deg": 0.0, "tilt_deg": 0}):
+        r = tb.call("camera_image", args)
+        assert r.ok and r.image is not None and "note" not in j(r), (args, r.text)
+    r = tb.call("camera_image", {"pan_deg": -90, "tilt_deg": 0})
+    assert r.ok and r.image is not None and "camera_sweep" in j(r)["note"]
+    assert not tb.call("camera_image", {"pan_deg": 400}).ok

@@ -143,3 +143,24 @@ def test_outline_cells_cover_the_prop_only():
     assert xs.min() > -0.5 and xs.max() < 0.5 and ys.min() >= -0.125 - 1e-9 and ys.max() <= 0.125 + 1e-9
     far = events.Drop("box", 5.0, 5.0, 0.0, 0.4, 3.0)
     assert len(events.outline_cells(far, (40, 40), 0.05, (-1.0, -1.0), 0.1)[0]) == 0
+
+
+def test_e1_skips_a_short_first_leg_and_fires_on_the_next_long_one(tmp_path):
+    """A live agent's first place is often a metre off: the barrier waits for the next goal with
+    `min_driven_m` driven toward it and `min_path_left_m` left, and lifts once that goal is done."""
+    lab, spec = labels_room()
+    eng = events.EventEngine(lab, spec, events.EventParams(e2_after_s=1e9, lift_after_s=1e9))
+    s, phys, nav = fake_session(tmp_path, events=eng)
+    tb = Toolbox(s)
+    assert tb.call("places_set", {"name": "near", "x": -1.0, "y": -2.0}).ok
+    assert tb.call("places_set", {"name": "far", "x": 2.0, "y": 2.0}).ok
+    assert tb.call("mission_start", {"legs": [{"place": "near"}, {"place": "far"}]}).ok
+    leg_at_drop = None
+    for _ in range(20):
+        tb.call("step_sim", {"seconds": 3})
+        if eng.e1_fired_t is not None and leg_at_drop is None:
+            leg_at_drop = nav.mission_status()["leg"]
+        if eng.e1_fired_t is not None and nav.mission_status()["phase"] != "running":
+            break
+    assert eng.e1_fired_t is not None and leg_at_drop == 1
+    assert eng.drop_goal is not None and eng.drop_goal[:2] == pytest.approx((2.0, 2.0))

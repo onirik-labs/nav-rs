@@ -29,6 +29,18 @@ except ImportError as e:  # pragma: no cover - depends on the host
 # Integrator stamps must look like host-epoch nanoseconds; sim time is added to this fixed base.
 # It is a constant, never a clock reading, and it is never logged.
 STAMP_BASE_NS = 1_600_000_000_000_000_000
+# A straight move (`start_straight`): its top speed, m/s, and how close to its distance is done, m.
+STRAIGHT_V = 0.15
+STRAIGHT_TOL_M = 0.02
+# The crop a turn-room check (`can_spin_at`) reads: 32 cells of 5 cm cover the Go2-W's turning
+# circle (0.46 m) with the inflation round it.
+SPIN_CROP_CELLS = 32
+# Straight lead-ins `_plan` tries, m, when a path would open with a turn the guard holds.
+LEAD_IN_M = (0.35, 0.6)
+# ...and the sharpest bend onto the rest of the path after one, rad: MPPI bends on arcs, not in place.
+LEAD_IN_BEND_RAD = math.radians(60.0)
+# How far `refusal` looks for a spot with room to turn when a goal has none, m.
+TURN_ROOM_REACH_M = 0.8
 
 # What each capability the demo uses needs from the extension: the names it must export.
 REQUIREMENTS: dict[str, tuple[str, ...]] = {
@@ -194,6 +206,9 @@ class TickOut:
 class NavLink:
     """The stack, as the session drives it. See the module docstring."""
 
+    # Set in `__init__`; a class default too, for links the tests build piecewise.
+    straight: Optional[tuple[float, float, float, float]] = None
+
     def __init__(self, params: LinkParams, extent: Extent, start: Sequence[float]):
         require()
         self.p = params
@@ -263,6 +278,8 @@ class NavLink:
         self.est = self.start
         self.goal_rev0 = 0
         self.turn_target: Optional[float] = None
+        # A straight move (`start_straight`): the start pose and the signed distance along its heading.
+        self.straight: Optional[tuple[float, float, float, float]] = None
         self.now = 0.0
 
     # ----------------------------------------------------------------- map and localisation
@@ -411,8 +428,32 @@ class NavLink:
         key = id(grid)
         if self._cost_cache is None or self._cost_cache[0] != key:
             self._cost_cache = (key, grid, nav_rs.costmap(grid, self.cost_params))
-        return nav_rs.plan(self._cost_cache[2], tuple(start), tuple(goal), plan=self.plan_params,
-                           follow=self.follow_params, v_max=self.p.limits["v_max"], turning=False)
+        cost = self._cost_cache[2]
+
+        def plain(frm):
+            return nav_rs.plan(cost, tuple(frm), tuple(goal), plan=self.plan_params, follow=self.follow_params,
+                               v_max=self.p.limits["v_max"], turning=False)
+
+        path = plain(start)
+        if self.crop is None or self.opening_refusal(path) is None:
+            return path
+        # The path opens with a turn in place the guard would hold (see `opening_refusal`). Lead
+        # it in straight off the nose first: the carrot then sits dead ahead, MPPI keeps the step
+        # and bends onto the rest on arcs. Taken only if the lead-in is clear and its opening is
+        # not held; else the plain path stands and `refusal` says why.
+        x, y, yaw = start
+        for d in LEAD_IN_M:
+            lead = (x + d * math.cos(yaw), y + d * math.sin(yaw), yaw)
+            try:
+                rest = np.asarray(plain(lead))
+            except nav_rs.PlanError:
+                continue
+            if abs(wrap(_heading_along(rest, float(self.follow_params["lookahead_min_m"])) - yaw)) > LEAD_IN_BEND_RAD:
+                continue  # a sharp bend after the lead-in would only take the nose deeper in
+            cand = np.vstack([[x, y], rest])
+            if nav_rs.first_blocked(cand, cost, self.p.footprint) is None and self.opening_refusal(cand) is None:
+                return cand
+        return path
 
     def _guard(self, cmd, turn_to):
         age_ms = int(round((self.now - self.crop_t) * 1000.0))
@@ -453,7 +494,9 @@ class NavLink:
             self.held_for_loc = False
         self._crop(t)
         self._serve(t)
-        if self.turn_target is not None and self.nav.state not in ("planning", "following"):
+        if self.straight is not None and self.nav.state not in ("planning", "following"):
+            asked, turn_to, fell_back = self._straight_cmd(), None, False
+        elif self.turn_target is not None and self.nav.state not in ("planning", "following"):
             asked, turn_to, fell_back = self._turn_cmd(), self.turn_target, False
         else:
             step = self.nav.tick(self.est, t, self.crop, crop_seq=self.crop_seq)
@@ -475,7 +518,7 @@ class NavLink:
             speed_cap=cap,
             state=state,
             abort=self.nav.abort_reason,
-            owner="turn" if self.turn_target is not None else "nav",
+            owner="straight" if self.straight is not None else "turn" if self.turn_target is not None else "nav",
             replanned=rev > rev0 and rev > self.goal_rev0 + 1,
             fell_back=fell_back,
             scan=scan is not None,
@@ -507,6 +550,100 @@ class NavLink:
     def stop_turn(self) -> None:
         self.turn_target = None
 
+    # ----------------------------------------------------------------- straight move
+
+    def _straight_left(self) -> float:
+        x0, y0, yaw0, dist = self.straight
+        along = (self.est[0] - x0) * math.cos(yaw0) + (self.est[1] - y0) * math.sin(yaw0)
+        return abs(dist) - math.copysign(1.0, dist) * along
+
+    def _straight_cmd(self) -> tuple[float, float]:
+        left = self._straight_left()
+        if left <= STRAIGHT_TOL_M:
+            return (0.0, 0.0)
+        v = min(STRAIGHT_V, max(0.05, 1.5 * left))
+        yaw0, dist = self.straight[2], self.straight[3]
+        w = max(-0.3, min(0.3, 1.5 * wrap(yaw0 - self.est[2])))
+        return (math.copysign(v, dist), w)
+
+    def start_straight(self, dist_m: float) -> None:
+        """Drive `dist_m` along the current heading (negative: backwards) on the following ticks,
+        held on the heading, guarded every tick. Only with no goal held. The way out of a spot
+        where the long base cannot turn in place (see `opening_refusal`)."""
+        if self.nav.state in ("planning", "following", "blocked"):
+            raise ValueError("a goal is held: cancel it before a straight move")
+        self.turn_target = None
+        self.straight = (self.est[0], self.est[1], self.est[2], float(dist_m))
+
+    def straight_done(self) -> bool:
+        return self.straight is None or self._straight_left() <= STRAIGHT_TOL_M
+
+    def straight_moved(self) -> float:
+        if self.straight is None:
+            return 0.0
+        return abs(self.straight[3]) - self._straight_left()
+
+    def stop_straight(self) -> None:
+        self.straight = None
+
+    # ----------------------------------------------------------------- turning room
+
+    def can_spin_at(self, pose: Sequence[float]) -> bool:
+        """Whether the footprint can turn in place at `pose` on the map as it is: the guard's own
+        turn check (`turn_blocked`) on a crop round that pose."""
+        x, y, yaw = float(pose[0]), float(pose[1]), float(pose[2])
+        crop = nav_rs.crop_costmap(self.plan_grid(), x, y, SPIN_CROP_CELLS, self.cost_params)
+        g = nav_rs.guard((0.0, 0.5), (x, y, yaw), crop, self.guard_params, self.p.limits, age_ms=0,
+                         keepouts=self.keepouts or None)
+        return not (g.verdict == "stopped" and g.reason == "turn_blocked")
+
+    def turnable_near(self, x: float, y: float, yaw: float, reach: float = 0.6) -> Optional[tuple[float, float]]:
+        """The nearest point within `reach` of (x, y), observed free with the clearance, where the
+        base can turn in place; None if there is none."""
+        if self.can_spin_at((x, y, yaw)):
+            return (x, y)
+        grid = self.plan_grid()
+        for r in np.arange(0.1, reach + 1e-9, 0.1):
+            for a in np.linspace(0.0, 2.0 * math.pi, 16, endpoint=False):
+                px, py = x + r * math.cos(a), y + r * math.sin(a)
+                if nav_rs.known_free(grid, px, py, self.clearance) and self.can_spin_at((px, py, yaw)):
+                    return (float(px), float(py))
+        return None
+
+    def opening_refusal(self, path) -> Optional[dict[str, Any]]:
+        """A refusal if `path` opens with a turn in place the guard would hold, else None.
+
+        MPPI hands a path's opening turn to RPP (`MppiFollower`, `would_align`) on the word that
+        the turning planner checked it. `_plan` plans with `turning=False`, so nobody did: from a
+        spot where the long base cannot spin, RPP asked the same turn every tick, the guard held
+        it (`turn_blocked`) and MPPI, which could back out, never got a step (Go2-W live takes:
+        pinned beside a box for 60 s and more, in 4 of 4). Refused here, the agent reads why and
+        drives out straight first (`move_straight`)."""
+        if self.p.controller != "mppi":
+            return None
+        pts = np.asarray(path, dtype=float).reshape(-1, 2)
+        if len(pts) < 2:
+            return None
+        # RPP's carrot from rest: lookahead_min along the path, which starts at the estimate.
+        err = wrap(_heading_along(pts, float(self.follow_params["lookahead_min_m"])) - self.est[2])
+        aligned = float(self.follow_params["aligned_rad"])
+        if abs(err) <= aligned:
+            return None
+        to = wrap(self.est[2] + err - math.copysign(aligned, err))
+        w = math.copysign(float(self.follow_params["w_min_rot"]), err)
+        g = nav_rs.guard((0.0, w), self.est, self.crop, self.guard_params, self.p.limits, age_ms=0, turn_to=to,
+                         keepouts=self.keepouts or None)
+        if not (g.verdict == "stopped" and g.reason == "turn_blocked"):
+            return None
+        return {
+            "reason": "turn_blocked",
+            "why": (f"that path starts with a {abs(math.degrees(err)):.0f} deg turn in place, and the base has "
+                    "no room to turn here: move_straight first (0.3 to 0.6 m back, or forward if clear), or "
+                    "pick a goal straight ahead"),
+            "nearest_free": None,
+            "detail": {"turn_deg": round(math.degrees(err), 1)},
+        }
+
     # ----------------------------------------------------------------- goals
 
     def refusal(self, goal: Sequence[float]) -> Optional[dict[str, Any]]:
@@ -529,7 +666,7 @@ class NavLink:
                 "detail": _jsonable(e.detail),
             }
         try:
-            self._plan(grid, self.est, goal)
+            path = self._plan(grid, self.est, goal)
         except nav_rs.PlanError as e:
             near = None
             if not nav_rs.known_free(grid, goal[0], goal[1], self.clearance):
@@ -539,6 +676,21 @@ class NavLink:
                 "why": f"the planner refused: {e}",
                 "nearest_free": _r3pair(near),
                 "detail": {"name": str(e), "code": int(e.code)},
+            }
+        opening = self.opening_refusal(path)
+        if opening is not None:
+            return opening
+        # A goal where the long base cannot turn in place is a trap: it gets there, and every
+        # next goal opens with a turn the guard holds (Go2-W live takes ended pinned in such a
+        # pocket, front and back clear by 0.3 m). Refused with the nearest spot that has room.
+        if self.p.controller == "mppi" and not self.can_spin_at(goal):
+            near = self.turnable_near(goal[0], goal[1], goal[2], reach=TURN_ROOM_REACH_M)
+            return {
+                "reason": "no_turn_room",
+                "why": "the base would have no room to turn in place there"
+                       + ("" if near is None else f"; nearest spot with room ({near[0]:.2f}, {near[1]:.2f})"),
+                "nearest_free": _r3pair(near),
+                "detail": {},
             }
         return None
 
@@ -557,6 +709,7 @@ class NavLink:
 
     def send_goal(self, goal: Sequence[float], t: float) -> None:
         self.stop_turn()
+        self.stop_straight()
         self.nav.set_goal(tuple(goal), t)
         self.goal_rev0 = self.nav.path_revision
         self._crop(t)
@@ -598,8 +751,15 @@ class NavLink:
 
     def frontiers(self, min_cells: int) -> list[dict[str, Any]]:
         out = []
+        # Each goal moves to the nearest floor where the base can turn in place (up to 0.6 m): only
+        # 8.5 of the 31 m2 of the default room let the Go2-W spin, and a frontier goal in a tight
+        # gap was where the live takes wedged. `turnable` says whether one was found.
         for f in nav_rs.frontiers(self.map(), self.est, clearance=self.clearance, min_cells=min_cells):
-            out.append({"x": f.x, "y": f.y, "cells": f.cells, "goal": tuple(f.goal),
+            goal = tuple(f.goal)
+            spot = self.turnable_near(goal[0], goal[1], goal[2])
+            if spot is not None:
+                goal = (spot[0], spot[1], goal[2])
+            out.append({"x": f.x, "y": f.y, "cells": f.cells, "goal": goal, "turnable": spot is not None,
                         "distance_m": f.distance_m, "nearest": tuple(f.nearest)})
         return out
 
@@ -712,3 +872,16 @@ def _jsonable(v):
     if isinstance(v, float):
         return round(v, 3)
     return v
+
+
+def _heading_along(pts, dist: float) -> float:
+    """The bearing from the first point of `pts` to the point `dist` metres along it."""
+    pts = np.asarray(pts, dtype=float).reshape(-1, 2)
+    acc = 0.0
+    for i in range(len(pts) - 1):
+        L = float(np.hypot(*(pts[i + 1] - pts[i])))
+        if acc + L >= dist and L > 0:
+            p = pts[i] + (dist - acc) / L * (pts[i + 1] - pts[i])
+            return math.atan2(p[1] - pts[0][1], p[0] - pts[0][0])
+        acc += L
+    return math.atan2(pts[-1][1] - pts[0][1], pts[-1][0] - pts[0][0])

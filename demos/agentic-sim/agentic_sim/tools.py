@@ -35,6 +35,7 @@ MAX_KEEPOUTS = 32
 SWEEP_DEFAULT, SWEEP_MAX = 4, 6
 LOOK_SETTLE_S = 0.5
 BLOCK_M = 0.25
+STRAIGHT_DEFAULT_M, STRAIGHT_MAX_M = -0.4, 1.0
 CAMERA_W, CAMERA_H = 512, 288
 
 
@@ -230,6 +231,10 @@ class Toolbox:
                 reply = Reply(str(e), ok=False)
             except Refused as e:
                 reply = Reply("refused, nothing moves: " + dumps(e.refusal), ok=False)
+            except Exception as e:  # noqa: BLE001 - a fault, logged with the call; the agent reads it
+                # Raised past here, the server turned it into an error the log never saw (a camera
+                # fault hid 6 of 10 calls in one take).
+                reply = Reply(f"internal error in {name}: {type(e).__name__}: {e}", ok=False)
         self.history.append({"seq": seq, "name": name, "args": args, "ok": reply.ok})
         if self.s.events is not None:
             self.s.events.on_tool(self.s, name, args, reply)
@@ -351,7 +356,7 @@ class Toolbox:
         known = self.nav.known_cells()
         ready = known >= getattr(getattr(self.nav, "p", None), "min_known_cells", 0)
         out = [{"x": r3(f["x"]), "y": r3(f["y"]), "cells": f["cells"], "goal": pose_json(f["goal"]),
-                "distance_m": r3(f["distance_m"]), "nearest": r3(list(f["nearest"]))} for f in found]
+                "turnable": f.get("turnable", True), "distance_m": r3(f["distance_m"]), "nearest": r3(list(f["nearest"]))} for f in found]
         return Reply(dumps({"frontiers": out, "known_cells": known,
                             "map_state": "ready" if ready else "bootstrapping"}))
 
@@ -440,7 +445,8 @@ class Toolbox:
         out = self.nav.place_set(n, pose)
         self.s.write_places()
         return Reply(dumps({"name": out["name"], "x": r3(out["x_m"]), "y": r3(out["y_m"]),
-                            "yaw_deg": r3(out["yaw_deg"]), "replaced": out["replaced"]}))
+                            "yaw_deg": r3(out["yaw_deg"]), "replaced": out["replaced"],
+                            "turnable": self.nav.can_spin_at((out["x_m"], out["y_m"], math.radians(out["yaw_deg"])))}))
 
     def places_list(self) -> Reply:
         return Reply(dumps({"places": [{"name": p["name"], "x": r3(p["x_m"]), "y": r3(p["y_m"]),
@@ -513,6 +519,8 @@ class Toolbox:
             "at": pose_json(r["at"]), "blocked_at": r3(r["blocked_at"]), "since_s": r3(r["since_s"]),
             "options": [{"choice": o["choice"], "feasible": o["feasible"], "extra_m": r3(o["extra_m"]),
                          "extra_s": r3(o["extra_s"]), "unknown_m": r3(o["unknown_m"])} for o in r["options"]],
+            **({"hint": "the base has no room to turn in place here: abandon, move_straight 0.3 to 0.6 m back "
+                        "(or forward, if the way ahead is clear), then send the goal again"} if r["stop_reason"] == "turn_blocked" else {}),
         }))
 
     def resolve_blocked(self, seq, choice) -> Reply:
@@ -565,14 +573,20 @@ class Toolbox:
 
     def camera_image(self, pan_deg=None, tilt_deg=None) -> Reply:
         self._need_camera()
-        if pan_deg is not None or tilt_deg is not None:
-            if not self.s.spec.has_pan:
-                raise ToolError("no pan joint: use camera_sweep")
+        aim = [_num(v, k, -150.0, 150.0) for k, v in (("pan_deg", pan_deg), ("tilt_deg", tilt_deg)) if v is not None]
+        # A fixed camera looks straight ahead: it takes the view ahead whatever the aim, and says so.
+        # A refusal read as "the camera is broken" and the agent gave up on it.
+        note = None
+        if aim and not self.s.spec.has_pan:
+            if any(a != 0.0 for a in aim):
+                note = "the camera is fixed, so pan and tilt were ignored: this is the view ahead; use camera_sweep to look round"
+        elif aim:
             self._look(0.0 if pan_deg is None else pan_deg, tilt_deg)
         pan, tilt = self.s.phys.look_state()
         img = self._snap()
         return Reply(dumps({"pose": pose_json(self.nav.est), "pan_deg": r3(math.degrees(pan)),
-                            "tilt_deg": r3(math.degrees(tilt)), "fov_deg": self.s.spec.camera_fovy}), image=img)
+                            "tilt_deg": r3(math.degrees(tilt)), "fov_deg": self.s.spec.camera_fovy,
+                            **({"note": note} if note else {})}), image=img)
 
     def _look(self, pan_deg, tilt_deg) -> tuple[float, float]:
         pan = math.radians(_num(pan_deg, "pan_deg", -150.0, 150.0))
@@ -587,6 +601,24 @@ class Toolbox:
         pan, tilt = self._look(pan_deg, tilt_deg)
         return Reply(dumps({"pan_deg": r3(math.degrees(pan)), "tilt_deg": r3(math.degrees(tilt)),
                             "time_s": r3(self.s.t)}))
+
+    def move_straight(self, distance_m=None) -> Reply:
+        d = STRAIGHT_DEFAULT_M if distance_m is None else _num(distance_m, "distance_m", -STRAIGHT_MAX_M, STRAIGHT_MAX_M)
+        if abs(d) < 0.05:
+            raise ToolError("distance_m is at least 0.05 m either way")
+        if self.nav.status()["state"] in ("planning", "following", "blocked"):
+            raise ToolError("a goal is held: answer the blocked report with abandon (or nav_cancel) first")
+        if self.nav.mission_running():
+            raise ToolError("a mission is running: mission_cancel first, then start it again after backing up")
+        self.nav.start_straight(d)
+        r = self.s.run(abs(d) / 0.1 + 3.0, lambda s, out: "done" if s.nav.straight_done() else (
+            "held" if out.verdict == "stopped" else None))
+        moved = self.nav.straight_moved()
+        self.nav.stop_straight()
+        self.s.event("moved_straight", {"asked_m": r3(d), "moved_m": r3(math.copysign(moved, d))})
+        return Reply(dumps({"moved_m": r3(math.copysign(moved, d)), "asked_m": r3(d), "done": r.stopped_because == "done",
+                            "stopped_because": r.stopped_because, "pose": pose_json(self.nav.est),
+                            "turnable": self.nav.can_spin_at(self.nav.est), "time_s": r3(self.s.t)}))
 
     def camera_sweep(self, views=None) -> Reply:
         n = SWEEP_DEFAULT if views is None else int(_num(views, "views", 2, SWEEP_MAX))
@@ -660,7 +692,8 @@ class Toolbox:
                      "neither: the path being followed, against the map as it is now.", xy),
             ToolSpec("frontiers", self.frontiers,
                      "Where to explore next: observed free floor beside unseen space, nearest first, each with a "
-                     "goal the base can reach. known_cells and map_state say whether an empty list means the map "
+                     "goal the base can reach, moved where it can turn in place when such floor is near (turnable). "
+                     "known_cells and map_state say whether an empty list means the map "
                      "is closed or still bootstrapping.",
                      {"min_cells": {"type": "integer", "description": "smallest frontier worth a visit; default 5"}}),
             ToolSpec("nearest_free", self.nearest_free,
@@ -724,11 +757,18 @@ class Toolbox:
                      "the last correction the scan matcher made, and how far odometry alone has drifted."),
             ToolSpec("camera_image", self.camera_image,
                      "A picture from the robot's camera (JPEG). With pan_deg/tilt_deg the head aims first, on "
-                     "robots that have a head.",
+                     "robots that have a head; a fixed camera ignores them and shows the view ahead.",
                      {"pan_deg": {**num, "description": "-150 to 150"}, "tilt_deg": {**num, "description": "-20 to 20"}}),
             ToolSpec("look", self.look, "Aim the head (pan, tilt); takes 0.5 s of sim time. Robots without a "
                      "head say so: use camera_sweep.",
                      {"pan_deg": num, "tilt_deg": num}, ("pan_deg",), moves_time=True),
+            ToolSpec("move_straight", self.move_straight,
+                     "Drive straight along the current heading, backwards for a negative distance, under the "
+                     "guard, which stops it at anything in the way. The way out of a spot where the base has no "
+                     "room to turn in place. Only "
+                     "with no goal or mission held. Reports the metres moved and whether the base can turn there.",
+                     {"distance_m": {**num, "description": f"-{STRAIGHT_MAX_M:g} to {STRAIGHT_MAX_M:g}, negative backs up; default {STRAIGHT_DEFAULT_M:g}"}},
+                     moves_time=True),
             ToolSpec("camera_sweep", self.camera_sweep,
                      "Views all round, tiled into one picture with their headings. Robots with a head pan it; "
                      "others turn in place under the guard, which may stop a turn (then the views got so far).",
