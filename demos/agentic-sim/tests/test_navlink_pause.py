@@ -25,7 +25,7 @@ class Nav:
 
     def pause(self):
         self.calls.append("pause")
-        self.state = "paused"
+        self.state = "paused_teleop"
 
     def resume(self, t):
         self.calls.append("resume")
@@ -74,9 +74,22 @@ def run(link, states):
 def test_a_lost_localiser_pauses_the_goal_and_a_found_one_resumes_it():
     link = bare_link()
     run(link, [("ok", 0), ("lost", 40), ("lost", 41)])
-    assert link.nav.calls == ["pause"] and link.held_for_loc and link.nav.state == "paused"
+    assert link.nav.calls == ["pause"] and link.held_for_loc and link.nav.state == "paused_teleop"
     run(link, [("ok", 0)])
     assert link.nav.calls == ["pause", "resume"] and not link.held_for_loc
+
+
+def test_a_goal_sent_while_lost_is_held_as_well():
+    """The hold is decided each tick: a goal sent while the localiser is still lost (the first one
+    already paused) is paused too, not driven on the lost estimate."""
+    link = bare_link()
+    run(link, [("lost", 40)])
+    assert link.nav.calls == ["pause"] and link.held_for_loc
+    link.nav.state = "planning"  # a new goal, sent while still lost
+    run(link, [("lost", 41)])
+    assert link.nav.calls == ["pause", "pause"] and link.nav.state == "paused_teleop"
+    run(link, [("ok", 0)])
+    assert link.nav.calls == ["pause", "pause", "resume"] and not link.held_for_loc
 
 
 def test_only_confirmed_scans_are_mapped():

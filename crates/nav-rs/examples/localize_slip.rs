@@ -7,8 +7,8 @@
 //! - A, no localizer: the correction stays the identity, the believed pose drifts, and the base
 //!   ends far from the goal it believes it reached.
 //! - B, a [`Localizer`] on the known map: every fourth tick a range scan is matched from the
-//!   correction in force; matches that agree across motion are adopted and fed back. The base
-//!   ends on the goal.
+//!   correction in force, in a wider window while no match has confirmed it; matches that agree
+//!   across motion are adopted and fed back. The base ends on the goal.
 //!
 //! ```sh
 //! cargo run --release -p nav-rs --example localize_slip
@@ -65,6 +65,13 @@ const SLIP: Slip = Slip {
 };
 /// Scans are matched every this many ticks.
 const SCAN_EVERY: u64 = 4;
+/// While no match has confirmed the correction in force, the search widens to this: a 12 % turn
+/// slip carries the dead reckoning past the default window's 8 deg within one turn in place, and
+/// from outside the window the pose is never found again.
+const RECOVER_WINDOW: SearchWindow = SearchWindow {
+    xy_m: 1.0,
+    yaw_rad: PI / 4.0,
+};
 
 #[derive(Debug)]
 struct Run {
@@ -103,7 +110,12 @@ fn run(localize: bool) -> Run {
             ticks += 1;
             if localize && ticks.is_multiple_of(SCAN_EVERY) {
                 let points = sim.scan().points();
-                loc.update(&points, sim.odom(), SearchWindow::default());
+                let window = if loc.status().since_confirmed > 0 {
+                    RECOVER_WINDOW
+                } else {
+                    SearchWindow::default()
+                };
+                loc.update(&points, sim.odom(), window);
                 sim.set_correction(Some(loc.correction()));
             }
         }

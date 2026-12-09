@@ -214,20 +214,23 @@ pub fn check_goal(goal: Pose2, ev: &Evidence, p: &GoalCheck) -> Result<(), GoalR
     let Some(pose) = ev.pose else {
         return refuse(RefusalReason::NoPose);
     };
-    if ev.pose_age_s.is_nan() || ev.pose_age_s > p.max_age_s {
+    // Each comparison passes only when it holds: an age, a bound or a distance that is not a
+    // number refuses, whether or not `p` was validated.
+    let fresh = |age_s: f64| age_s <= p.max_age_s;
+    if !fresh(ev.pose_age_s) {
         return refuse(RefusalReason::StalePose);
     }
     let Some(map) = ev.map else {
         return refuse(RefusalReason::NoMap);
     };
-    if ev.map_age_s.is_nan() || ev.map_age_s > p.max_age_s {
+    if !fresh(ev.map_age_s) {
         return refuse(RefusalReason::StaleMap);
     }
     if map.cell_of(goal.x_m, goal.y_m).is_none() {
         return refuse(RefusalReason::OffMap);
     }
     let distance_m = (goal.x_m - pose.x_m).hypot(goal.y_m - pose.y_m);
-    if p.max_goal_m.is_some_and(|m| distance_m > m) {
+    if !p.max_goal_m.is_none_or(|m| distance_m <= m) {
         return refuse(RefusalReason::TooFar { distance_m });
     }
     let hinted = |reason| {
@@ -284,7 +287,11 @@ fn nearest_free_spot(
     p: &GoalCheck,
 ) -> Option<(f64, f64)> {
     let r = ev.footprint.circumscribed_m();
-    let n = (p.hint_reach_m / map.res).ceil() as i64;
+    // No reach looks past the grid: from the goal's cell, `max(width, height)` cells each way
+    // covers every cell, so a larger reach visits the same ones and the loops stay bounded.
+    let n = (p.hint_reach_m / map.res)
+        .ceil()
+        .min(map.width.max(map.height) as f64) as i64;
     let (cx, cy) = map.cell_of(goal.x_m, goal.y_m)?;
     let mut cells: Vec<(f64, (f64, f64))> = Vec::new();
     for dy in -n..=n {

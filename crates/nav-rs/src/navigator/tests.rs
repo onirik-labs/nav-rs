@@ -572,6 +572,63 @@ fn short_gaps_between_stops_keep_the_hold_clock_and_long_ones_restart_it() {
 }
 
 #[test]
+fn a_park_between_two_stops_is_not_time_held() {
+    // Stopped, then parked on a block for longer than a hold: no twist is judged while parked.
+    let mut h = rpp_host(OnBlock::Recover);
+    h.following();
+    h.ticks(5, COLLISION);
+    for _ in 0..ticks_in(6.0) {
+        h.set_crop(blocked_crop());
+        h.tick(Verdict::Admit);
+    }
+    assert_eq!(h.nav.cause(), Some(BlockCause::PathBlocked), "parked");
+    // The block clears; the first twist stepped after it is stopped (the ticks before it, still
+    // parked, judge nothing). That stop starts a hold: it does not end one begun before the park.
+    for _ in 0..2 {
+        h.set_crop(clear_crop());
+        h.tick(COLLISION);
+    }
+    assert_eq!(h.nav.state(), NavState::Following);
+    assert_eq!(h.nav.cause(), None, "a stop after the park is no hold yet");
+    h.ticks(ticks_in(4.5), COLLISION);
+    assert_eq!(h.nav.cause(), None);
+    h.ticks(ticks_in(0.6), COLLISION);
+    assert_eq!(
+        h.nav.cause(),
+        Some(BlockCause::GuardHeld(StopReason::Collision)),
+        "held 5 s after the first stop past the park"
+    );
+}
+
+#[test]
+fn a_turn_the_base_cannot_make_where_it_stands_is_no_reason_to_give_up() {
+    // A block replan refused TurnBlocked: no candidate, and under Ask the report still comes.
+    let mut h = rpp_host(OnBlock::Ask);
+    h.following();
+    h.confirm_block();
+    h.answer(Err(PlanError::TurnBlocked))
+        .expect("the block's replan");
+    assert_eq!(h.nav.state(), NavState::Following);
+    for _ in 0..ticks_in(1.0) {
+        h.set_crop(blocked_crop());
+        h.tick(Verdict::Admit);
+    }
+    assert_eq!(h.nav.state(), NavState::Blocked);
+    assert_eq!(h.nav.report().unwrap().cause, BlockCause::PathBlocked);
+
+    // A progress replan refused TurnBlocked: the goal goes on, and the next window without
+    // progress ends it as no progress.
+    let mut h = rpp_host(OnBlock::Recover);
+    h.following();
+    h.ticks(ticks_in(20.0) + 1, Verdict::Admit);
+    h.answer(Err(PlanError::TurnBlocked))
+        .expect("the progress replan");
+    assert_eq!(h.nav.state(), NavState::Following);
+    h.ticks(ticks_in(20.0) + 1, Verdict::Admit);
+    assert_eq!(h.nav.state(), NavState::Aborted(AbortReason::NoProgress));
+}
+
+#[test]
 fn stops_on_a_fallback_end_recovery_as_no_free_rollout() {
     let p = NavigatorParams {
         hold_reroutes_max: 0,

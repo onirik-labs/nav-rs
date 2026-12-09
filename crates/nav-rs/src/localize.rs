@@ -221,6 +221,25 @@ impl LocalizeParams {
         }
         Ok(())
     }
+
+    /// The poses the matcher scores for `w`: the coarse lattice, then a fine one round the best
+    /// and round each runner-up. Counted as the matcher counts them, in floating point so no
+    /// window can overflow the count; a caller can refuse a window too large to search.
+    pub fn search_poses(&self, w: &SearchWindow) -> f64 {
+        let (nx, nyaw) = self.coarse_steps(w);
+        let coarse = (2.0 * nx + 1.0).powi(2) * (2.0 * nyaw + 1.0);
+        let fine = (2.0 * f64::from(self.fine_div) + 1.0).powi(3);
+        coarse + fine * (1.0 + (self.runners_up as f64).min(coarse))
+    }
+
+    /// Coarse steps each way across `w`, in position and in heading; capped so the lattice
+    /// bounds fit an `i32`.
+    fn coarse_steps(&self, w: &SearchWindow) -> (f64, f64) {
+        (
+            (w.xy_m / self.coarse_xy_m).ceil().min(1e4),
+            (w.yaw_rad / self.coarse_yaw_rad).ceil().min(1e4),
+        )
+    }
 }
 
 /// How far from the prior the search looks: along each of the map's axes, and in heading.
@@ -537,8 +556,8 @@ impl Reference {
         let score_at = |r: Pose2| self.score(live, r.compose(to_odom), p);
         let r0 = prior.compose(base_odom);
         let (sxy, syaw) = (p.coarse_xy_m, p.coarse_yaw_rad);
-        let nx = (window.xy_m / sxy).ceil().min(1e4) as i32;
-        let nyaw = (window.yaw_rad / syaw).ceil().min(1e4) as i32;
+        let (nx, nyaw) = p.coarse_steps(&window);
+        let (nx, nyaw) = (nx as i32, nyaw as i32);
         let fine = p.fine_div as i32;
         let (fxy, fyaw) = (sxy / f64::from(p.fine_div), syaw / f64::from(p.fine_div));
 
@@ -579,7 +598,7 @@ impl Reference {
             .filter(|&(_, r)| separate(r, best_r))
             .collect();
         others.sort_by(|a, b| b.0.total_cmp(&a.0));
-        let mut runners: Vec<(f64, Pose2)> = Vec::with_capacity(p.runners_up);
+        let mut runners: Vec<(f64, Pose2)> = Vec::with_capacity(p.runners_up.min(others.len()));
         for (s, r) in others {
             if runners.len() == p.runners_up {
                 break;

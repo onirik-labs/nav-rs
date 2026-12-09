@@ -135,6 +135,52 @@ fn a_refusal_points_at_the_nearest_free_spot_within_reach() {
     assert_eq!(r.reason, RefusalReason::InKeepout);
     let (x, y) = r.nearest_free.unwrap();
     assert!(!disc[0].contains(x, y));
+    // A reach far past the grid looks at the grid's cells only: the same hint, found at once
+    // (unbounded, this reach looped over some 1e25 cells).
+    let ev = evidence(&map, &[], None);
+    let wide = GoalCheck {
+        hint_reach_m: 1e12,
+        ..p
+    };
+    let near = check_goal(at(1.2, 0.0), &ev, &p).unwrap_err().nearest_free;
+    let far = check_goal(at(1.2, 0.0), &ev, &wide)
+        .unwrap_err()
+        .nearest_free;
+    assert_eq!(far, near);
+}
+
+#[test]
+fn a_bound_or_an_age_that_is_not_a_number_refuses() {
+    // `check_goal` does not validate its parameters: each comparison still fails closed.
+    let map = world();
+    let ev = evidence(&map, &[], None);
+    let goal = at(0.0, 1.0);
+    assert_eq!(check_goal(goal, &ev, &GoalCheck::default()), Ok(()));
+    let nan_age = GoalCheck {
+        max_age_s: f64::NAN,
+        ..GoalCheck::default()
+    };
+    assert_eq!(
+        reason(check_goal(goal, &ev, &nan_age)),
+        RefusalReason::StalePose
+    );
+    let nan_map_age = Evidence {
+        map_age_s: f64::NAN,
+        ..ev
+    };
+    let p = GoalCheck::default();
+    assert_eq!(
+        reason(check_goal(goal, &nan_map_age, &p)),
+        RefusalReason::StaleMap
+    );
+    let nan_reach = GoalCheck {
+        max_goal_m: Some(f64::NAN),
+        ..GoalCheck::default()
+    };
+    assert!(matches!(
+        reason(check_goal(goal, &ev, &nan_reach)),
+        RefusalReason::TooFar { .. }
+    ));
 }
 
 #[test]
@@ -294,6 +340,41 @@ fn an_abort_is_tried_again_then_stops_or_skips() {
                 leg: 0,
                 tries: 2,
                 end: LegEnd::Aborted(AbortReason::NoPath)
+            }]
+        );
+        match on_failure {
+            OnFailure::Stop => {
+                assert_eq!(cmd, MissionCmd::None);
+                assert_eq!(m.phase(), MissionPhase::Failed { leg: 0 });
+            }
+            _ => {
+                assert_eq!(cmd, MissionCmd::Goto(at(1.0, 0.0)));
+                assert_eq!(m.phase(), MissionPhase::Driving { leg: 1 });
+            }
+        }
+    }
+}
+
+#[test]
+fn a_leg_given_up_is_not_tried_again() {
+    // An operator or an agent answered a blocked report with GiveUp: driving back to the goal
+    // just judged unreachable would undo that decision.
+    let given_up = NavState::Aborted(AbortReason::GivenUp);
+    for on_failure in [OnFailure::Stop, OnFailure::Skip] {
+        let p = MissionParams {
+            on_failure,
+            ..MissionParams::default()
+        };
+        let mut m = Mission::new(legs(2, 0.0), p).unwrap();
+        m.start(0);
+        m.tick(NavState::Following, S);
+        let cmd = m.tick(given_up, 2 * S);
+        assert_eq!(
+            m.records(),
+            [LegRecord {
+                leg: 0,
+                tries: 1,
+                end: LegEnd::Aborted(AbortReason::GivenUp)
             }]
         );
         match on_failure {

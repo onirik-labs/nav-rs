@@ -55,7 +55,7 @@ impl Footprint {
         match *self {
             Footprint::Circle { radius_m } => (radius_m > 0.0 && radius_m.is_finite())
                 .then_some(())
-                .ok_or(format!("footprint radius {radius_m} must be > 0")),
+                .ok_or_else(|| format!("footprint radius {radius_m} must be > 0")),
             Footprint::Rect {
                 x_min_m,
                 x_max_m,
@@ -69,10 +69,12 @@ impl Footprint {
                     && x_max_m > 0.0
                     && y_min_m < 0.0
                     && y_max_m > 0.0;
-                ok.then_some(()).ok_or(format!(
-                    "footprint box x [{x_min_m}, {x_max_m}] y [{y_min_m}, {y_max_m}] must hold \
-                     the turn centre (0, 0) strictly inside, every side under 3 m"
-                ))
+                ok.then_some(()).ok_or_else(|| {
+                    format!(
+                        "footprint box x [{x_min_m}, {x_max_m}] y [{y_min_m}, {y_max_m}] must \
+                         hold the turn centre (0, 0) strictly inside, every side under 3 m"
+                    )
+                })
             }
         }
     }

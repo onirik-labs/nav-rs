@@ -1,7 +1,8 @@
 //! Goals in sequence: a pure sequencer over [`NavState`]. It never drives; each tick it reads
 //! the navigation state and says what the host must do next ([`MissionCmd`]): set the next
-//! goal, cancel the one running, or nothing. A leg that fails is tried again, then the mission
-//! stops or skips it; a leg reached may be dwelt at before the next.
+//! goal, cancel the one running, or nothing. A leg that fails is tried again (not one a decision
+//! gave up, [`AbortReason::GivenUp`]), then the mission stops or skips it; a leg reached may be
+//! dwelt at before the next.
 
 use crate::Pose2;
 use crate::state::{AbortReason, NavState};
@@ -27,7 +28,7 @@ pub struct MissionParams {
     /// A leg not ended by then is canceled and counted failed, s. Time paused by an operator
     /// does not count.
     pub leg_timeout_s: f64,
-    /// More tries per leg after the first.
+    /// More tries per leg after the first. A leg a decision gave up is not tried again.
     pub retries: u32,
     pub on_failure: OnFailure,
 }
@@ -296,9 +297,11 @@ impl Mission {
         }
     }
 
-    /// Leg `leg` failed with `end`: again, or record it and stop or skip.
+    /// Leg `leg` failed with `end`: again, or record it and stop or skip. A leg a decision gave
+    /// up ([`AbortReason::GivenUp`]) is not tried again: whoever decided judged it unreachable.
     fn failed(&mut self, leg: usize, end: LegEnd, now: u64) -> MissionCmd {
-        if self.tries <= self.params.retries {
+        let given_up = end == LegEnd::Aborted(AbortReason::GivenUp);
+        if !given_up && self.tries <= self.params.retries {
             self.tries += 1;
             self.leg_since_ns = now;
             self.paused_ns = 0;

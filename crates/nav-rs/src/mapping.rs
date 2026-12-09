@@ -165,14 +165,31 @@ impl Mapper {
     }
 
     /// Ray-cast `scan` from `sensor` (the sensor's pose in the map's frame). The cells that went
-    /// from unknown to seen.
+    /// from unknown to seen. A scan whose `max_range_m` is not above zero sees nothing: it has
+    /// no return, and its no-return rays would clear backwards.
     pub fn integrate(&mut self, sensor: Pose2, scan: &RangeScan) -> usize {
         if !(sensor.x_m.is_finite() && sensor.y_m.is_finite() && sensor.theta_rad.is_finite()) {
+            return 0;
+        }
+        if scan.max_range_m.is_nan() || scan.max_range_m <= 0.0 {
             return 0;
         }
         if self.params.rolling && !self.in_middle(sensor.x_m, sensor.y_m) {
             self.recentre(sensor.x_m, sensor.y_m);
         }
+        // Past the grid's farthest corner a ray marks nothing more: one cell beyond it the end
+        // is off the grid however long the ray, so a longer one is cut there and the walk stays
+        // bounded.
+        let far = {
+            let g = &self.grid;
+            let (x1, y1) = (
+                g.origin_x + g.width as f64 * g.res,
+                g.origin_y + g.height as f64 * g.res,
+            );
+            let dx = (sensor.x_m - g.origin_x).abs().max((sensor.x_m - x1).abs());
+            let dy = (sensor.y_m - g.origin_y).abs().max((sensor.y_m - y1).abs());
+            dx.hypot(dy) + g.res
+        };
         for (i, &r) in scan.ranges_m.iter().enumerate() {
             let hit = scan.hit(r);
             if !hit && !self.params.clear_no_return {
@@ -182,6 +199,7 @@ impl Mapper {
             if !reach.is_finite() {
                 continue;
             }
+            let reach = reach.min(far);
             let (s, c) = (sensor.theta_rad + scan.angle(i)).sin_cos();
             let end = (sensor.x_m + reach * c, sensor.y_m + reach * s);
             self.cast((sensor.x_m, sensor.y_m), end, hit);
@@ -425,6 +443,27 @@ mod tests {
         let mut m = Mapper::new(-3.0, -3.0, 0.05, 120, 120, p).unwrap();
         assert_eq!(m.integrate(Pose2::IDENTITY, &empty), 0);
         assert!(m.map().data.iter().all(|&c| c == GRID_UNKNOWN));
+    }
+
+    #[test]
+    fn a_range_that_is_not_positive_or_past_the_grid_stays_bounded() {
+        // A negative range has no return and cleared backwards from the sensor; one of -1e300
+        // overflowed the cell walk. It sees nothing now.
+        let mut m = Mapper::new(-3.0, -3.0, 0.05, 120, 120, MapperParams::default()).unwrap();
+        for max in [-2.0, -1e300, 0.0, f64::NAN] {
+            assert_eq!(
+                m.integrate(Pose2::IDENTITY, &ring(8, f64::INFINITY, max)),
+                0
+            );
+        }
+        assert!(m.map().data.iter().all(|&c| c == GRID_UNKNOWN));
+        // A range far past the grid clears what one just past its farthest corner (4.24 m from
+        // the sensor) does, at once.
+        let mut near = Mapper::new(-3.0, -3.0, 0.05, 120, 120, MapperParams::default()).unwrap();
+        near.integrate(Pose2::IDENTITY, &ring(15, f64::INFINITY, 4.25));
+        m.integrate(Pose2::IDENTITY, &ring(15, f64::INFINITY, 1e300));
+        assert!(near.map().data.contains(&-4));
+        assert_eq!(m.map().data, near.map().data);
     }
 
     #[test]

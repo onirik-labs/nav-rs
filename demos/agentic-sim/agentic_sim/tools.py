@@ -99,6 +99,15 @@ def _pose_args(args: dict[str, Any]) -> tuple[float, float, float]:
     return x, y, math.radians(yaw)
 
 
+def _from_here_only(ref: dict[str, Any]) -> bool:
+    """Whether a refusal depends on where the base stands now rather than on the pose refused:
+    too far, a turn it cannot make here, a start the planner cannot leave. A place is kept for
+    later, so such a refusal does not keep it out."""
+    if ref["reason"] in ("too_far", "turn_blocked"):
+        return True
+    return ref["reason"] == "plan" and ref["detail"].get("from_start", False)
+
+
 def map_text(data: np.ndarray, res: float, origin, robot, radius: float, goal=None, path=None,
              places: Optional[list[tuple[float, float]]] = None, zones: Optional[list[list[list[float]]]] = None,
              unknown: int = -128) -> str:
@@ -277,8 +286,10 @@ class Toolbox:
     def _goto(self, goal) -> dict[str, Any]:
         ref = self.nav.refusal(goal)
         if ref is not None:
-            if self.nav.status()["state"] in ("planning", "following", "blocked"):
-                self.nav.mission_cancel()
+            # The caller takes over even when refused: a mission ends, dwelling between legs too
+            # (no goal is held then, and its next leg would drive off), and a goal held stops.
+            self.nav.mission_cancel()
+            if self.nav.status()["holds_goal"]:
                 self.nav.cancel()
             self.s.event("refusal", {"goal": list(goal), "refusal": ref})
             return {"accepted": False, "refusal": ref}
@@ -405,10 +416,12 @@ class Toolbox:
 
     def step_sim(self, seconds=None) -> Reply:
         sec = 1.0 if seconds is None else _num(seconds, "seconds", 1e-3, MAX_STEP_S)
-        goal_held = self.nav.status()["state"] in ("planning", "following", "blocked")
+        goal_held = self.nav.status()["holds_goal"]
         mission_held = self.nav.mission_running()
-        c0 = dict(self.nav.localisation()["last_correction"])
-        r = self.s.run(sec, self.s.step_reasons(goal_held, mission_held))
+        loc0 = self.nav.localisation()
+        c0 = dict(loc0["last_correction"])
+        lost_held = loc0["state"] == "lost"
+        r = self.s.run(sec, self.s.step_reasons(goal_held, mission_held, lost_held))
         loc = self.nav.localisation()
         c1 = loc["last_correction"]
         corrected = c1["at_s"] is not None and c1 != c0
@@ -440,7 +453,7 @@ class Toolbox:
         else:
             pose = list(_pose_args({"x": x, "y": y, "yaw_deg": yaw_deg}))
         ref = self.nav.refusal(pose)
-        if ref is not None and ref["reason"] != "too_far":
+        if ref is not None and not _from_here_only(ref):
             raise ToolError("refused, a place must be a pose the base can reach: " + dumps(ref))
         out = self.nav.place_set(n, pose)
         self.s.write_places()
@@ -606,7 +619,7 @@ class Toolbox:
         d = STRAIGHT_DEFAULT_M if distance_m is None else _num(distance_m, "distance_m", -STRAIGHT_MAX_M, STRAIGHT_MAX_M)
         if abs(d) < 0.05:
             raise ToolError("distance_m is at least 0.05 m either way")
-        if self.nav.status()["state"] in ("planning", "following", "blocked"):
+        if self.nav.status()["holds_goal"]:
             raise ToolError("a goal is held: answer the blocked report with abandon (or nav_cancel) first")
         if self.nav.mission_running():
             raise ToolError("a mission is running: mission_cancel first, then start it again after backing up")
@@ -637,7 +650,7 @@ class Toolbox:
                 got.append(round(math.degrees(wrap(self.nav.est[2] + pan))))
             self._look(0.0, 0.0)
         else:
-            if self.nav.status()["state"] in ("planning", "following", "blocked"):
+            if self.nav.status()["holds_goal"]:
                 raise ToolError("a goal is held: cancel it before a sweep turns the base")
             yaw0 = self.nav.est[2]
             for h in headings:
@@ -717,7 +730,7 @@ class Toolbox:
             ToolSpec("step_sim", self.step_sim,
                      f"Run the simulation for up to `seconds` (default 1, at most {MAX_STEP_S:g}). Time runs even "
                      "with no goal: the base holds still and the scan keeps mapping. Returns early when the goal "
-                     "or mission is done, a blocked report is raised (see nav_blocked), localisation is lost, or "
+                     "or mission is done, a blocked report is raised (see nav_blocked), localisation becomes lost, or "
                      "a new obstacle shows in the map. Reports how often the guard stopped, slowed or speed-limited the base.",
                      {"seconds": num}, moves_time=True),
             ToolSpec("places_set", self.places_set,
