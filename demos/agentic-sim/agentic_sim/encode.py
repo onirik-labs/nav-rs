@@ -74,7 +74,11 @@ def mp4(frames_glob: str, out: Path, fps: int, duration_s: float, width: int = 9
               "-c:v", "libx264", "-pix_fmt", "yuv420p", "-b:v", str(rate), "-passlogfile", log,
               "-map_metadata", "-1", "-an"]
     _run([*common, "-pass", "1", "-f", "mp4", "/dev/null"])
-    _run([*common, "-pass", "2", "-movflags", "+faststart", str(out)])
+    try:
+        _run([*common, "-pass", "2", "-movflags", "+faststart", str(out)])
+    finally:
+        for f in Path(log).parent.glob(Path(log).name + "*"):
+            f.unlink(missing_ok=True)  # x264's pass logs (`.log`, `.log.mbtree`) are not output
     size = out.stat().st_size
     if size > budget:
         raise RuntimeError(f"{out.name} is {size} bytes, over {budget}")

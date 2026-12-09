@@ -148,6 +148,8 @@ The stack's own map starts empty and is built from the range scan.
   - `camera_image` (one JPEG from the robot's eye camera);
   - `look` (aims the Reachy head; the Go2-W has no pan joint);
   - `camera_sweep` (one strip of 2 to 6 headings, 4 by default; the Go2-W turns in place through the guard);
+  - `move_straight` (a signed straight move along the heading, at most 1 m, through the guard: the
+    way out of a gap too narrow to turn in);
   - `narrate` (one caption line, word-checked).
 
 Sim time moves only inside `step_sim` and the two camera tools that move something. Every other
@@ -179,6 +181,16 @@ transcript. If it fails, nothing is written. Either redo the take, or pass `--re
 (kept outside the tree) to replace each offending string with a neutral token. The map is
 applied when the log is loaded, so the frames, the GIF captions and the transcript carry the same
 tokens the check saw. The count of replacements goes into the run's `media.json`.
+
+### How the committed media were made
+
+`docs/media/agentic-go2w.{mp4,gif,transcript.jsonl}` come from one unedited live take: seed 7,
+the default scene, the Go2-W, `claude-opus-5-5` driving through `agent.py`
+(`just demo-run-go2w`), then `just demo-render RUN`. Nothing in the take was scripted beyond the
+brief and the event engine (barrier drop, wheel slip, barrier lift). The scrub check found no hit
+and made no redaction. The GIF captions are the agent's own narrated lines. The committed
+transcript is the agent's messages and tool calls, each call with the reply the stack gave (from
+the run log); thinking, token usage and cost are left out.
 
 Budgets: the MP4 is at most 12 MB (two-pass H.264). The GIF is at most 8 MB: a highlights cut of
 four 4 s beats, fitted by a fixed ladder (fps, then width, then colours, then a shorter explore

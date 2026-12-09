@@ -111,7 +111,20 @@ class MujocoView:  # pragma: no cover - needs mujoco (GPU host)
 
         self.mj = mujoco
         self.model = model
+        # The offscreen framebuffer defaults to 640 x 480, under the render's 896 px chase view.
+        # Only rendering reads it, so raising it changes no physics.
+        model.vis.global_.offwidth = max(int(model.vis.global_.offwidth), width)
+        model.vis.global_.offheight = max(int(model.vis.global_.offheight), height)
         self.r = mujoco.Renderer(model, height=height, width=width)
+        # Depth and segmentation get their own context without multisampling: MSAA averages the
+        # flat segment-id colours at geom edges into ids no geom has, and MuJoCo's remap then
+        # fails (`IndexError: index 570 is out of bounds for axis 0 with size 563` at some poses).
+        samples = int(model.vis.quality.offsamples)
+        model.vis.quality.offsamples = 0
+        try:
+            self.rs = mujoco.Renderer(model, height=height, width=width)
+        finally:
+            model.vis.quality.offsamples = samples
         self.opt = mujoco.MjvOption()
         self.opt.geomgroup[:] = 1
         self.opt.geomgroup[3] = 0  # collision-only geoms
@@ -119,21 +132,29 @@ class MujocoView:  # pragma: no cover - needs mujoco (GPU host)
                       if (mujoco.mj_id2name(model, mujoco.mjtObj.mjOBJ_GEOM, g) or "").startswith("prop_")}
         self.world = {g for g in range(model.ngeom) if model.geom_group[g] == 1} - self.props
 
-    def render(self, data, camera: Any) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-        r = self.r
+    def _scene(self, r, data, camera: Any) -> None:
         r.update_scene(data, camera=camera, scene_option=self.opt)
         # hide the world boxes, keep props
         for i in range(r.scene.ngeom):
             g = r.scene.geoms[i]
             if g.objid in self.world:
                 g.rgba[3] = 0.0
-        rgb = r.render().astype(np.float32) / 255.0
-        r.enable_depth_rendering()
-        depth = r.render().copy()
-        r.disable_depth_rendering()
-        r.enable_segmentation_rendering()
-        seg = r.render()
-        r.disable_segmentation_rendering()
+
+    def render(self, data, camera: Any) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        self._scene(self.r, data, camera)
+        rgb = self.r.render().astype(np.float32) / 255.0
+        r = self.rs
+        self._scene(r, data, camera)
+        try:
+            r.enable_depth_rendering()
+            depth = r.render().copy()
+        finally:
+            r.disable_depth_rendering()
+        try:
+            r.enable_segmentation_rendering()
+            seg = r.render()
+        finally:
+            r.disable_segmentation_rendering()
         ids, types = seg[..., 0], seg[..., 1]
         geom = types == int(self.mj.mjtObj.mjOBJ_GEOM)
         mask = geom & (ids >= 0) & ~np.isin(ids, list(self.world)) & (ids != 0)

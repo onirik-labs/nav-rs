@@ -12,8 +12,11 @@ waits for it.
 from __future__ import annotations
 
 import argparse
+import asyncio
+import concurrent.futures
 import json
 import os
+import signal
 import sys
 import threading
 from pathlib import Path
@@ -53,30 +56,46 @@ def serve(toolbox: Toolbox, name: str = "sim") -> None:  # pragma: no cover - ne
     from mcp.server.lowlevel import Server
     from mcp.server.stdio import stdio_server
 
-    server = Server(name)
     lock = threading.Lock()
+    # MuJoCo's EGL context is thread-local, so every tool call must run on the same worker thread.
+    pool = concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix="sim-tool")
+    tools_list = [
+        types.Tool(name=s.name, description=s.description, inputSchema=tool_schema(s))
+        for s in toolbox.specs.values()
+    ]
 
-    @server.list_tools()
-    async def list_tools() -> list[Any]:
-        return [types.Tool(name=s.name, description=s.description, inputSchema=tool_schema(s))
-                for s in toolbox.specs.values()]
+    async def on_list_tools(ctx: Any, params: Any) -> types.ListToolsResult:
+        return types.ListToolsResult(tools=tools_list)
 
-    @server.call_tool()
-    async def call_tool(tool: str, arguments: Optional[dict[str, Any]]) -> list[Any]:
+    async def on_call_tool(ctx: Any, params: types.CallToolRequestParams) -> types.CallToolResult:
         def run() -> Reply:
             with lock:
-                return toolbox.call(tool, arguments or {})
+                return toolbox.call(params.name, params.arguments or {})
 
-        reply = await anyio.to_thread.run_sync(run)
+        try:
+            reply = await asyncio.get_running_loop().run_in_executor(pool, run)
+        except Exception as e:
+            return types.CallToolResult(
+                content=[types.TextContent(type="text", text=f"{type(e).__name__}: {e}")],
+                isError=True,
+            )
         if not reply.ok:
-            raise ValueError(reply.text)  # the SDK turns it into an error result the agent reads
-        return contents(types, reply)
+            return types.CallToolResult(
+                content=[types.TextContent(type="text", text=reply.text)],
+                isError=True,
+            )
+        return types.CallToolResult(content=contents(types, reply))
+
+    server = Server(name, on_list_tools=on_list_tools, on_call_tool=on_call_tool)
 
     async def main() -> None:
         async with stdio_server() as (r, w):
             await server.run(r, w, server.create_initialization_options())
 
-    anyio.run(main)
+    try:
+        anyio.run(main)
+    finally:
+        pool.shutdown(wait=True)
 
 
 def server_env() -> dict[str, str]:
@@ -112,6 +131,7 @@ def main(argv: Optional[list[str]] = None) -> int:  # pragma: no cover - GPU hos
         return 0
     from .simloop import open_session
 
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     session, camera = open_session(a.robot, a.scene, a.seed, run, standin=a.standin, camera=not a.no_camera)
     tb = Toolbox(session, camera=camera)
     try:

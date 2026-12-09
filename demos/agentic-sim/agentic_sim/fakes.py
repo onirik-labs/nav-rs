@@ -159,6 +159,7 @@ class FakeNav:
         self._seq = 0
         self._report: Optional[dict[str, Any]] = None
         self.turn_target: Optional[float] = None
+        self.straight: Optional[tuple[float, float, float, float]] = None
         self.abort_reason: Optional[str] = None
         self.now = 0.0
         self.corr = (0.0, 0.0, 0.0)
@@ -200,7 +201,9 @@ class FakeNav:
         self.est = self.compose_start(odom)
         before = self.state
         asked = (0.0, 0.0)
-        if self.turn_target is not None and self.state != "following":
+        if self.straight is not None and self.state != "following":
+            asked = (0.0, 0.0) if self.straight_done() else (math.copysign(0.15, self.straight[3]), 0.0)
+        elif self.turn_target is not None and self.state != "following":
             err = wrap(self.turn_target - self.est[2])
             asked = (0.0, max(-self.w_max, min(self.w_max, 2.0 * err)))
         elif self.state == "following" and self.goal is not None:
@@ -258,6 +261,28 @@ class FakeNav:
     def stop_turn(self) -> None:
         self.turn_target = None
 
+    # straight move
+    def start_straight(self, dist_m: float) -> None:
+        if self.state in ("planning", "following", "blocked"):
+            raise ValueError("a goal is held: cancel it before a straight move")
+        self.turn_target = None
+        self.straight = (self.est[0], self.est[1], self.est[2], float(dist_m))
+
+    def straight_moved(self) -> float:
+        if self.straight is None:
+            return 0.0
+        x0, y0, yaw0, dist = self.straight
+        return math.copysign(1.0, dist) * ((self.est[0] - x0) * math.cos(yaw0) + (self.est[1] - y0) * math.sin(yaw0))
+
+    def straight_done(self) -> bool:
+        return self.straight is None or self.straight_moved() >= abs(self.straight[3]) - 0.02
+
+    def stop_straight(self) -> None:
+        self.straight = None
+
+    def can_spin_at(self, pose) -> bool:
+        return not self._occupied_at(pose[0], pose[1], self.clearance)
+
     # goals
     def refusal(self, goal) -> Optional[dict[str, Any]]:
         g = self.grid
@@ -281,6 +306,7 @@ class FakeNav:
 
     def send_goal(self, goal, t: float) -> None:
         self.turn_target = None
+        self.straight = None
         self.goal = tuple(goal)
         self._path = np.array([self.est[:2], goal[:2]], dtype=float)
         self._rev += 1

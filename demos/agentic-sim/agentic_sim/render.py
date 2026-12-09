@@ -239,10 +239,14 @@ def gif_beats(run: Run, explore_s: float = 4.0, beat_s: float = 4.0) -> list[Gif
     ts = run.first("slip_start")
     if ts is not None:
         out.append(GifBeat("slip corrected", ts - 1.0, 2.0, beat_s))
-    tr = run.first("refusal")
+    # The brief's unreachable goal (inside an obstacle): the first `occupied` refusal once the
+    # mission is under way; the room-to-turn refusals of exploration are not this beat.
+    t_mission = run.first("mission_leg")
+    tr = next((e["t"] for e in run.events if e["kind"] == "refusal" and e["data"]["refusal"]["reason"] == "occupied"
+               and (t_mission is None or e["t"] >= t_mission)), None)
     if tr is not None:
         out.append(GifBeat("refusal repaired", tr - 1.0, 2.0, beat_s))
-    return out
+    return sorted(out, key=lambda b: b.t0)
 
 
 def gif_frame_count(beats: Sequence[GifBeat], fps: int = GIF_FPS) -> int:
@@ -341,8 +345,8 @@ def gif_caption(run: Run, t: float) -> str:
     nar = run.latest(run.narrates, t)
     if nar and t - nar["t"] < GIF_NARRATE_HOLD_S:
         return nar["text"]
-    last = run.latest(run.tools, t, key="t0")
-    return last["name"] if last else ""
+    # A tool name means nothing to a viewer: the last narrated line stays up until the next.
+    return nar["text"] if nar else ""
 
 
 def place_labels(run: Run, t: float) -> dict[str, Any]:
@@ -402,14 +406,33 @@ def frame_strings(run: Run, credits: Sequence[str] = ()) -> list[str]:
     return out
 
 
+TRANSCRIPT_DROP = ("thinking", "usage", "model_usage", "total_cost_usd")
+
+
 def transcript_lines(src: Path, redact: Optional[dict[str, str]] = None, reply_cut: int = 400) -> tuple[list[str], int]:
     """The lines of the committed transcript (thinking dropped, tool replies cut, redacted) and
     the number of replacements the redaction made."""
     lines, n = [], 0
     if not src.exists():
         return lines, n
+    # The agent's transcript keeps its calls but not the stack's replies: each call gets its reply
+    # from the run log (the n-th call of a tool is the n-th logged call of it). Empty tool-result
+    # turns, the thinking and the token usage and cost are left out.
+    log_path = src.parent / "log.jsonl"
+    replies: dict[str, list[str]] = {}
+    if log_path.exists():
+        for rec in logmod.read(log_path):
+            if rec.get("type") == "tool":
+                replies.setdefault(rec["name"], []).append(("" if rec.get("ok") else "error: ") + str(rec["reply"]))
     for r in logmod.read(src):
-        r = {k: v for k, v in r.items() if k not in ("thinking",)}
+        r = {k: v for k, v in r.items() if k not in TRANSCRIPT_DROP}
+        if r.get("k") == "user" and not r.get("text") and not r.get("tool_uses"):
+            continue
+        for u in r.get("tool_uses") or []:
+            name = str(u.get("name", "")).removeprefix("mcp__sim__")
+            queue = replies.get(name)
+            if queue:
+                u["reply"] = logmod.cut(queue.pop(0), reply_cut)
         if isinstance(r.get("tool_result"), str):
             r["tool_result"] = logmod.cut(r["tool_result"], reply_cut)
         text = json.dumps(r, separators=(",", ":"))

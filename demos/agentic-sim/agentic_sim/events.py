@@ -2,8 +2,9 @@
 agent except through the stack: a barrier is seen by the scan, a slip by the localiser.
 
 - E1 barrier drop: armed when a mission starts (or, if none has by `fallback_arm_s`, on the next
-  accepted goal). Fires on the first leg once `min_driven_m` is driven and at least
-  `min_path_left_m` of path is left: on the path `ahead_m` ahead, at the cross-section with the
+  accepted goal). Fires on the first goal or mission leg from then on with `min_driven_m` driven
+  toward it and at least `min_path_left_m` of path left (a live agent's first leg is often
+  short: the goal after it, or the way home, carries the beat): on the path `ahead_m` ahead, at the cross-section with the
   smallest free width of the ground-truth floor, a barrier that width plus 0.1 m (clamped) is
   dropped across the path; wider than the longest barrier, a box on the path centre instead.
   Never within `exclusion_m` of the robot's outline. The drop counts as seen (and `step_sim`
@@ -49,7 +50,7 @@ class EventParams:
     seen_margin_m: float = 0.1
     seen_min_cells: int = 3
     # The barrier is lifted once it was answered (resolved, or seen and routed round) and the
-    # mission moved past its first leg, or this long after it fell: a barrier left for the rest
+    # goal it fell on is done or replaced, or this long after it fell: a barrier left for the rest
     # of the take sends every later trip through the scene's tightest corridors.
     lift_after_s: float = 90.0
 
@@ -206,6 +207,8 @@ class EventEngine:
     seen: bool = False
     _cells: Optional[tuple[np.ndarray, np.ndarray]] = None
     _occ0: Optional[np.ndarray] = None
+    _goal: Optional[tuple[float, ...]] = None  # the goal `driven` is counted toward
+    drop_goal: Optional[tuple[float, ...]] = None  # the goal the barrier dropped on
 
     def on_tool(self, s: Any, name: str, args: dict[str, Any], reply: Any) -> None:
         if name == "mission_start" and reply.ok and self.e1_fired_t is None:
@@ -230,16 +233,19 @@ class EventEngine:
         self._last_state = out.state
         # E1
         if self.e1_armed and self.e1_fired_t is None and out.state == "following":
-            first_leg = s.nav.mission is None or (out.mission or {}).get("leg") == 0
+            st = s.nav.status()
+            goal = _goal_key(st["goal"])
+            if goal != self._goal:
+                self._goal, self.driven, self.last_est = goal, 0.0, None
             if self.last_est is not None:
                 self.driven += math.hypot(out.est[0] - self.last_est[0], out.est[1] - self.last_est[1])
             self.last_est = (out.est[0], out.est[1])
-            st = s.nav.status()
-            if first_leg and self.driven >= p.min_driven_m and st["path_left_m"] >= p.min_path_left_m:
+            if self.driven >= p.min_driven_m and st["path_left_m"] >= p.min_path_left_m:
                 drop = narrowest_cross_section(self.labels, self.spec, st["path"], out.est, s.nav.clearance, p)
                 if drop is not None:
                     s.phys.drop_prop(drop.kind, drop.x, drop.y, drop.yaw, drop.length)
                     self.drop = drop
+                    self.drop_goal = goal
                     self.e1_fired_t = s.t
                     g = s.nav.map()
                     data = np.asarray(g.data)
@@ -252,8 +258,8 @@ class EventEngine:
         # the barrier lifted (see `EventParams.lift_after_s`)
         if self.drop is not None and not self.lifted:
             answered = self.e1_resolved or self.seen
-            past_leg0 = (out.mission or {}).get("leg", 0) >= 1 or out.state == "succeeded"
-            if (answered and past_leg0) or s.t - self.e1_fired_t >= p.lift_after_s:
+            past_goal = out.state == "succeeded" or _goal_key(s.nav.status()["goal"]) != self.drop_goal
+            if (answered and past_goal) or s.t - self.e1_fired_t >= p.lift_after_s:
                 s.phys.lift_prop(self.drop.kind)
                 self.lifted = True
                 s.event("prop_lifted", {"kind": self.drop.kind})
@@ -295,3 +301,7 @@ def _gesture(s: Any, kind: str) -> None:
     if g is not None:
         g(kind)
         s.event("gesture", {"kind": kind})
+
+
+def _goal_key(goal: Any) -> Optional[tuple[float, ...]]:
+    return None if goal is None else tuple(round(float(v), 3) for v in goal)

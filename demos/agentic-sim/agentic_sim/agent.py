@@ -31,6 +31,10 @@ Safety: you send goals, places and missions, never velocities. A guard checks ev
 may slow or stop it: that is correct behaviour, not a fault.
 A refused goal comes with a reason and often a nearest free pose: read it and repair the goal.
 A blocked report lists options with their extra distance: look, choose one, and resolve it.
+The base is long: in tight gaps it has no room to turn in place. Prefer frontier goals marked
+turnable. A goal refused as turn_blocked, or a blocked report with that stop reason, means
+abandon, `move_straight` a short way (back, or forward if clear), then try again.
+A goal refused as no_turn_room comes with the nearest spot that has room: use that one.
 Call `narrate` with one short line at each decision. Use at most {cams} camera calls in the run.
 Tools: {tools}."""
 
