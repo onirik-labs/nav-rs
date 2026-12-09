@@ -20,6 +20,10 @@ pub const MAX_MAP_CELLS: usize = 25_000_000;
 /// The most rays a `RangeScan` may hold.
 pub const MAX_RAYS: usize = 100_000;
 
+/// The most poses one `Localizer.update` may score: room for a window of 6 m and pi each way at
+/// the default steps. The coarse candidates are held whole while the search runs.
+pub const MAX_SEARCH_POSES: f64 = 4e6;
+
 fn points_out<'py>(py: Python<'py>, pts: &[[f64; 2]]) -> Bound<'py, PyArray2<f64>> {
     let flat: Vec<f64> = pts.iter().flat_map(|p| *p).collect();
     let arr =
@@ -47,6 +51,10 @@ impl RangeScan {
             "angle_min, angle_step and max_range",
             [angle_min, angle_step, max_range],
         )?;
+        // A range at or under zero has no return, and its no-return rays would clear backwards.
+        if max_range <= 0.0 {
+            return Err(value_error(format!("max_range {max_range} must be > 0")));
+        }
         let ranges_m: Vec<f64> = ranges.as_array().iter().copied().collect();
         if ranges_m.len() > MAX_RAYS {
             return Err(value_error(format!(
@@ -294,6 +302,16 @@ impl Localizer {
                 SearchWindow { xy_m, yaw_rad }
             }
         };
+        // Checked before the search starts: one too large holds the GIL-free thread for hours or
+        // asks for more memory than there is, which aborts the interpreter.
+        let poses = self.inner.params().search_poses(&window);
+        if poses > MAX_SEARCH_POSES {
+            return Err(value_error(format!(
+                "the window ({}, {}) with these search steps scores {poses:.3e} poses; at most \
+                 {MAX_SEARCH_POSES:.0e}: narrow the window or coarsen the steps",
+                window.xy_m, window.yaw_rad
+            )));
+        }
         let inner = &mut self.inner;
         let s = py.detach(|| inner.update(&pts, odom, window));
         status_dict(py, &s)

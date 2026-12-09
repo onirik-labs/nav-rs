@@ -4,6 +4,7 @@ mission go through, the log stays well formed. No nav_rs, no mujoco."""
 import json
 import math
 import re
+import types
 
 import numpy as np
 import pytest
@@ -340,6 +341,60 @@ def test_move_straight_goes_back_and_refuses_while_a_goal_is_held(tmp_path):
     assert not r.ok and "goal is held" in r.text
     s.log.close()
     assert logmod.validate(list(logmod.read(tmp_path / "log.jsonl"))) == []
+
+
+def test_a_refused_goal_ends_a_dwelling_mission_and_a_paused_goal(tmp_path):
+    """A refusal hands the base to the caller: a mission dwelling between legs (no goal held)
+    ends instead of driving its next leg, and a paused goal is canceled, not resumed later."""
+    tb, s = box(tmp_path)
+    r = tb.call("mission_start", {"legs": [{"x": -1.0, "y": -2.0, "dwell_s": 30.0}, {"x": -1.0, "y": -1.0}]})
+    assert r.ok, r.text
+    for _ in range(10):
+        tb.call("step_sim", {"seconds": 2})
+        if j(tb.call("mission_status"))["phase"] == "dwelling":
+            break
+    assert j(tb.call("mission_status"))["phase"] == "dwelling"
+    assert not tb.call("nav_goto_pose", {"x": 1.1, "y": 0.0}).ok
+    assert j(tb.call("mission_status"))["phase"] == "canceled"
+    assert tb.call("nav_goto_pose", {"x": -1.0, "y": -1.0}).ok
+    s.nav.state = "paused_teleop"  # held by a lost localiser
+    assert not tb.call("move_straight", {"distance_m": -0.3}).ok
+    assert not tb.call("nav_goto_pose", {"x": 1.1, "y": 0.0}).ok
+    assert s.nav.status()["state"] == "canceled"
+
+
+def test_a_step_begun_lost_runs_on_and_only_a_fresh_loss_cuts_it_short(tmp_path):
+    """Lost when the step began, a step that returned at once would give the localiser no time to
+    recover in; a loss after a recovery within the step still returns."""
+    _, s = box(tmp_path)
+
+    def out(state):
+        return types.SimpleNamespace(blocked_raised=False, loc={"state": state}, mission=None, state="idle")
+
+    assert s.step_reasons(False, False)(s, out("lost")) == "localization_lost"
+    until = s.step_reasons(False, False, lost_held=True)
+    assert until(s, out("lost")) is None
+    assert until(s, out("ok")) is None
+    assert until(s, out("lost")) == "localization_lost"
+
+
+def test_a_place_is_kept_out_only_by_a_refusal_of_the_pose_itself(tmp_path, monkeypatch):
+    """A refusal that holds only from where the base stands now (too far, a turn it cannot make
+    here, a start the planner cannot leave) does not keep a place out; one of the pose does."""
+    tb, s = box(tmp_path)
+
+    def refuse(reason, detail):
+        monkeypatch.setattr(s.nav, "refusal",
+                            lambda goal: {"reason": reason, "why": reason, "nearest_free": None, "detail": detail})
+
+    for reason, detail in (("too_far", {}), ("turn_blocked", {}), ("plan", {"name": "start_in_lethal", "code": 3, "from_start": True})):
+        refuse(reason, detail)
+        r = tb.call("places_set", {"name": "shelf", "x": -1.0, "y": -2.0})
+        assert r.ok, (reason, r.text)
+    for reason, detail in (("occupied", {"at": [0.0, 0.0]}), ("plan", {"name": "no_path", "code": 5, "from_start": False})):
+        refuse(reason, detail)
+        r = tb.call("places_set", {"name": "pillar", "x": -1.0, "y": -2.0})
+        assert not r.ok and "refused" in r.text, reason
 
 
 def test_a_fixed_camera_always_gives_the_view_ahead(tmp_path):

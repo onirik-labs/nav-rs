@@ -170,6 +170,12 @@ impl Navigator {
         state_name(self.inner.state()).1
     }
 
+    /// Whether the state holds a goal: planning, following, blocked, acting or paused by teleop.
+    #[getter]
+    fn holds_goal(&self) -> bool {
+        self.inner.state().holds_goal()
+    }
+
     #[getter]
     fn goal(&self) -> Option<(f64, f64, f64)> {
         self.inner.goal().map(pose_out)
@@ -274,17 +280,25 @@ impl Navigator {
 
     /// One control tick from `pose`: the twist to guard (rest unless following), with
     /// `turn_to` for the guard when it is a turn in place. `crop_seq` changes whenever `crop`
-    /// is a new one; `movers` are `(x, y, vx, vy, r)`. The GIL is released while it runs.
-    #[pyo3(signature = (pose, now_s, crop=None, crop_seq=0, movers=None))]
+    /// is a new one, and is required with a crop: a block is counted once per crop, so one
+    /// number kept for every crop would count only the first; `movers` are `(x, y, vx, vy, r)`.
+    /// The GIL is released while it runs.
+    #[pyo3(signature = (pose, now_s, crop=None, crop_seq=None, movers=None))]
     fn tick(
         &mut self,
         py: Python<'_>,
         pose: [f64; 3],
         now_s: f64,
         crop: Option<PyRef<'_, CostGrid>>,
-        crop_seq: u64,
+        crop_seq: Option<u64>,
         movers: Option<Vec<[f64; 5]>>,
     ) -> PyResult<Step> {
+        if crop.is_some() && crop_seq.is_none() {
+            return Err(value_error(
+                "give crop_seq with a crop, changed whenever the crop is a new one",
+            ));
+        }
+        let crop_seq = crop_seq.unwrap_or(0);
         let movers = movers
             .unwrap_or_default()
             .into_iter()
@@ -461,7 +475,22 @@ impl Places {
         tmp_name.push(".tmp");
         let tmp = path.with_file_name(tmp_name);
         let io = |e: std::io::Error| PyOSError::new_err(format!("{}: {e}", path.display()));
-        std::fs::write(&tmp, text + "\n").map_err(io)?;
+        // A temporary file left from before, or a link planted under its name, goes first (a link
+        // itself, never what it points at); a new file is then created, which never follows a link.
+        if let Err(e) = std::fs::remove_file(&tmp)
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            return Err(io(e));
+        }
+        let written = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)
+            .and_then(|mut f| std::io::Write::write_all(&mut f, (text + "\n").as_bytes()));
+        if let Err(e) = written {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(io(e));
+        }
         std::fs::rename(&tmp, &path).map_err(|e| {
             let _ = std::fs::remove_file(&tmp);
             io(e)

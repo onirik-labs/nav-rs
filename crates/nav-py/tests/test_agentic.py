@@ -1,6 +1,7 @@
 """The navigator, goal checks, places, missions, speed zones, mapping and localisation."""
 
 import math
+import os
 
 import numpy as np
 import pytest
@@ -109,13 +110,26 @@ def test_places_are_set_found_saved_and_loaded(tmp_path):
         nav_rs.Places([{"name": "door", "x_m": 0, "y_m": 0, "yaw_deg": 0}] * 2)
 
 
+@pytest.mark.skipif(not hasattr(os, "symlink") or os.name != "posix", reason="unix links")
+def test_places_save_does_not_follow_a_link_at_the_temporary_name(tmp_path):
+    victim = tmp_path / "victim.txt"
+    victim.write_text("untouched")
+    (tmp_path / ".places.json.tmp").symlink_to(victim)
+    places = nav_rs.Places([{"name": "dock", "x_m": 1.0, "y_m": 2.0, "yaw_deg": 90.0}])
+    places.save(str(tmp_path / "places.json"))
+    assert victim.read_text() == "untouched"
+    assert nav_rs.Places.load(str(tmp_path / "places.json")).names() == ["dock"]
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["places.json", "victim.txt"]
+
+
 def test_a_host_loop_drives_the_navigator_to_its_goal():
     """The host contract by hand: serve the plan, tick, guard, tell the verdict."""
     nav = nav_rs.Navigator(footprint=BOX)
     cost = nav_rs.costmap(OPEN, {"footprint": BOX})
     pose, dt = (-1.5, 0.0, 0.0), 0.05
+    assert not nav.holds_goal
     nav.set_goal((1.5, 0.5, 0.0), 0.0)
-    assert nav.state == "planning"
+    assert nav.state == "planning" and nav.holds_goal
     for i in range(1200):
         now = i * dt
         req = nav.plan_request(now)
@@ -131,7 +145,7 @@ def test_a_host_loop_drives_the_navigator_to_its_goal():
         v, w = out.cmd
         x, y, th = pose
         pose = (x + v * math.cos(th) * dt, y + v * math.sin(th) * dt, th + w * dt)
-    assert nav.state == "succeeded", nav.state
+    assert nav.state == "succeeded" and not nav.holds_goal, nav.state
     assert math.hypot(pose[0] - 1.5, pose[1] - 0.5) < 0.3
     assert nav.path_revision == 1 and nav.path.shape[1] == 2
 
@@ -150,6 +164,10 @@ def test_the_navigator_refuses_bad_answers():
         nav.plan_result(req["seq"], None, (0.0, 0.0, 0.0), 0.0)
     with pytest.raises(ValueError, match="stop needs"):
         nav.judged("stopped", None, 0.0)
+    # A crop with no number: every crop after the first would be the same one, never counted.
+    crop = nav_rs.crop_costmap(OPEN, 0.0, 0.0, 40, {"footprint": BOX})
+    with pytest.raises(ValueError, match="crop_seq"):
+        nav.tick((0.0, 0.0, 0.0), 0.0, crop)
     nav.plan_result(req["seq"], None, (0.0, 0.0, 0.0), 0.0, error="goal_off_grid")
     assert (nav.state, nav.abort_reason) == ("aborted", "off_grid")
 
@@ -212,11 +230,27 @@ def test_a_scan_maps_the_room_it_sees():
     assert m.at(-3.925, -2.0) > 0, "the outer wall reads occupied"
     with pytest.raises(ValueError, match="diagonal"):
         mapper.integrate((1e4, 0.0, 0.0), scan)
+    # A range at or under zero has no return: its no-return rays would clear backwards.
+    for max_range in (0.0, -2.0, -1e300):
+        with pytest.raises(ValueError, match="max_range"):
+            nav_rs.RangeScan(np.full(8, np.inf), 0.0, 0.1, max_range)
 
 
 def test_a_map_with_no_walls_is_refused_as_a_reference():
     with pytest.raises(ValueError, match="map refused"):
         nav_rs.Localizer(OPEN)
+
+
+def test_a_search_the_localizer_cannot_afford_is_refused_before_it_starts():
+    points = np.array([[1.0, 0.0], [0.0, 1.0], [-1.0, 0.0]])
+    loc = nav_rs.Localizer(ROOMS)
+    with pytest.raises(ValueError, match="window"):
+        loc.update(points, (0.0, 0.0, 0.0), (50.0, math.pi))
+    assert loc.status["updates"] == 0, "a refused window is no update"
+    assert loc.update(points, (0.0, 0.0, 0.0), (1.0, math.radians(45.0)))["updates"] == 1
+    fine = nav_rs.Localizer(ROOMS, {"coarse_xy_m": 1e-4})
+    with pytest.raises(ValueError, match="window"):
+        fine.update(points, (0.0, 0.0, 0.0))
 
 
 def test_the_localizer_corrects_odometry_that_slips():

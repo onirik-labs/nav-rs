@@ -163,7 +163,8 @@ pub struct MissionLegParams {
 pub struct MissionParamsIn {
     /// The legs, in order: each a place or x, y and yaw_deg. At most 24.
     pub legs: Vec<MissionLegParams>,
-    /// More tries per leg after the first. Default 1.
+    /// More tries per leg after the first. Default 1. A leg abandoned through resolve_blocked
+    /// is not tried again.
     pub retries: Option<u32>,
     /// A leg not ended by then is canceled and counted failed, seconds. Default 120.
     pub leg_timeout_s: Option<f64>,
@@ -195,9 +196,10 @@ pub struct SpeedZoneParams {
 
 #[derive(Deserialize, schemars::JsonSchema)]
 pub struct SlipParams {
-    /// The odometry reads distance this share too long (0.1: 10 % too long). Default 0.
+    /// The odometry reads distance this share too long (0.1: 10 % too long), over -1 and at
+    /// most 1. Default 0.
     pub v_gain: Option<f64>,
-    /// The odometry reads turns this share too large. Default 0.
+    /// The odometry reads turns this share too large, over -1 and at most 1. Default 0.
     pub w_gain: Option<f64>,
     /// Scans correct the odometry. Default true.
     pub localize: Option<bool>,
@@ -286,8 +288,10 @@ impl Server {
     fn goto(&self, goal: Pose2) -> Result<Value, String> {
         let mut b = self.lock()?;
         if let Err(r) = b.check_goal(goal) {
+            // The caller takes over even when refused: a mission ends, dwelling between legs
+            // too (no goal is held then, and its next leg would drive off), and a goal held stops.
+            b.cancel_mission();
             if b.status().state.holds_goal() {
-                b.cancel_mission();
                 b.cancel();
             }
             return Err(refusal(&r));
@@ -1047,7 +1051,23 @@ fn write_beside(path: &Path, text: &str) -> Result<(), String> {
     tmp_name.push(name);
     tmp_name.push(".tmp");
     let tmp = path.with_file_name(tmp_name);
-    std::fs::write(&tmp, text).map_err(|e| format!("cannot write {}: {e}", tmp.display()))?;
+    let cannot = |e: std::io::Error| format!("cannot write {}: {e}", tmp.display());
+    // A temporary file left from before, or a link planted under its name, goes first (a link
+    // itself, never what it points at); a new file is then created, which never follows a link.
+    if let Err(e) = std::fs::remove_file(&tmp)
+        && e.kind() != std::io::ErrorKind::NotFound
+    {
+        return Err(cannot(e));
+    }
+    let written = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp)
+        .and_then(|mut f| std::io::Write::write_all(&mut f, text.as_bytes()));
+    if let Err(e) = written {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(cannot(e));
+    }
     std::fs::rename(&tmp, path).map_err(|e| {
         let _ = std::fs::remove_file(&tmp);
         format!("cannot write {}: {e}", path.display())

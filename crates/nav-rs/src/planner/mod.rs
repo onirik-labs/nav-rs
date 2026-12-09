@@ -90,6 +90,22 @@ impl PlanError {
             | Self::RouteBlockedByKeepout => false,
         }
     }
+
+    /// Whether the refusal may hold only from where the base stands, not for the goal itself: a
+    /// start off the grid, in an obstacle or in a keep-out zone, or a turn in place the plan
+    /// needs. The same goal may plan from elsewhere.
+    pub fn depends_on_start(self) -> bool {
+        match self {
+            Self::StartOffGrid | Self::StartInLethal | Self::StartInKeepout | Self::TurnBlocked => {
+                true
+            }
+            Self::GoalOffGrid
+            | Self::GoalInLethal
+            | Self::NoPath
+            | Self::GoalInKeepout
+            | Self::RouteBlockedByKeepout => false,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -248,6 +264,7 @@ mod tests {
             assert_eq!(PlanError::from_code(c), Some(e));
             assert_eq!(e.is_recoverable(), recoverable, "{e:?}");
             assert_eq!(e.is_keepout(), c >= 7, "{e:?}");
+            assert_eq!(e.depends_on_start(), matches!(c, 1 | 3 | 6 | 8), "{e:?}");
         }
         assert_eq!(PlanError::from_code(10), None);
     }

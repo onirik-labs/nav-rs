@@ -45,7 +45,7 @@ process; a generic client configuration:
 | `nearest_free` | `x`, `y`, optional `reach_m` (up to 8, default 1.5) | the nearest point observed free with the base's clearance round it, or null |
 | `set_keepouts` | `circles`, each `x`, `y`, `r` | the number of keep-out discs set; an empty list clears them |
 | `speed_zones_set` | `zones`, each `polygon` (`[[x, y], ...]`) and `v_max` (m/s) | the number of zones and their revision; the guard holds every command to the limit; an empty list clears them |
-| `nav_goto_pose` | `x`, `y`, optional `yaw_deg` | the goal accepted and the state, or a refusal; a new goal preempts the one held and ends a mission |
+| `nav_goto_pose` | `x`, `y`, optional `yaw_deg` | the goal accepted and the state, or a refusal; a new goal preempts the one held and ends a mission, and so does a refused one |
 | `nav_goto_place` | `name` | as `nav_goto_pose`, to a named place |
 | `nav_status` | none | the state (`Idle`, `Planning`, `Following`, `Blocked`, `Succeeded`, `Canceled`, `Aborted` with its reason), `blocked`, the `cause` being recovered from, the goal, the path left and the pose |
 | `nav_cancel` | none | the status after giving the goal (and a mission) up; the base stops on its next tick |
@@ -60,7 +60,7 @@ process; a generic client configuration:
 | `mission_status` | none | the phase, the leg being driven, and how each finished leg ended |
 | `mission_cancel` | none | the phase after stopping the mission and the goal it drives |
 | `step_sim` | optional `seconds` (above 0, at most 120, default 1) | the time run, how often the guard stopped, slowed or limited the base, replans, contacts, whether the goal became blocked, the mission's phase, and the status after |
-| `sim_set_slip` | optional `v_gain`, `w_gain`, `localize` (default true) | the slip set; from then on the stack drives on the pose it believes, corrected by scans when `localize` is true. A map with too few walls to match against is refused |
+| `sim_set_slip` | optional `v_gain`, `w_gain` (each over -1 and at most 1), `localize` (default true) | the slip set; from then on the stack drives on the pose it believes, corrected by scans when `localize` is true. A map with too few walls to match against is refused |
 | `localization_status` | none | whether scans correct the odometry, the quality (`tracking`, `uncertain`, `lost`), the correction, the error from the true pose, the last score or refusal, and the counts |
 
 Time stands still between `step_sim` calls, and with no goal held and no mission in progress it
