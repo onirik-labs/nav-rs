@@ -14,8 +14,8 @@ nav-rs decides where the robot goes and whether a command is safe to send.
 
 *MPPI crossing a cluttered room in the simulator: the plan (blue), a fifth of each solve's sampled
 rollouts (light blue, pink where they would hit), the chosen one (green), and the outline in the
-guard's verdict colour. Every picture on this page is rendered from a seeded simulator run by
-`just media`.*
+guard's verdict colour. Every picture on this page except the agent demo is rendered from a
+seeded simulator run by `just media`.*
 
 ## Why
 
@@ -87,6 +87,17 @@ a base model, one control tick per `step`.
 | ![An outline driving at a wall and turning red short of it](docs/media/guard.gif) | **The guard.** A policy that drives straight at its goal, through a wall. The guard sweeps each command to its stop and refuses the first one that would touch. |
 | ![The same plan twice: straight through a door, and round by a second door once the first is a keep-out zone](docs/media/keepout.png) | **Keep-out zones.** Polygons the planner treats as walls, with an error that says when a zone, not an obstacle, is what blocks the route. |
 | ![A base uncovering a two-room map, heading for one frontier after another](docs/media/frontiers.gif) | **Frontiers.** Where to look next: free floor beside space nobody has seen, nearest first. |
+
+### An agent driving the stack
+
+[![A wheeled quadruped exploring a scanned office, with the agent's narrated line below and the live map inset](docs/media/agentic-go2w.gif)](docs/media/agentic-go2w.mp4)
+
+*One unedited live take: a Claude agent drives a simulated Go2-W through nav-rs over MCP, in a
+room it has never seen. It explores, names places from the camera, answers a blocked report
+when a barrier drops, rides out a wheel slip, repairs a refused goal and goes home. Captions are
+the agent's own words. [Full video](docs/media/agentic-go2w.mp4),
+[transcript](docs/media/agentic-go2w.transcript.jsonl),
+[how it was made](demos/agentic-sim/README.md).*
 
 ## Quick start: Rust
 

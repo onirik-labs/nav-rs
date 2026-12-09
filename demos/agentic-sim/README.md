@@ -1,5 +1,11 @@
 # Agentic simulation demo
 
+[![A wheeled quadruped exploring a scanned office, with the agent's narrated line below and the live map inset](../../docs/media/agentic-go2w.gif)](../../docs/media/agentic-go2w.mp4)
+
+*Highlights of one live take; [full video](../../docs/media/agentic-go2w.mp4) and
+[transcript](../../docs/media/agentic-go2w.transcript.jsonl). How they were made:
+[below](#how-the-committed-media-were-made).*
+
 A Claude agent drives a simulated wheeled robot through the nav_rs stack over MCP. The robot
 starts in a room it has never seen with an empty map. The agent explores and looks around with a
 camera. It names three things it sees as places, sets a speed zone, and runs a two-leg mission.
