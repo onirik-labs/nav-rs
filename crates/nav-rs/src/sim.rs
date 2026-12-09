@@ -191,6 +191,11 @@ impl RangeSensor {
     }
 }
 
+/// The largest slip gain: the odometry reads at most twice what the wheels did.
+const MAX_SLIP_GAIN: f64 = 1.0;
+/// The largest odometry noise, m/s or rad/s.
+const MAX_SLIP_NOISE: f64 = 1.0;
+
 /// How the odometry misreads the wheels. All zero by default: no slip.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -221,16 +226,22 @@ impl Default for Slip {
 }
 
 impl Slip {
-    /// Refuse a slip the odometry cannot integrate.
+    /// Refuse a slip the odometry cannot integrate: a gain outside (-1, 1] or a noise outside
+    /// 0..=1. Past those the believed pose runs off any map within a tick, and every grid index
+    /// taken from it overflows.
     pub fn validate(&self) -> Result<(), String> {
         for (name, g) in [("v_gain", self.v_gain), ("w_gain", self.w_gain)] {
-            if !(g.is_finite() && g > -1.0) {
-                return Err(format!("{name} {g} must be finite and > -1"));
+            if !(g > -1.0 && g <= MAX_SLIP_GAIN) {
+                return Err(format!(
+                    "{name} {g} must be finite, > -1 and <= {MAX_SLIP_GAIN}"
+                ));
             }
         }
         for (name, n) in [("v_noise", self.v_noise), ("w_noise", self.w_noise)] {
-            if !(n.is_finite() && n >= 0.0) {
-                return Err(format!("{name} {n} must be finite and >= 0"));
+            if !(0.0..=MAX_SLIP_NOISE).contains(&n) {
+                return Err(format!(
+                    "{name} {n} must be finite and in 0..={MAX_SLIP_NOISE}"
+                ));
             }
         }
         Ok(())
@@ -1227,6 +1238,52 @@ mod sensing_tests {
         assert!(sim.pose().x_m > 0.5);
         assert_eq!(sim.odom(), sim.pose());
         assert_eq!(sim.believed(), sim.pose());
+    }
+
+    #[test]
+    fn a_slip_past_its_bounds_is_refused() {
+        assert_eq!(Slip::default().validate(), Ok(()));
+        let edge = Slip {
+            v_gain: 1.0,
+            w_gain: -0.9,
+            v_noise: 1.0,
+            ..Slip::default()
+        };
+        assert_eq!(edge.validate(), Ok(()));
+        let bad = [
+            Slip {
+                v_gain: 1e300,
+                ..Slip::default()
+            },
+            Slip {
+                w_gain: 1.5,
+                ..Slip::default()
+            },
+            Slip {
+                v_gain: -1.0,
+                ..Slip::default()
+            },
+            Slip {
+                w_gain: f64::NAN,
+                ..Slip::default()
+            },
+            Slip {
+                v_noise: 1e300,
+                ..Slip::default()
+            },
+            Slip {
+                w_noise: -0.1,
+                ..Slip::default()
+            },
+        ];
+        for s in bad {
+            assert!(s.validate().is_err(), "{s:?}");
+            let params = SimParams {
+                slip: s,
+                ..SimParams::default()
+            };
+            assert!(Sim::new(room(2.0, 0.05, &[]), Pose2::default(), params).is_err());
+        }
     }
 
     #[test]

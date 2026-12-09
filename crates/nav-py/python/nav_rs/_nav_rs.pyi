@@ -21,11 +21,13 @@ COST_LETHAL: int
 COST_NO_INFORMATION: int
 
 class PlanError(Exception):
-    """No plan. `str(e)` is the variant name, e.g. `no_path`."""
+    """No plan. `str(e)` is the variant name, e.g. `no_path`. `from_start`: the refusal may hold
+    only from where the base stands (its start, or a turn in place there), not for the goal."""
 
     code: int
     recoverable: bool
     keepout: bool
+    from_start: bool
 
 class GoalRefusal(Exception):
     """A goal refused before or by the planner. `str(e)` is the sentence."""
@@ -233,6 +235,8 @@ class Navigator:
     @property
     def abort_reason(self) -> Optional[str]: ...
     @property
+    def holds_goal(self) -> bool: ...
+    @property
     def goal(self) -> Optional[Pose]: ...
     @property
     def path(self) -> npt.NDArray[np.float64]: ...
@@ -263,7 +267,7 @@ class Navigator:
         pose: Sequence[float],
         now_s: float,
         crop: Optional[CostGrid] = ...,
-        crop_seq: int = ...,
+        crop_seq: Optional[int] = ...,
         movers: Optional[Sequence[Sequence[float]]] = ...,
     ) -> Step: ...
     def judged(self, verdict: str, reason: Optional[str], now_s: float) -> None: ...
@@ -323,7 +327,8 @@ class Mapper:
     def recentre(self, x: float, y: float) -> None: ...
 
 class Localizer:
-    """`ValueError` from the constructor when the map cannot be matched against."""
+    """`ValueError` from the constructor when the map cannot be matched against, and from
+    `update` for a window that, at the search steps, would score more than 4e6 poses."""
 
     def __init__(self, reference: LogitGrid, params: Optional[Params] = ..., correction: Sequence[float] = ...) -> None: ...
     def set_reference(self, reference: LogitGrid) -> None: ...

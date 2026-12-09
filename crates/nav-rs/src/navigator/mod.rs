@@ -684,7 +684,9 @@ impl<C: Controller> Navigator<C> {
             (NavState::Following, Purpose::Block) => self.block_result(result, view),
             (NavState::Following, Purpose::Progress) => match result {
                 Ok(p) if self.clear_on(&p.path, view.crop) => self.adopt(p.path, view.pose, now),
-                Ok(_) => {}
+                // A turn the base cannot make where it stands now is no reason to give the goal
+                // up: the next window without progress ends recovery, by the cause's rule.
+                Ok(_) | Err(PlanError::TurnBlocked) => {}
                 Err(e) if !e.is_recoverable() => self.event(Event::GaveUp(AbortReason::of_plan(e))),
                 Err(_) => {}
             },
@@ -736,6 +738,16 @@ impl<C: Controller> Navigator<C> {
         }
         let p = self.params;
         if let Verdict::Stopped(r) = verdict {
+            // A hold is one run of stops. A stop that comes `hold_release_s` after the last one
+            // starts a new run, as an admitted twist that late would have released the clocks:
+            // a base parked between the two judged nothing, and its park is not time held.
+            if self
+                .last_stop
+                .is_some_and(|(_, t)| secs(now_ns, t) >= p.hold_release_s)
+            {
+                self.hold_since_ns = None;
+                self.no_rollout_since_ns = None;
+            }
             self.controller.note_stopped();
             self.hold_since_ns.get_or_insert(now_ns);
             self.last_stop = Some((r, now_ns));
@@ -862,7 +874,10 @@ impl<C: Controller> Navigator<C> {
                     self.candidate = Some(p);
                 }
             }
-            Ok(_) => self.candidate = None,
+            // A way round that opens with a turn the base cannot make where it stands is no
+            // candidate, not a reason to give the goal up: the block runs its course (its
+            // timeout under Recover, the report under Ask).
+            Ok(_) | Err(PlanError::TurnBlocked) => self.candidate = None,
             Err(e) if !e.is_recoverable() => {
                 self.event(Event::GaveUp(AbortReason::of_plan(e)));
             }

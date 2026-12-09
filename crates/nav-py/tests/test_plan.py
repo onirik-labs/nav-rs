@@ -59,10 +59,11 @@ def test_a_straight_line_through_the_wall_is_blocked(cost):
 def test_plan_error_carries_a_name_and_a_stable_code(cost):
     with pytest.raises(nav_rs.PlanError, match="goal_off_grid") as e:
         nav_rs.plan(cost, START, (50.0, 0.0, 0.0))
-    assert e.value.code == 2
+    assert e.value.code == 2 and e.value.from_start is False
     with pytest.raises(nav_rs.PlanError, match="start_in_lethal") as e:
         nav_rs.plan(cost, (0.0, 0.0, 0.0), GOAL)
     assert e.value.code == 3 and e.value.recoverable in (True, False) and e.value.keepout is False
+    assert e.value.from_start is True
 
 
 def test_plain_astar_ignores_headings(cost):

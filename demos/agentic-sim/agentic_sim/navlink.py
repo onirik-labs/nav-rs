@@ -485,11 +485,13 @@ class NavLink:
                 self.integrate_scan(compose(self.est, sensor_offset), scan)
         else:
             self.est = self.estimate(odom)
-        # a lost localiser holds the goal until it recovers
-        if self.loc_state == "lost" and self.nav.state == "following" and not self.held_for_loc:
-            self.nav.pause()
-            self.held_for_loc = True
-        elif self.held_for_loc and self.loc_state != "lost":
+        # A lost localiser holds the goal until it recovers: each tick, so a goal sent while lost
+        # is held as well and never driven on the lost estimate.
+        if self.loc_state == "lost":
+            if self.nav.state in ("planning", "following"):
+                self.nav.pause()
+                self.held_for_loc = True
+        elif self.held_for_loc:
             self.nav.resume(t)
             self.held_for_loc = False
         self._crop(t)
@@ -540,7 +542,7 @@ class NavLink:
     def start_turn(self, yaw: float) -> None:
         """Turn in place to `yaw` on the following ticks: a pure turn twist, guarded every tick
         with the heading it stops at. Only with no goal held."""
-        if self.nav.state in ("planning", "following", "blocked"):
+        if self.nav.holds_goal:
             raise ValueError("a goal is held: cancel it before turning in place")
         self.turn_target = wrap(float(yaw))
 
@@ -570,7 +572,7 @@ class NavLink:
         """Drive `dist_m` along the current heading (negative: backwards) on the following ticks,
         held on the heading, guarded every tick. Only with no goal held. The way out of a spot
         where the long base cannot turn in place (see `opening_refusal`)."""
-        if self.nav.state in ("planning", "following", "blocked"):
+        if self.nav.holds_goal:
             raise ValueError("a goal is held: cancel it before a straight move")
         self.turn_target = None
         self.straight = (self.est[0], self.est[1], self.est[2], float(dist_m))
@@ -675,7 +677,7 @@ class NavLink:
                 "reason": "plan",
                 "why": f"the planner refused: {e}",
                 "nearest_free": _r3pair(near),
-                "detail": {"name": str(e), "code": int(e.code)},
+                "detail": {"name": str(e), "code": int(e.code), "from_start": bool(e.from_start)},
             }
         opening = self.opening_refusal(path)
         if opening is not None:
@@ -704,7 +706,7 @@ class NavLink:
     def plan_error(self, e: BaseException) -> Optional[dict[str, Any]]:
         if nav_rs is not None and isinstance(e, nav_rs.PlanError):
             return {"reason": "plan", "why": f"the planner refused: {e}", "nearest_free": None,
-                    "detail": {"name": str(e), "code": int(e.code)}}
+                    "detail": {"name": str(e), "code": int(e.code), "from_start": bool(e.from_start)}}
         return None
 
     def send_goal(self, goal: Sequence[float], t: float) -> None:
@@ -730,6 +732,9 @@ class NavLink:
             "state": self.nav.state,
             "abort_reason": self.nav.abort_reason,
             "blocked": self.nav.state == "blocked",
+            # A paused goal is held too (it resumes): a refusal must cancel it and a manual move
+            # must wait for it.
+            "holds_goal": self.nav.holds_goal,
             "cause": self.nav.cause,
             "goal": self.nav.goal,
             "path": path,

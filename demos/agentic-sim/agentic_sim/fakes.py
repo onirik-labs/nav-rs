@@ -15,6 +15,8 @@ import numpy as np
 from . import sensors
 from .navlink import Refused, TickOut, paint_discs, path_left, wrap
 
+# The states that hold a goal, as the stack's `Navigator.holds_goal` counts them.
+GOAL_HELD = ("planning", "following", "blocked", "acting", "paused_teleop")
 
 class FakePhysics:
     """A unicycle that moves exactly as commanded, unless the move would put its disc on an
@@ -251,7 +253,7 @@ class FakeNav:
 
     # turn
     def start_turn(self, yaw: float) -> None:
-        if self.state in ("planning", "following", "blocked"):
+        if self.state in GOAL_HELD:
             raise ValueError("a goal is held: cancel it before turning in place")
         self.turn_target = wrap(yaw)
 
@@ -263,7 +265,7 @@ class FakeNav:
 
     # straight move
     def start_straight(self, dist_m: float) -> None:
-        if self.state in ("planning", "following", "blocked"):
+        if self.state in GOAL_HELD:
             raise ValueError("a goal is held: cancel it before a straight move")
         self.turn_target = None
         self.straight = (self.est[0], self.est[1], self.est[2], float(dist_m))
@@ -315,7 +317,7 @@ class FakeNav:
         self._report = None
 
     def cancel(self) -> None:
-        if self.state in ("planning", "following", "blocked"):
+        if self.state in GOAL_HELD:
             self.state = "canceled"
         self._report = None
 
@@ -341,6 +343,7 @@ class FakeNav:
 
     def status(self) -> dict[str, Any]:
         return {"state": self.state, "abort_reason": self.abort_reason, "blocked": self.state == "blocked",
+                "holds_goal": self.state in GOAL_HELD,
                 "cause": None if self._report is None else self._report["cause"], "goal": self.goal,
                 "path": self._path, "path_left_m": path_left(self.est, self._path)}
 
@@ -429,9 +432,12 @@ class FakeNav:
         return {"phase": self._phase, "leg": self._leg if self._phase in ("driving", "dwelling", "failed") else None}
 
     def mission_cancel(self) -> None:
-        if self.mission is not None:
+        # As the stack's: only a mission driving or dwelling ends, and only a driving one cancels
+        # its goal; a mission done or failed stays as it ended.
+        if self.mission is not None and self._phase in ("driving", "dwelling"):
+            if self._phase == "driving":
+                self.cancel()
             self._phase = "canceled"
-            self.cancel()
 
     def mission_status(self) -> dict[str, Any]:
         if self.mission is None:

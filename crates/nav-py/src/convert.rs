@@ -34,6 +34,7 @@ pub fn plan_error(py: Python<'_>, e: nav_rs::planner::PlanError) -> PyErr {
     let _ = value.setattr("code", e as u8);
     let _ = value.setattr("recoverable", e.is_recoverable());
     let _ = value.setattr("keepout", e.is_keepout());
+    let _ = value.setattr("from_start", e.depends_on_start());
     err
 }
 

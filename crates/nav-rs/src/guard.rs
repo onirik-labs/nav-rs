@@ -71,8 +71,8 @@ impl Default for GuardParams {
 }
 
 impl GuardParams {
-    /// Refuse a set the guard cannot sweep with. [`guard_aimed`] does not call it: an unchecked
-    /// set it cannot sweep with stops the base ([`StopReason::Unsweepable`]).
+    /// Refuse a set the guard cannot sweep with. The guard checks it on every command too: a
+    /// command judged with a set this refuses stops the base ([`StopReason::Unsweepable`]).
     pub fn validate(&self) -> Result<(), String> {
         if !(self.sample_s.is_finite() && self.sample_s > 0.0) {
             return Err(format!("sample_s {} must be finite and > 0", self.sample_s));
@@ -106,8 +106,9 @@ pub enum StopReason {
     TurnBlocked,
     /// The sweep takes the centre into, or deeper into, a person's keep-out.
     Keepout,
-    /// The command cannot be swept: the twist or the pose is not finite, or the sweep is too
-    /// long to sample (a stop time or a sample period that is not a real one).
+    /// The command cannot be swept: the twist or the pose is not finite, the sweep is too long
+    /// to sample (a stop time or a sample period that is not a real one), or the parameters are
+    /// a set [`GuardParams::validate`] refuses.
     Unsweepable,
 }
 
@@ -140,8 +141,8 @@ pub struct Aimed {
 
 /// Admit, slow or stop `cmd` from `pose`. A stop is [`DiffTwist::ZERO`]. `keepouts` are checked on
 /// every sample before cost: the crop they are painted into can be a publish old. A command that
-/// could not be swept (it or the pose is not finite, or its sweep is too long to sample) is a
-/// [`StopReason::Unsweepable`] stop.
+/// could not be swept (it or the pose is not finite, its sweep is too long to sample, or `p` is a
+/// set [`GuardParams::validate`] refuses) is a [`StopReason::Unsweepable`] stop.
 pub fn guard(
     cmd: DiffTwist,
     pose: Pose2,
@@ -208,6 +209,12 @@ pub fn guard_zoned(
     // nothing would show it blocked.
     let finite = |q: Pose2| q.x_m.is_finite() && q.y_m.is_finite() && q.theta_rad.is_finite();
     if !(cmd.v.is_finite() && cmd.w.is_finite() && finite(pose)) {
+        return stop(StopReason::Unsweepable);
+    }
+    // Nor can a set `validate` refuses: a sample period that is not positive samples once, or
+    // backwards; a negative horizon cuts the sweep short; a slow-down outside 0..=1 grows or
+    // reverses a command after its sweep.
+    if p.validate().is_err() {
         return stop(StopReason::Unsweepable);
     }
     let mut limited = false;
@@ -1712,10 +1719,61 @@ mod tests {
                 footprint: Footprint::Circle { radius_m: -1.0 },
                 ..GuardParams::default()
             },
+            GuardParams {
+                sample_s: -0.05,
+                ..GuardParams::default()
+            },
+            GuardParams {
+                extra_horizon_s: -1.0,
+                ..GuardParams::default()
+            },
+            GuardParams {
+                slow_min_frac: -0.5,
+                ..GuardParams::default()
+            },
         ];
+        // Unchecked, every one of them stops the base: none is swept with.
+        let crop = free_crop();
+        let cmd = DiffTwist { v: 0.2, w: 0.0 };
         for p in bad {
             assert!(p.validate().is_err(), "{p:?}");
+            let out = guard(cmd, Pose2::default(), Some(&crop), 0, &[], &base(), &p);
+            assert_eq!(out, STOPPED, "{p:?}");
         }
+        // A negative period sampled one step behind the base and admitted a drive into a wall
+        // ahead; a negative slow-down sent a base backing off a wall forward into it, unswept.
+        let wall = crop_with_wall_at(0.55);
+        let backwards = GuardParams {
+            sample_s: -0.05,
+            ..GuardParams::default()
+        };
+        let fwd = DiffTwist { v: 0.3, w: 0.0 };
+        let out = guard(
+            fwd,
+            Pose2::default(),
+            Some(&wall),
+            0,
+            &[],
+            &base(),
+            &backwards,
+        );
+        assert_eq!(out, STOPPED);
+        let reversing = GuardParams {
+            slow_min_frac: -0.5,
+            ..GuardParams::default()
+        };
+        let back_off = DiffTwist { v: -0.2, w: 0.0 };
+        let near = crop_with_wall_at(0.40);
+        let out = guard(
+            back_off,
+            Pose2::default(),
+            Some(&near),
+            0,
+            &[],
+            &base(),
+            &reversing,
+        );
+        assert_eq!(out, STOPPED);
         // Unchecked, a zero period still stops the base rather than sweeping nothing.
         let p = GuardParams {
             sample_s: 0.0,

@@ -9,8 +9,13 @@ use tokio::process::Command;
 
 type Client = RunningService<RoleClient, ()>;
 
+/// A server with no data directory, whatever the environment the tests run in holds: with one
+/// inherited, a file tool could overwrite a real site's files.
 async fn connect() -> Client {
-    connect_with(|_| {}).await
+    connect_with(|cmd| {
+        cmd.env_remove("NAV_MCP_DATA_DIR");
+    })
+    .await
 }
 
 async fn connect_with(configure: impl FnOnce(&mut Command)) -> Client {
@@ -369,6 +374,17 @@ async fn file_tools_take_only_bare_names_in_the_data_directory() {
         let err = call(&c, "places_save", json!({ "path": "link.json" })).await;
         assert!(err.is_err(), "a link was followed: {err:?}");
         assert!(!outside.exists());
+        // Nor is a link planted under the temporary file's name written through.
+        let kept = std::env::temp_dir().join(format!("kept-{}.txt", std::process::id()));
+        std::fs::write(&kept, "kept\n").unwrap();
+        std::os::unix::fs::symlink(&kept, dir.join(".places.json.tmp")).unwrap();
+        call(&c, "places_save", json!({ "path": "places.json" }))
+            .await
+            .unwrap();
+        assert_eq!(std::fs::read_to_string(&kept).unwrap(), "kept\n");
+        let saved = std::fs::symlink_metadata(dir.join("places.json")).unwrap();
+        assert!(saved.file_type().is_file(), "the planted link was kept");
+        std::fs::remove_file(&kept).unwrap();
     }
     std::fs::remove_dir_all(&dir).unwrap();
     c.cancel().await.expect("the session closes");
@@ -584,6 +600,33 @@ async fn a_two_leg_mission_ends_done_with_both_legs_reached() {
 }
 
 #[tokio::test]
+async fn a_goal_refused_while_a_mission_dwells_ends_the_mission() {
+    let c = connect().await;
+    call(
+        &c,
+        "mission_start",
+        json!({ "legs": [{ "x": 0.0, "y": 0.0, "dwell_s": 30.0 }, { "x": 1.5, "y": 1.0, "yaw_deg": 90.0 }] }),
+    )
+    .await
+    .unwrap();
+    let last = step_until(&c, 1.0, 20, |r| r["mission"]["phase"] == "dwelling").await;
+    assert_eq!(last["mission"]["phase"], "dwelling", "{last}");
+    // No goal is held while it dwells; the refusal still ends the mission, so its next leg
+    // never drives off.
+    let refused = call(&c, "nav_goto_pose", json!({ "x": 9.0, "y": 0.0 }))
+        .await
+        .unwrap_err();
+    assert!(refused.contains("off_map"), "{refused}");
+    let status = call(&c, "mission_status", json!({})).await.unwrap();
+    assert_eq!(status["phase"], "canceled", "{status}");
+    let ran = call(&c, "step_sim", json!({ "seconds": 10.0 }))
+        .await
+        .unwrap();
+    assert_eq!(ran["ran_s"], 0.0, "{ran}");
+    c.cancel().await.expect("the session closes");
+}
+
+#[tokio::test]
 async fn scans_keep_a_slipping_base_localised_in_the_two_rooms() {
     let c = connect().await;
     let before = call(&c, "localization_status", json!({})).await.unwrap();
@@ -601,6 +644,11 @@ async fn scans_keep_a_slipping_base_localised_in_the_two_rooms() {
     call(&c, "load_map", json!({ "map": "rooms" }))
         .await
         .unwrap();
+    // A gain past the bound would run the believed pose off any grid within a tick.
+    let huge = call(&c, "sim_set_slip", json!({ "v_gain": 1e300 }))
+        .await
+        .unwrap_err();
+    assert!(huge.contains("v_gain"), "{huge}");
     let set = call(&c, "sim_set_slip", json!({ "w_gain": 0.1 }))
         .await
         .unwrap();

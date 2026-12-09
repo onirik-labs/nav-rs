@@ -14,8 +14,8 @@ The five crates share one version.
   name in the directory `NAV_MCP_DATA_DIR` names, and are off without it. A path is refused:
   an agent's arguments are untrusted.
 - `guard::StopReason::Unsweepable`: a command the guard cannot sweep (a twist or a pose that is
-  not finite, a sweep too long to sample) is stopped with this reason and not with `Collision`.
-  Python reports it as `"unsweepable"`.
+  not finite, a sweep too long to sample, a parameter set `GuardParams::validate` refuses) is
+  stopped with this reason and not with `Collision`. Python reports it as `"unsweepable"`.
 - `#[non_exhaustive]` on `guard::StopReason`, `guard::Verdict`, `planner::PlanError` and
   `state::AbortReason`: a `match` on them needs a wildcard arm.
 - `guard::Verdict::Limited`: a command held to a speed zone's limit. Python reports it as
@@ -47,27 +47,39 @@ The five crates share one version.
   crops, small detours are taken at once, a base the guard holds is rerouted another way, a base
   that makes no progress is replanned once; when recovery runs out the goal aborts with its cause
   or, with `OnBlock::Ask`, waits on a `BlockedReport` answered through `Navigator::resolve`.
+  A replan refused with `PlanError::TurnBlocked` while following is no way round, not the goal
+  given up; a hold is one run of stops, so time parked between two stops is not time held.
 - `sim::SimParams::navigator`: the simulator runs through the navigator when set. Unset, the
   loop is the plain one, tick for tick.
 - `goals`: `check_goal` says why a goal is refused before it is planned (`GoalRefusal`, with the
   nearest free spot); `places` are named poses; `mission` drives goals in sequence with dwell,
-  timeout and retries.
+  timeout and retries (not of a leg a decision gave up, `AbortReason::GivenUp`).
 - `zones::SpeedZones` and `guard::guard_zoned`: polygons with a top speed that the guard applies
   to every command.
 - `localize`: a correlative scan matcher that refines a pose against a map, agreement over
   several scans before a correction is adopted, a quality reading and the reason of each refusal.
-- `mapping`: a log-odds occupancy grid built from range scans.
+- `mapping`: a log-odds occupancy grid built from range scans. A scan whose `max_range_m` is not
+  above zero sees nothing, and no ray walks past one cell beyond the grid's farthest corner.
 - `sim`: a range sensor with seeded noise, odometry with slip, a believed pose
   (`Sim::set_correction`) and a true world apart from the mapped one (`Sim::set_truth`).
+  `Slip::validate` takes gains in (-1, 1] and noises in 0..=1: past them the believed pose runs
+  off any grid within a tick.
 - `explore::next_goals` and `explore::approach_goal`: frontier goals that are never the spot the
   base already stands on.
 - `guard::GuardParams::validate`; `controller::Controller::avoids`.
+- `planner::PlanError::depends_on_start`: the refusal may hold only from where the base stands
+  (a start off the grid, in an obstacle or in a keep-out zone, or a turn in place).
+- `localize::LocalizeParams::search_poses`: the poses one search scores for a window.
 - Python: all of the above (`Navigator`, `Mission`, `Places`, `SpeedZones`, `Localizer`, `Mapper`,
   `RangeScan`, `check_goal`, `GoalRefusal`, `compose`, `inverse`, `between`, `clear_around`,
   `next_goals`, `approach_goal`), the `Sim` additions (`report`, `resolve`, `set_speed_zones`,
   `set_truth`, `scan`, `odom`, `believed`, `set_slip`, `set_correction`), `Controller.avoids`,
-  `Frontier.nearest`, a `speed_zones` keyword on `guard`, and seven more parameter sets in
-  `default_params`. `Navigator.resolve` takes the time, as every other navigator call does.
+  `Frontier.nearest`, `PlanError.from_start`, `Navigator.holds_goal`, a `speed_zones` keyword on
+  `guard`, and seven more parameter sets in `default_params`. `Navigator.resolve` takes the time,
+  as every other navigator call does.
+  `Navigator.tick` needs a `crop_seq` with a crop: a block is counted once per crop number.
+  `Localizer.update` refuses a window whose search would score more than 4e6 poses, before the
+  search starts. `RangeScan` refuses a `max_range` at or under zero.
 - MCP tools: `places_list`, `places_set`, `places_remove`, `places_load`, `places_save`,
   `nav_goto_place`, `mission_start`, `mission_status`, `mission_cancel`, `nav_blocked`,
   `resolve_blocked`, `speed_zones_set`, `localization_status`, `sim_set_slip`; the `rooms` map.

@@ -284,16 +284,20 @@ class Session:
         r.ran_s = self.t - t0
         return r
 
-    def step_reasons(self, goal_held: bool, mission_held: bool) -> Callable[["Session", Any], Optional[str]]:
+    def step_reasons(self, goal_held: bool, mission_held: bool,
+                     lost_held: bool = False) -> Callable[["Session", Any], Optional[str]]:
         """The early returns of `step_sim`: the goal or the mission is done, a blocked report is
-        raised, localisation is lost, an injected prop shows in the stack's own map. The flags
-        say what was held when the step began."""
-
+        raised, localisation becomes lost, an injected prop shows in the stack's own map. The flags
+        say what was held when the step began; with `lost_held` (lost already) only a fresh loss
+        after a recovery returns, so a lost base still gets the step's time to recover in."""
         def until(s: "Session", out: Any) -> Optional[str]:
+            nonlocal lost_held
             if out.blocked_raised:
                 return "blocked"
-            if out.loc.get("state") == "lost":
+            lost = out.loc.get("state") == "lost"
+            if lost and not lost_held:
                 return "localization_lost"
+            lost_held = lost
             if s.event_seen:
                 s.event_seen = False
                 return "event_seen"
