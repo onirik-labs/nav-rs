@@ -194,6 +194,22 @@ def test_a_report_reissued_after_a_wait_is_raised_again(nav_rs):
     assert sum(o.blocked_raised for o in seen) == 1
 
 
+def test_a_reroute_taken_between_ticks_is_a_replan(nav_rs):
+    # A reroute is adopted by `resolve`, between two ticks: the next tick says it replanned (the
+    # smoke's "the drop went unanswered" saw no replan after a reroute and no guard stop).
+    s, phys, link = session(nav_rs)
+    link.send_goal((-2.5, 2.5, math.pi / 2), s.t)
+    drive(s, 1.5)
+    phys.drop_prop("barrier", -2.2, -1.0, 0.0, length=1.5)
+    r, _ = drive(s, 40.0)
+    assert r.stopped_because == "blocked", (r, link.status())
+    rep = link.report()
+    assert any(o["choice"] == "reroute" and o["feasible"] for o in rep["options"]), rep
+    link.resolve(rep["seq"], "reroute", s.t)
+    _, seen = drive(s, 0.2)
+    assert seen[0].replanned and not any(o.replanned for o in seen[1:])
+
+
 def test_places_and_a_two_leg_mission(nav_rs):
     s, _, link = session(nav_rs)
     link.place_set("box", (-2.5, -1.0, math.pi / 2))

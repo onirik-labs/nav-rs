@@ -61,7 +61,10 @@ def test_grid_raycast_and_noise():
     assert r[0] == pytest.approx(1.0, abs=0.05)
     assert r[1] == pytest.approx(0.5, abs=0.05)  # leaving the grid is a hit
     n = sensors.ScanNoise(seed=0, sigma=0.0, dropout=1.0)
-    assert np.isinf(n.apply(r)).all()
+    assert np.isnan(n.apply(r)).all()  # a dropout is invalid (NaN), not "no return" (inf)
+    n = sensors.ScanNoise(seed=0, sigma=0.0, dropout=0.0, max_range=0.8)
+    out = n.apply(r)
+    assert np.isinf(out[0]) and out[1] == pytest.approx(r[1])  # past the range: no return
 
 
 def test_beam_angles():

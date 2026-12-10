@@ -199,6 +199,11 @@ class DiffBaseParams:
     wheel_hw: float = 0.015
     half_track: float = 0.13
     wheel_mass: float = 0.2
+    # The motor's reflected inertia on each wheel joint, kg m^2. Without it the wheel alone (2e-4)
+    # against `wheel_kv` has a time constant near 1e-4 s, far under the 2 ms step, and the base
+    # turned 12 % past its wheels spinning up and a third of them stopping (odometry 16.5 deg,
+    # base 4 deg): the localiser could not keep up after a turn.
+    wheel_armature: float = 0.005
     caster_r: float = 0.02
     caster_x: float = 0.12
     caster_mass: float = 0.05
@@ -231,10 +236,16 @@ def diff_base(name: str, p: DiffBaseParams = DiffBaseParams()) -> ET.Element:
     sub(base, "site", name="scan", pos=fmt(0, 0, p.scan_height - p.wheel_r))
     for side, y in (("left", p.half_track), ("right", -p.half_track)):
         w = sub(base, "body", name=f"{side}_wheel", pos=fmt(0, y, 0))
-        sub(w, "joint", name=f"{side}_wheel_joint", type="hinge", axis="0 1 0", damping=0.01)
-        sub(w, "geom", name=f"{side}_wheel_geom", type="cylinder", size=fmt(p.wheel_r, p.wheel_hw),
-            euler=fmt(math.pi / 2, 0, 0), mass=p.wheel_mass, friction="1.0 0.005 0.0001", condim=3, group=0,
-            rgba="0.1 0.1 0.1 1")
+        sub(w, "joint", name=f"{side}_wheel_joint", type="hinge", axis="0 1 0", damping=0.01,
+            armature=p.wheel_armature)
+        # The wheel touches the floor through a sphere of the wheel's radius: one contact under the
+        # hub, so the base turns on the track the odometry assumes. A flat cylinder touched at one
+        # rim edge (left inner, right outer), which skewed the track: the base turned 6 % less than
+        # its wheels said on a spin and 16 % less on an arc. The cylinder stays, for looks only.
+        sub(w, "geom", name=f"{side}_wheel_geom", type="sphere", size=fmt(p.wheel_r), mass=p.wheel_mass,
+            friction="1.0 0.005 0.0001", condim=3, group=3, rgba="0 0 0 0")
+        sub(w, "geom", name=f"{side}_wheel_look", type="cylinder", size=fmt(p.wheel_r, p.wheel_hw),
+            euler=fmt(math.pi / 2, 0, 0), mass=0, contype=0, conaffinity=0, group=0, rgba="0.1 0.1 0.1 1")
     for k, x in enumerate((p.caster_x, -p.caster_x)):
         sub(base, "geom", name=f"caster{k}", type="sphere", size=fmt(p.caster_r),
             # priority 1: MuJoCo mixes two geoms' friction by the larger, so without it the floor's
