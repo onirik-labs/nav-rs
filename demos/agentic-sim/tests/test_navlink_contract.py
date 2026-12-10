@@ -83,6 +83,34 @@ def test_a_goal_on_a_wall_is_refused_with_a_hint(nav_rs):
     assert unseen is not None, "a goal in space the scan has not confirmed is refused"
 
 
+def test_no_frontier_is_offered_inside_a_keepout(nav_rs):
+    s, _, link = session(nav_rs)
+    f = link.frontiers(min_cells=8)[0]
+    disc = (f["x"], f["y"], 0.6)
+
+    def inside(q):
+        return math.hypot(q[0] - disc[0], q[1] - disc[1]) < disc[2]
+
+    assert inside(f["goal"]) and inside(f["nearest"]), f
+    link.set_keepouts([disc])
+    for g in link.frontiers(min_cells=8):
+        assert not inside(g["goal"]) and not inside(g["nearest"]), g
+
+
+def test_a_map_cleared_round_the_base_keeps_its_keepouts(nav_rs):
+    """A plan refused from where the base stands is asked again on a map cleared round the base.
+    The keep-outs go in after the clearing: no way out through one is planned, and the goal ends
+    refused instead of parked against the guard."""
+    s, _, link = session(nav_rs)
+    x, y, _ = link.est
+    link.set_keepouts([(x, y, 0.3)])
+    link.send_goal((-2.5, -0.9, math.pi / 2), s.t)
+    r, _ = drive(s, 10.0)
+    st = link.status()
+    assert (st["state"], st["abort_reason"]) == ("aborted", "start_in_lethal"), (r.stopped_because, st)
+    assert len(link.nav.path) == 0
+
+
 def test_a_speed_zone_caps_the_base_inside_it(nav_rs):
     s, _, link = session(nav_rs)
     link.set_speed_zones([{"polygon": [[-3.2, -2.0], [-1.8, -2.0], [-1.8, -0.6], [-3.2, -0.6]], "v_max": 0.1}])

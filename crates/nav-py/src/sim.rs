@@ -169,7 +169,10 @@ impl Sim {
         self.inner.set_world(world.g.clone());
     }
 
-    /// Plan to `goal` `(x, y, theta)` and start following. Raises `PlanError`.
+    /// Plan to `goal` `(x, y, theta)` and start following. Raises `PlanError` when the planner
+    /// refuses. In navigator mode (`params["navigator"]` set) only a refusal that ends the goal
+    /// raises: one the navigator recovers from (a speck on the start, the goal or the way) leaves
+    /// the goal planning while the navigator asks again, and `state` says how it ends.
     fn set_goal(&mut self, py: Python<'_>, goal: [f64; 3]) -> PyResult<()> {
         self.inner
             .set_goal(pose2("goal", goal)?)
@@ -190,7 +193,8 @@ impl Sim {
         self.inner.set_estop(pressed);
     }
 
-    /// Carry on to a goal an operator paused. Raises `PlanError`.
+    /// Carry on to a goal an operator paused, on a fresh plan. Raises `PlanError` as `set_goal`
+    /// does.
     fn resume(&mut self, py: Python<'_>) -> PyResult<()> {
         self.inner.resume().map_err(|e| plan_error(py, e))
     }

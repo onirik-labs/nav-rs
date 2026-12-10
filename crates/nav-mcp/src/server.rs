@@ -513,8 +513,9 @@ impl Server {
 
     #[tool(
         description = "Set the keep-out discs, replacing any set before (empty clears). They are \
-                       occupied floor to the planner and the guard; a goal in progress is \
-                       planned again once its path is blocked."
+                       occupied floor to the planner and the guard, and no clearing round the \
+                       base lifts them; the simulated range sensor does not see them. A goal in \
+                       progress is planned again once its path is blocked."
     )]
     fn set_keepouts(&self, Parameters(p): Parameters<KeepoutParams>) -> Result<String, String> {
         let circles: Vec<Circle> = p

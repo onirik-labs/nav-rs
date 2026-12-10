@@ -13,7 +13,8 @@ Nothing is written under the output directory unless the scrub check passes: eve
 frame can draw (tool calls, narrated lines, cards, place labels, the credits) and every line of
 the committed transcript are checked against the repository's disclosure patterns. A redaction
 map is applied when the run is loaded, so the frames, the GIF captions and the transcript all
-carry the same neutral tokens the check saw.
+carry the same neutral tokens the check saw. With `--check-determinism` no frame or media file
+is written before the determinism check passes either.
 """
 
 from __future__ import annotations
@@ -35,6 +36,10 @@ TARGET_S, MIN_S, MAX_S = 80.0, 60.0, 90.0
 FPS = 30
 GIF_FPS = 10
 TITLE_CHIP_S = 0.3
+# The chase view's vertical field of view, degrees: the splat's camera and MuJoCo's free camera
+# (which reads the model's `vis.global_.fovy`, 45 unless set) must agree, or the robot drawn
+# over the splat is the wrong size and its depth test compares other pixels.
+CHASE_FOVY = 55.0
 
 
 @dataclass
@@ -435,11 +440,10 @@ def transcript_lines(src: Path, redact: Optional[dict[str, str]] = None, reply_c
                 u["reply"] = logmod.cut(queue.pop(0), reply_cut)
         if isinstance(r.get("tool_result"), str):
             r["tool_result"] = logmod.cut(r["tool_result"], reply_cut)
-        text = json.dumps(r, separators=(",", ":"))
-        if redact:
-            text, c = scrub.redact(text, redact)
+        if redact:  # on the decoded strings and keys: a replacement cannot break the JSON
+            r, c = redact_tree(r, redact, keys=True)
             n += c
-        lines.append(text)
+        lines.append(json.dumps(r, separators=(",", ":")))
     return lines, n
 
 
@@ -512,6 +516,7 @@ class Replayer:  # pragma: no cover - needs mujoco, gsplat, Pillow
         self.cfg = cfg
         self.credits, _ = credits_of(run_dir, redact)
         self.model = mujoco.MjModel.from_xml_path(str(run_dir / "model.xml"))
+        self.model.vis.global_.fovy = CHASE_FOVY  # the free (chase) camera, as the splat's
         self.data = mujoco.MjData(self.model)
         g = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_GEOM, "prop_barrier_geom")
         self.barrier = (g, self.model.geom_size[g].copy()) if g >= 0 else None
@@ -554,7 +559,7 @@ class Replayer:  # pragma: no cover - needs mujoco, gsplat, Pillow
         i = self.run.ticks.index(tick)
         eye = clamp_eye(self.eye[i].copy(), self.tgt[i], self.blocked)
         out = []
-        for view, cam_fn in ((self.chase_view, lambda: splat.free_camera(eye, self.tgt[i], 55.0, 896, 504)),
+        for view, cam_fn in ((self.chase_view, lambda: splat.free_camera(eye, self.tgt[i], CHASE_FOVY, 896, 504)),
                              (self.robot_view, None)):
             if cam_fn is not None:
                 mj_cam, cam = cam_fn()
@@ -621,8 +626,9 @@ def render(run_dir: Path, out_dir: Path, name: str, check_det: bool = False,
 
     rp = Replayer(run_dir, redact)
     segs = speed_map(rp.run)
-    frames_dir = run_dir / "frames"
-    frames_dir.mkdir(exist_ok=True)
+    # Before anything is written: a take that does not render the same twice publishes nothing.
+    determinism = check_determinism(rp, segs) if check_det else None
+    frames_dir = fresh_frames(run_dir / "frames")
     k = 0
     opening = panels.card(*opening_card())
     closing = panels.card(*closing_card(rp.run, rp.credits))
@@ -643,9 +649,7 @@ def render(run_dir: Path, out_dir: Path, name: str, check_det: bool = False,
     gif_frames = run_dir / "gif_frames"
 
     def enc(s: encode.GifSettings) -> int:
-        gif_frames.mkdir(exist_ok=True)
-        for f in gif_frames.glob("*.png"):
-            f.unlink()
+        fresh_frames(gif_frames)
         n = 0
         for beat in gif_beats(rp.run, explore_s=s.explore_s):
             m = int(round(beat.video_s * s.fps))
@@ -663,44 +667,70 @@ def render(run_dir: Path, out_dir: Path, name: str, check_det: bool = False,
     media = {"mp4_bytes": mp4_size, "gif_bytes": gif_size, "gif_settings": settings.__dict__,
              "gif_tried": [(s.__dict__, n) for s, n in tried], "frames": k, "video_s": k / FPS,
              "segments": [s.__dict__ for s in segs]}
-    if check_det:
-        media["determinism"] = check_determinism(rp, segs)
+    if determinism is not None:
+        media["determinism"] = determinism
     (run_dir / "media.json").write_text(json.dumps(media, indent=1), encoding="utf-8")
     return media
 
 
+def fresh_frames(d: Path) -> Path:
+    """`d`, made if missing, with no frame left in it from an earlier render: the encoders read
+    every numbered PNG there, so a longer earlier take's tail would end up in this one's video."""
+    d.mkdir(parents=True, exist_ok=True)
+    for f in d.glob("*.png"):
+        f.unlink()
+    return d
+
+
+def frames_agree(a: Sequence[np.ndarray], b: Sequence[np.ndarray], c: Sequence[np.ndarray]) -> dict[str, Any]:
+    """The determinism rule over the same frames rendered twice in one process (`a`, `b`) and once
+    in a fresh one (`c`): every frame identical, else every frame of `b` and of `c` at least
+    50 dB PSNR from `a`'s and at most 2/255 off in any channel. Which rule held; raises when
+    neither does."""
+    n = len(a)
+    if not len(b) == len(c) == n:
+        raise RuntimeError(f"frames differ: {n}, {len(b)} and {len(c)} rendered")
+    pairs = [(i, x, y) for i, x in enumerate(a) for y in (b[i], c[i])]
+    for i, x, y in pairs:
+        if x.shape != y.shape:
+            raise RuntimeError(f"frames differ: frame {i} is {y.shape}, not {x.shape}")
+    if all(np.array_equal(x, y) for _, x, y in pairs):
+        return {"rule": "identical", "frames": n}
+    worst_psnr, worst_diff = math.inf, 0
+    for _, x, y in pairs:
+        d = np.abs(x.astype(int) - y.astype(int))
+        mse = float((d ** 2).mean())
+        if mse > 0:
+            worst_psnr = min(worst_psnr, 10 * math.log10(255 ** 2 / mse))
+        worst_diff = max(worst_diff, int(d.max()))
+    if not (worst_psnr >= 50.0 and worst_diff <= 2):
+        raise RuntimeError(f"frames differ: PSNR {worst_psnr:.1f} dB, max diff {worst_diff}")
+    # Some pair differs, so the worst PSNR is finite (JSON has no infinity).
+    return {"rule": "psnr", "psnr_db": round(worst_psnr, 2), "max_diff": worst_diff, "frames": n}
+
+
 def check_determinism(rp: "Replayer", segs, n: int = 24) -> dict[str, Any]:  # pragma: no cover
-    """24 evenly spaced frames rendered twice here and once in a fresh process: equal hashes, or
-    PSNR at least 50 dB and at most 2/255 per channel. Which rule passed is reported."""
+    """24 evenly spaced frames rendered twice here and once in a fresh process, judged by
+    `frames_agree`. The fresh process's frames come back through a temporary folder outside the
+    tree."""
     import os
     import subprocess
     import sys
+    import tempfile
 
     times = frame_times(segs)
     pick = [times[int(i)] for i in np.linspace(0, len(times) - 1, n)]
     a = [rp.frame(t, s) for t, s, _ in pick]
     b = [rp.frame(t, s) for t, s, _ in pick]
-    ha = [hashlib.sha256(x.tobytes()).hexdigest() for x in a]
-    hb = [hashlib.sha256(x.tobytes()).hexdigest() for x in b]
-    cmd = [sys.executable, "-B", "-m", "agentic_sim.render", "--run", str(rp.dir), "--hash-frames",
-           json.dumps([[t, s] for t, s, _ in pick])]
-    if rp.redact:  # the fresh process renders the same redacted text
-        cmd += ["--redact-json", json.dumps(rp.redact)]
-    env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}  # no bytecode caches in the tree
-    out = subprocess.run(cmd, capture_output=True, text=True, check=True, env=env)
-    hc = json.loads(out.stdout)
-    if ha == hb == hc["hashes"]:
-        return {"rule": "identical", "frames": n}
-    worst_psnr, worst_diff = math.inf, 0
-    for x, y in zip(a, b):
-        d = np.abs(x.astype(int) - y.astype(int))
-        mse = float((d ** 2).mean())
-        worst_psnr = min(worst_psnr, math.inf if mse == 0 else 10 * math.log10(255 ** 2 / mse))
-        worst_diff = max(worst_diff, int(d.max()))
-    ok = worst_psnr >= 50.0 and worst_diff <= 2
-    if not ok:
-        raise RuntimeError(f"frames differ: PSNR {worst_psnr:.1f} dB, max diff {worst_diff}")
-    return {"rule": "psnr", "psnr_db": worst_psnr, "max_diff": worst_diff, "frames": n}
+    with tempfile.TemporaryDirectory(prefix="agentic-det-") as tmp:
+        cmd = [sys.executable, "-B", "-m", "agentic_sim.render", "--run", str(rp.dir), "--hash-frames",
+               json.dumps([[t, s] for t, s, _ in pick]), "--frames-out", tmp]
+        if rp.redact:  # the fresh process renders the same redacted text
+            cmd += ["--redact-json", json.dumps(rp.redact)]
+        env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}  # no bytecode caches in the tree
+        subprocess.run(cmd, capture_output=True, text=True, check=True, env=env)
+        c = [np.load(Path(tmp) / f"{i:06d}.npy") for i in range(len(pick))]
+    return frames_agree(a, b, c)
 
 
 def output_dir(header: dict[str, Any], requested: Path, run_dir: Path) -> Path:
@@ -719,6 +749,7 @@ def main(argv: Optional[list[str]] = None) -> int:  # pragma: no cover - GPU hos
     ap.add_argument("--redact", type=Path, default=None, help="a TOML table of text -> neutral token")
     ap.add_argument("--check-determinism", action="store_true")
     ap.add_argument("--hash-frames", default=None, help=argparse.SUPPRESS)
+    ap.add_argument("--frames-out", default=None, type=Path, help=argparse.SUPPRESS)
     ap.add_argument("--redact-json", default=None, help=argparse.SUPPRESS)
     a = ap.parse_args(argv)
     redact = None
@@ -731,7 +762,12 @@ def main(argv: Optional[list[str]] = None) -> int:  # pragma: no cover - GPU hos
             redact = {str(k): str(v) for k, v in tomllib.load(f).items()}
     if a.hash_frames:
         rp = Replayer(a.run, redact)
-        hs = [hashlib.sha256(rp.frame(t, s).tobytes()).hexdigest() for t, s in json.loads(a.hash_frames)]
+        hs = []
+        for i, (t, s) in enumerate(json.loads(a.hash_frames)):
+            img = rp.frame(t, s)
+            hs.append(hashlib.sha256(img.tobytes()).hexdigest())
+            if a.frames_out is not None:  # for the parent's PSNR check
+                np.save(a.frames_out / f"{i:06d}.npy", img)
         print(json.dumps({"hashes": hs}))
         return 0
     hits, n = scrub_check(a.run, redact)

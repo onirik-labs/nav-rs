@@ -6,6 +6,9 @@ Pillow. The offending word is made up; the pattern list is the test's own."""
 import json
 import re
 
+import numpy as np
+import pytest
+
 from agentic_sim import render
 
 WORD = "zorblax"
@@ -76,6 +79,55 @@ def test_a_redaction_map_reaches_the_frames_the_gif_and_the_transcript(tmp_path)
     render.scrubbed_transcript(tmp_path / "transcript.jsonl", dst, REDACT)
     text = dst.read_text(encoding="utf-8")
     assert WORD not in text.lower() and "private" not in text and "place 1" in text
+
+
+def test_a_redaction_with_quotes_keeps_every_transcript_line_json(tmp_path):
+    """The transcript is redacted on its decoded strings, not its JSON text: a value with a quote
+    or a backslash comes out escaped, and a key inside a longer word is left alone."""
+    write_run(tmp_path)
+    token = 'the "blue" room \\'
+    lines, n = render.transcript_lines(tmp_path / "transcript.jsonl", {WORD: token, "all": "x"})
+    assert n >= 2
+    strings = [s for line in lines for s in render._strings_of(line)]
+    assert all(json.loads(line) for line in lines)
+    assert f"I will call it {token}" in strings and f"saved {token}" in strings
+    assert not any(WORD in s.lower() for s in strings)
+    assert "I will call it" in " ".join(strings), "'call' is no whole-word 'all'"
+
+
+def test_the_fresh_process_frames_are_held_to_the_rule_too():
+    """Determinism: a frame rendered twice here (a, b) and once in a fresh process (c). Equal
+    everywhere is "identical"; else each of b and c within 50 dB and 2/255 of a, the fresh process
+    included, or the take is refused."""
+    a = [np.full((4, 4, 3), 100, np.uint8) for _ in range(3)]
+    same = lambda: [x.copy() for x in a]  # noqa: E731
+    assert render.frames_agree(a, same(), same()) == {"rule": "identical", "frames": 3}
+    near = same()
+    near[1][0, 0, 0] += 1
+    r = render.frames_agree(a, same(), near)
+    assert r["rule"] == "psnr" and r["max_diff"] == 1 and r["psnr_db"] >= 50.0
+    json.dumps(r, allow_nan=False)
+    far = same()
+    far[2][:] = 140
+    with pytest.raises(RuntimeError):
+        render.frames_agree(a, same(), far)  # here twice alike, the fresh process not
+    with pytest.raises(RuntimeError):
+        render.frames_agree(a, same(), same()[:2])
+    with pytest.raises(RuntimeError):
+        render.frames_agree(a, same(), [np.zeros((2, 2, 3), np.uint8)] * 3)
+
+
+def test_a_render_starts_from_an_empty_frame_folder(tmp_path):
+    """The encoders read every numbered PNG in the folder: frames of a longer earlier take must
+    not trail this one's."""
+    d = tmp_path / "frames"
+    d.mkdir()
+    for i in range(5):
+        (d / f"{i:06d}.png").write_bytes(b"old")
+    (d / "notes.txt").write_text("kept", encoding="utf-8")
+    assert render.fresh_frames(d) == d
+    assert sorted(p.name for p in d.iterdir()) == ["notes.txt"]
+    assert render.fresh_frames(tmp_path / "new" / "frames").is_dir()
 
 
 def test_the_barrier_is_sized_from_the_logged_drop(tmp_path):

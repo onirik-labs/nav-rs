@@ -81,14 +81,18 @@ class Driver:
 
     def settle(self, limit_s: float) -> Optional[str]:
         """Step until the goal or mission ends, resolving blocked reports (reroute when offered,
-        else wait once, then abandon); the last stop reason."""
+        else wait once, then abandon); the last stop reason. A step that runs no time (the sim
+        time cap reached, or less than a tick left to ask for) ends it too."""
         ran, why, waited = 0.0, None, False
         while ran < limit_s:
             r = self.call("step_sim", seconds=min(STEP_S, limit_s - ran))
-            ran += r.get("ran_s", STEP_S)
+            dt = r.get("ran_s", STEP_S)
+            ran += dt
             why = r.get("stopped_because")
             if why:
                 self.out.stops.append(why)
+            if why == "sim_time_cap" or dt <= 0:
+                return why
             if why == "blocked":
                 self.out.blocked_seen += 1
                 b = self.call("nav_blocked")
@@ -117,7 +121,8 @@ def run_script(tb: Toolbox, start: tuple[float, float, float], bad: tuple[float,
     d = Driver(tb)
     d.call("narrate", text="mapping the room from the start pose")
     d.state()
-    t_end = tb.s.t + explore_s
+    # Past the session's time cap no step runs, and the loop below would never end.
+    t_end = min(tb.s.t + explore_s, tb.s.cfg.max_sim_s)
     saved: list[tuple[float, float]] = []
     while tb.s.t < t_end:
         f = d.call("frontiers", min_cells=8).get("frontiers", [])

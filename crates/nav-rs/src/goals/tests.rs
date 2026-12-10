@@ -220,6 +220,7 @@ fn every_planner_refusal_is_wrapped() {
     }
     assert_eq!(names.len(), 9);
     assert!(names.contains(&"plan_no_path".to_string()));
+    names.sort();
     names.dedup();
     assert_eq!(names.len(), 9, "one name each");
     let no_map = Evidence { map: None, ..ev };
