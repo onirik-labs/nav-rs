@@ -479,6 +479,9 @@ class NavLink:
         self.now = t
         self.odom = tuple(odom)
         state_before = self.nav.state
+        # A blocked navigator issues a fresh report (seq + 1) when a `wait` runs out, still
+        # blocked: that is raised as well, not only the change into `blocked`.
+        seq_before = self._report_seq()
         rev0 = self.nav.path_revision
         if scan is not None:
             self.localise(scan_points if scan_points is not None else scan.points(), odom, t)
@@ -527,7 +530,7 @@ class NavLink:
             fell_back=fell_back,
             scan=scan is not None,
             loc=self.localisation(),
-            blocked_raised=state == "blocked" and state_before != "blocked",
+            blocked_raised=state == "blocked" and (state_before != "blocked" or self._report_seq() != seq_before),
             mission=mission,
         )
 
@@ -724,6 +727,10 @@ class NavLink:
 
     def report(self) -> Optional[dict[str, Any]]:
         return self.nav.report
+
+    def _report_seq(self) -> Optional[int]:
+        r = self.nav.report if self.nav.state == "blocked" else None
+        return None if r is None else int(r["seq"])
 
     def resolve(self, seq: int, choice: str, t: float) -> None:
         self.nav.resolve(int(seq), choice, t)
