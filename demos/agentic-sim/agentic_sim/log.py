@@ -79,7 +79,8 @@ def cut(text: str, limit: int = TOOL_REPLY_MAX) -> str:
 
 
 class LogWriter:
-    """Appends records to a JSONL file. `flush_every` lines are buffered."""
+    """Appends records to a JSONL file. `flush_every` lines are buffered, except that a tool
+    record is on disk once written: the agent, another process, reads the last one's `seq`."""
 
     def __init__(self, path: Path | str, flush_every: int = 200):
         self.path = Path(path)
@@ -101,7 +102,7 @@ class LogWriter:
         out = {k: (rnd(v, 6) if k in ("qpos", "qpos0") else rnd(v, nd)) for k, v in rec.items()}
         self.f.write(json.dumps(out, separators=(",", ":"), allow_nan=False) + "\n")
         self.n += 1
-        if self.n % self.flush_every == 0:
+        if kind == "tool" or self.n % self.flush_every == 0:
             self.f.flush()
 
     def map_due(self, t: float, rev: int, force: bool = False) -> bool:

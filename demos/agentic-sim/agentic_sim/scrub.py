@@ -148,10 +148,15 @@ def scrub_problems(texts: Iterable[str], pats: Optional[list[tuple[str, re.Patte
 
 
 def redact(text: str, mapping: dict[str, str]) -> tuple[str, int]:
-    """Replace each key of `mapping` (case-insensitive, whole occurrences) by its value: the new
-    text and the number of replacements."""
+    """Replace each key of `mapping` (case-insensitive, whole words: never inside a longer word)
+    by its value, taken literally: the new text and the number of replacements."""
     n = 0
     for k, v in mapping.items():
-        text, c = re.subn(re.escape(k), v, text, flags=re.IGNORECASE)
+        if not k:
+            continue
+        # A word character at an edge of the key may not touch another: "ann" is not in "planning".
+        lead = r"(?<!\w)" if re.match(r"\w", k) else ""
+        tail = r"(?!\w)" if re.search(r"\w\Z", k) else ""
+        text, c = re.subn(lead + re.escape(k) + tail, lambda _m, v=v: v, text, flags=re.IGNORECASE)
         n += c
     return text, n

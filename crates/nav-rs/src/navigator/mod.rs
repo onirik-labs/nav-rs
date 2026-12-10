@@ -87,7 +87,8 @@ pub struct NavigatorParams {
     pub block_hits: u32,
     /// ...out of the newest this many crops...
     pub block_window: u32,
-    /// ...none older than this, s. A single crop is never believed on its own.
+    /// ...none older than this beside the newest, s. A single crop is never believed on its own,
+    /// and no new crop is no new reading: crops that stop coming leave the count where it stands.
     pub block_window_s: f64,
     /// A controller that steers round blocks ([`Controller::avoids`]) still parks when the block
     /// is nearer than this, m: a sensor's blind zone. Zero: it never parks.
@@ -520,6 +521,7 @@ pub struct Navigator<C: Controller = LocalController> {
     // The last tick.
     pose: Pose2,
     v_max: f64,
+    now_ns: u64,
 }
 
 impl<C: Controller> Navigator<C> {
@@ -568,6 +570,7 @@ impl<C: Controller> Navigator<C> {
             wait_until_ns: None,
             pose: Pose2::default(),
             v_max: 0.0,
+            now_ns: 0,
         })
     }
 
@@ -628,14 +631,14 @@ impl<C: Controller> Navigator<C> {
 
     /// Give the goal up: the base rests from the next tick.
     pub fn cancel(&mut self) {
-        let now = self.blocked_since_ns.unwrap_or(0);
-        self.leave_blocked(now);
+        self.leave_blocked(self.now_ns);
         self.event(Event::Cancel);
         self.pending = None;
         self.stop_clocks();
     }
 
-    /// An operator owns the base: the goal pauses, every clock stops.
+    /// An operator owns the base: the goal pauses, every clock stops. Time blocked up to the last
+    /// tick still counts against [`NavigatorParams::blocked_budget_s`] after a resume.
     pub fn pause(&mut self) {
         if !matches!(
             self.state,
@@ -643,8 +646,7 @@ impl<C: Controller> Navigator<C> {
         ) {
             return;
         }
-        let now = self.blocked_since_ns.unwrap_or(0);
-        self.leave_blocked(now);
+        self.leave_blocked(self.now_ns);
         self.event(Event::Pause);
         self.pending = None;
         self.stop_clocks();
@@ -713,6 +715,7 @@ impl<C: Controller> Navigator<C> {
         let now = view.now_ns;
         self.pose = view.pose;
         self.v_max = base.limits().v_max;
+        self.now_ns = now;
         self.stepped = false;
         match self.state {
             NavState::Planning => {
@@ -1042,8 +1045,11 @@ impl<C: Controller> Navigator<C> {
             let hit = first_blocked(&ahead, crop, &self.footprint);
             self.window.push((view.crop_seq, now, hit));
         }
+        // Stale beside the newest crop, not the clock: a host whose crops stop (none, or the same
+        // one again) has read nothing new, and a block it confirmed must not read clear for it.
+        let newest_ns = self.window.last().map_or(now, |e| e.1);
         self.window
-            .retain(|&(_, t, _)| secs(now, t) <= p.block_window_s);
+            .retain(|&(_, t, _)| secs(newest_ns, t) <= p.block_window_s);
         let keep = p.block_window as usize;
         if self.window.len() > keep {
             self.window.drain(..self.window.len() - keep);

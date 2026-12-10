@@ -20,7 +20,7 @@
 //! which reads the clock.
 
 use crate::controller::{ControlInput, ControlStep, Controller, ControllerSpec, LocalController};
-use crate::costmap::{CostParams, costmap, crop_costmap};
+use crate::costmap::{Circle, CostParams, costmap, crop_costmap, paint_keepouts};
 use crate::explore::unknown_m;
 use crate::follow::{Base, DiffDriveBase, DiffTwist, FollowParams, Limits};
 use crate::footprint::Footprint;
@@ -89,7 +89,7 @@ impl Noise {
 }
 
 /// A planar range sensor at the base's centre: `rays` evenly over `fov_rad`, centred on the
-/// heading.
+/// heading. A single ray looks along the heading.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(default, deny_unknown_fields))]
@@ -150,7 +150,9 @@ impl RangeSensor {
     pub fn scan(&self, world: &Grid<i8>, pose: Pose2, noise: &mut Noise) -> RangeScan {
         use std::f64::consts::TAU;
         let n = self.rays.max(1) as usize;
-        let (angle_min_rad, angle_step_rad) = if self.fov_rad >= TAU || n == 1 {
+        let (angle_min_rad, angle_step_rad) = if n == 1 {
+            (0.0, self.fov_rad)
+        } else if self.fov_rad >= TAU {
             (-std::f64::consts::PI, TAU / n as f64)
         } else {
             (-self.fov_rad / 2.0, self.fov_rad / (n - 1) as f64)
@@ -390,8 +392,14 @@ pub struct Sim {
     params: SimParams,
     base: DiffDriveBase,
     world: Grid<i8>,
-    /// The world's costmap: what the planner plans on and contact is judged by.
+    /// The world's costmap: what contact is judged by, and with no keep-out what the planner
+    /// plans on.
     cost: Grid<u8>,
+    /// Discs the stack keeps out of ([`Sim::set_keepouts`]).
+    keepouts: Vec<Circle>,
+    /// With keep-outs: the world with them painted in as walls, and its costmap. The planner and
+    /// the crop read these in place of the world's.
+    walled: Option<(Grid<i8>, Grid<u8>)>,
     crop: Grid<u8>,
     planner: TurningAStar,
     controller: LocalController,
@@ -476,6 +484,8 @@ impl Sim {
             params,
             world,
             cost,
+            keepouts: Vec::new(),
+            walled: None,
             crop,
         })
     }
@@ -506,6 +516,7 @@ impl Sim {
         }
     }
 
+    /// The world as set, without the keep-outs ([`Sim::set_keepouts`]).
     pub fn world(&self) -> &Grid<i8> {
         &self.world
     }
@@ -556,6 +567,17 @@ impl Sim {
     pub fn set_world(&mut self, world: Grid<i8>) {
         self.cost = costmap(&world, &self.params.cost);
         self.world = world;
+        self.walled = walled(&self.world, &self.keepouts, &self.params.cost);
+    }
+
+    /// Discs the stack keeps out of, from the next tick on: the planner and the crop round the
+    /// base read them as walls ([`paint_keepouts`]), painted in after the clearing a plan request
+    /// asks for ([`PlanRequest::clear_around_m`](crate::navigator::PlanRequest::clear_around_m)),
+    /// so no clearing lifts one. They are rules, not things: the sensor and [`Tick::contact`]
+    /// read the world without them. Empty: none.
+    pub fn set_keepouts(&mut self, keepouts: &[Circle]) {
+        self.keepouts = keepouts.to_vec();
+        self.walled = walled(&self.world, &self.keepouts, &self.params.cost);
     }
 
     /// The world as it is, when [`Sim::set_world`] holds only what was mapped. The sensor and
@@ -686,7 +708,11 @@ impl Sim {
                 .ticks
                 .is_multiple_of(u64::from(self.params.replan_every))
                 && first_blocked(&self.path, &self.crop, &fp).is_some()
-                && let Ok(fresh) = self.planner.plan(&self.cost, self.believed(), goal)
+                && let Ok(fresh) = self.planner.plan(
+                    self.walled.as_ref().map_or(&self.cost, |w| &w.1),
+                    self.believed(),
+                    goal,
+                )
                 && fresh.len() >= 2
             {
                 self.path = fresh;
@@ -752,7 +778,8 @@ impl Sim {
     }
 
     fn plan_goal(&mut self, goal: Pose2) -> Result<(), PlanError> {
-        let planned = match self.planner.plan(&self.cost, self.believed(), goal) {
+        let cost = self.walled.as_ref().map_or(&self.cost, |w| &w.1);
+        let planned = match self.planner.plan(cost, self.believed(), goal) {
             Ok(path) if path.len() < 2 => Err(PlanError::NoPath),
             planned => planned,
         };
@@ -809,9 +836,15 @@ impl Sim {
         let nav = self.nav.as_mut()?;
         let req = nav.plan_request(now)?;
         let planned = match req.clear_around_m {
-            None => self.planner.plan(&self.cost, start, req.goal),
+            None => self.planner.plan(
+                self.walled.as_ref().map_or(&self.cost, |w| &w.1),
+                start,
+                req.goal,
+            ),
             Some(r) => {
-                let cleared = clear_around(&self.world, start.x_m, start.y_m, r);
+                // The keep-outs go in after the clearing: a zone is not a speck.
+                let mut cleared = clear_around(&self.world, start.x_m, start.y_m, r);
+                paint_keepouts(&mut cleared, &self.keepouts, WALL_LOGIT);
                 let cost = costmap(&cleared, &self.params.cost);
                 self.planner.plan(&cost, start, req.goal)
             }
@@ -856,7 +889,7 @@ impl Sim {
             self.crop_seq += 1;
             let at = self.believed();
             self.crop = crop_costmap(
-                &self.world,
+                self.walled.as_ref().map_or(&self.world, |w| &w.0),
                 at.x_m,
                 at.y_m,
                 self.params.crop_cells,
@@ -919,6 +952,21 @@ impl Sim {
             contact: p.footprint.first_hit(truth, x, y, th).is_some(),
         }
     }
+}
+
+/// `world` with `keepouts` painted in as walls, and its costmap; `None` without keep-outs.
+fn walled(
+    world: &Grid<i8>,
+    keepouts: &[Circle],
+    cost: &CostParams,
+) -> Option<(Grid<i8>, Grid<u8>)> {
+    if keepouts.is_empty() {
+        return None;
+    }
+    let mut w = world.clone();
+    paint_keepouts(&mut w, keepouts, WALL_LOGIT);
+    let c = costmap(&w, cost);
+    Some((w, c))
 }
 
 #[cfg(test)]
@@ -1219,6 +1267,32 @@ mod sensing_tests {
         assert!((40..140).contains(&lost), "{lost} of 180 lost");
     }
 
+    #[test]
+    fn a_single_ray_looks_along_the_heading() {
+        let world = square();
+        let at = Pose2 {
+            x_m: 1.0,
+            y_m: 0.0,
+            theta_rad: 0.0,
+        };
+        for fov_rad in [0.5, std::f64::consts::TAU] {
+            let one = RangeSensor {
+                rays: 1,
+                fov_rad,
+                noise_m: 0.0,
+                ..RangeSensor::default()
+            };
+            let scan = one.scan(&world, at, &mut Noise::new(1));
+            assert_eq!(scan.angle(0), 0.0, "fov {fov_rad}");
+            // The wall ahead is 1 m off; the one behind, 3 m.
+            assert!(
+                (scan.ranges_m[0] - 1.0).abs() <= 0.05,
+                "fov {fov_rad}: {:?}",
+                scan.ranges_m
+            );
+        }
+    }
+
     fn drive_round(sim: &mut Sim) {
         for i in 0..200 {
             let cmd = if i < 100 {
@@ -1345,5 +1419,54 @@ mod sensing_tests {
             .cloned()
             .fold(f64::INFINITY, f64::min);
         assert!(r < 0.15, "{r}");
+    }
+
+    #[test]
+    fn a_keepout_is_planned_round_never_cleared_and_never_seen() {
+        let navigated = || SimParams {
+            navigator: Some(NavigatorParams::default()),
+            ..SimParams::default()
+        };
+        let goal = Pose2 {
+            x_m: 2.0,
+            y_m: 0.0,
+            theta_rad: 0.0,
+        };
+        // Across the straight way: the plan goes round it.
+        let across = Circle {
+            x: 1.0,
+            y: 0.0,
+            r: 0.3,
+        };
+        let mut sim = Sim::new(room(6.0, 0.05, &[]), Pose2::default(), navigated()).unwrap();
+        sim.set_keepouts(&[across]);
+        sim.set_goal(goal).unwrap();
+        assert!(sim.path().len() >= 2);
+        assert!(
+            sim.path().iter().all(|&(x, y)| !across.contains(x, y)),
+            "{:?}",
+            sim.path()
+        );
+        // Over the start: refused from where the base stands, so the navigator asks again on a
+        // map cleared round the base. The keep-out goes back in after the clearing, and the goal
+        // never gets a way out through it.
+        let over = Circle {
+            x: 0.0,
+            y: 0.0,
+            r: 0.3,
+        };
+        let mut sim = Sim::new(room(6.0, 0.05, &[]), Pose2::default(), navigated()).unwrap();
+        sim.set_keepouts(&[over]);
+        let _ = sim.set_goal(goal);
+        for _ in 0..400 {
+            if !sim.state().is_active() {
+                break;
+            }
+            assert!(!sim.step().contact, "a keep-out is no wall to touch");
+            assert!(sim.path().is_empty(), "a way out: {:?}", sim.path());
+        }
+        assert_eq!(sim.state(), NavState::Aborted(AbortReason::StartInLethal));
+        // The sensor reads the world without it: the empty room returns nothing.
+        assert!(sim.scan().ranges_m.iter().all(|r| !r.is_finite()));
     }
 }

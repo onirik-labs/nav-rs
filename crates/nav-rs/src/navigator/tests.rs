@@ -872,6 +872,76 @@ fn a_path_that_clears_carries_on_and_a_block_that_stays_runs_out_of_budget() {
 }
 
 #[test]
+fn crops_that_stop_coming_never_read_as_a_cleared_path() {
+    // Blocked: the same crop again, then none at all, is no new reading; the block stands.
+    let mut h = blocked_host();
+    let seq = h.nav.report().unwrap().seq;
+    h.ticks(ticks_in(3.0), Verdict::Admit);
+    assert_eq!(h.nav.state(), NavState::Blocked, "the same crop again");
+    h.crop = None;
+    h.ticks(ticks_in(3.0), Verdict::Admit);
+    assert_eq!(h.nav.state(), NavState::Blocked, "no crop");
+    assert_eq!(h.nav.report().unwrap().seq, seq, "the same report");
+    // Crops that read clear still clear it.
+    for _ in 0..ticks_in(1.0) {
+        h.set_crop(clear_crop());
+        h.tick(Verdict::Admit);
+        if h.nav.state() != NavState::Blocked {
+            break;
+        }
+    }
+    assert_eq!(h.nav.state(), NavState::Following);
+
+    // Following: a base parked on a confirmed block stays parked through the stall.
+    let mut h = rpp_host(OnBlock::Recover);
+    h.following();
+    h.confirm_block();
+    h.crop = None;
+    for _ in 0..ticks_in(3.0) {
+        assert_eq!(h.tick(Verdict::Admit), Proposal::REST, "parked");
+    }
+    assert_eq!(h.nav.cause(), Some(BlockCause::PathBlocked));
+}
+
+#[test]
+fn a_pause_keeps_the_time_already_blocked_against_the_budget() {
+    let p = NavigatorParams {
+        blocked_budget_s: 3.0,
+        ..params(OnBlock::Ask)
+    };
+    let mut h = Host::new(p, Probe::rpp());
+    let blocked_crops_until = |h: &mut Host<Probe>, state: NavState, s: f64| {
+        for _ in 0..ticks_in(s) {
+            if h.nav.state() == state {
+                break;
+            }
+            h.set_crop(blocked_crop());
+            h.tick(Verdict::Admit);
+        }
+    };
+    h.following();
+    h.confirm_block();
+    blocked_crops_until(&mut h, NavState::Blocked, 1.0);
+    assert_eq!(h.nav.state(), NavState::Blocked);
+    // Two of the three seconds blocked, then an operator takes over and hands back.
+    for _ in 0..ticks_in(2.0) {
+        h.set_crop(blocked_crop());
+        h.tick(Verdict::Admit);
+    }
+    assert_eq!(h.nav.state(), NavState::Blocked);
+    h.nav.pause();
+    h.nav.resume(h.now);
+    h.answer(Ok(straight())).expect("a fresh plan");
+    h.confirm_block();
+    blocked_crops_until(&mut h, NavState::Blocked, 1.0);
+    assert_eq!(h.nav.state(), NavState::Blocked);
+    // About one second is left of the budget, not three.
+    let aborted = NavState::Aborted(AbortReason::Blocked);
+    blocked_crops_until(&mut h, aborted, 1.5);
+    assert_eq!(h.nav.state(), aborted);
+}
+
+#[test]
 fn pause_resume_and_cancel_from_each_active_state() {
     type Setup = fn(&mut Host<Probe>);
     let setups: [(&str, Setup); 3] = [

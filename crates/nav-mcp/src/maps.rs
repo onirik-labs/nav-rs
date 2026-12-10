@@ -77,20 +77,34 @@ pub fn from_file(path: &Path, placement: Placement) -> Result<Grid<i8>, String> 
 struct Json {
     width: u32,
     height: u32,
-    resolution: f32,
+    resolution: f64,
     origin: [f64; 2],
     data: Vec<i8>,
 }
 
 fn from_json(bytes: &[u8]) -> Result<Grid<i8>, String> {
     let j: Json = serde_json::from_slice(bytes).map_err(|e| format!("bad grid JSON: {e}"))?;
-    decode(
+    decode_at(
         j.width,
         j.height,
         j.resolution,
         (j.origin[0], j.origin[1]),
         &j.data,
     )
+}
+
+/// [`decode`] with the resolution kept as given: the decoder takes ROS's `f32`, and 0.005 m
+/// narrowed to `f32` is under the finest cell a session takes.
+fn decode_at(
+    w: u32,
+    h: u32,
+    res: f64,
+    origin: (f64, f64),
+    data: &[i8],
+) -> Result<Grid<i8>, String> {
+    let mut grid = decode(w, h, res as f32, origin, data)?;
+    grid.res = res;
+    Ok(grid)
 }
 
 /// A P2 or P5 image read as `map_server` reads one: dark is occupied (darker than 0.35 of white),
@@ -165,10 +179,10 @@ fn from_pgm(bytes: &[u8], placement: Placement) -> Result<Grid<i8>, String> {
             }
         })
         .collect();
-    decode(
+    decode_at(
         w as u32,
         h as u32,
-        placement.resolution_m as f32,
+        placement.resolution_m,
         placement.origin,
         &data,
     )
@@ -211,6 +225,22 @@ mod tests {
         let mut p5 = b"P5\n2 2\n255\n".to_vec();
         p5.extend([0, 128, 255, 255]);
         assert_eq!(from_pgm(&p5, PLACE).unwrap(), g);
+    }
+
+    /// Narrowed to `f32` on the way through the decoder, 0.005 m would come out under the finest
+    /// cell a session takes.
+    #[test]
+    fn a_resolution_is_kept_as_given() {
+        let fine = Placement {
+            resolution_m: 0.005,
+            origin: (0.0, 0.0),
+        };
+        let pgm = from_pgm(b"P2\n1 1\n255\n255\n", fine).unwrap();
+        let json = br#"{"width":1,"height":1,"resolution":0.005,"origin":[0,0],"data":[0]}"#;
+        for g in [pgm, from_json(json).unwrap()] {
+            assert_eq!(g.res, 0.005);
+            assert!(g.res >= crate::backend::MIN_RES_M);
+        }
     }
 
     #[test]
