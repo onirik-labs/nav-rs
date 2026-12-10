@@ -628,7 +628,8 @@ class NavLink:
         spot where the long base cannot spin, RPP asked the same turn every tick, the guard held
         it (`turn_blocked`) and MPPI, which could back out, never got a step (Go2-W live takes:
         pinned beside a box for 60 s and more, in 4 of 4). Refused here, the agent reads why and
-        drives out straight first (`move_straight`)."""
+        drives out straight first (`move_straight`). The crate now keeps such an opening with MPPI,
+        which arcs out by itself; the refusal stays, so the agent still hears why and chooses."""
         if self.p.controller != "mppi":
             return None
         pts = np.asarray(path, dtype=float).reshape(-1, 2)

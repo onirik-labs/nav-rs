@@ -299,7 +299,14 @@ impl Controller for MppiFollower {
         }
         if self.opening {
             self.rpp.set_prev(self.prev);
-            if self.rpp.would_align(pose, path) {
+            // As in `hands_over`: a turn the guard would refuse is not handed over. RPP would
+            // sit on it, held, for as long as the path stands; MPPI's own arcs may still get out.
+            // The guard judges a box's turn only (a circle turning sweeps nothing new).
+            let clear = |me: &mut Self| {
+                let a = me.rpp.carrot_bearing(pose, path);
+                footprint.is_circle() || crop.is_none_or(|c| turn_clear(&footprint, c, pose, a, a))
+            };
+            if self.rpp.would_align(pose, path) && clear(self) {
                 // A path that opens with a turn in place: RPP's, where the planner checked it
                 // (`plan_turning`), as Nav2's rotation shim hands it over. Driven on, MPPI would
                 // carry its speed on towards an obstacle just ahead and wedge there, every arc and
@@ -680,6 +687,45 @@ mod tests {
             pose = b.step(pose, s.cmd, DT);
         }
         panic!("never aligned");
+    }
+
+    /// A path behind a rectangular base: its opening turn in place is RPP's where the turn sweeps
+    /// clear, and MPPI's where a box just off the nose would catch a front corner (the guard
+    /// would hold RPP's turn there for as long as the path stands).
+    #[test]
+    fn an_opening_turn_the_guard_would_refuse_is_not_handed_to_rpp() {
+        let b = base();
+        let path = [(0.0, 0.0), (-2.0, 0.0)];
+        let first = |boxes: &[(f64, f64, f64, f64)]| {
+            let crop = crop_with(boxes);
+            let mut f = MppiFollower::new(exact(), FollowParams::default());
+            f.step(
+                &b,
+                &ControlInput {
+                    pose: Pose2::default(),
+                    path: &path,
+                    goal_yaw: std::f64::consts::PI,
+                    crop: Some(&crop),
+                    movers: &[],
+                    dt: DT,
+                    footprint: crate::footprint::REFERENCE_BOX,
+                },
+            )
+        };
+        // Clear of the outline at rest (front edge 0.35 m), inside the corners' 0.47 m sweep.
+        let tight = (0.38, -0.1, 0.5, 0.1);
+        assert!(
+            crate::footprint::REFERENCE_BOX
+                .first_hit(&crop_with(&[tight]), 0.0, 0.0, 0.0)
+                .is_none()
+        );
+        let open = first(&[(1.5, -0.1, 1.7, 0.1)]);
+        assert_eq!(open.samples, 0, "RPP's opening turn: {open:?}");
+        let held = first(&[tight]);
+        assert!(
+            held.samples > 0,
+            "MPPI's, not a turn the guard holds: {held:?}"
+        );
     }
 
     /// RPP's opening turn reports its target; once MPPI's own rollouts drive, a turn target
