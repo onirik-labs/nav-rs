@@ -47,7 +47,7 @@ def bare_link():
     link.loc = object()
     link.loc_state, link.since_confirmed = "ok", 0
     link.loc_status, link.last_correction = {}, {"dx": 0.0, "dy": 0.0, "dyaw_deg": 0.0, "at_s": None}
-    link.held_for_loc, link.turn_target, link.ticks, link.goal_rev0 = False, None, 0, 0
+    link.held_for_loc, link.turn_target, link.ticks, link.goal_rev0, link.tick_rev = False, None, 0, 0, 0
     link.speed, link.est, link.crop, link.crop_seq = [], (0.0, 0.0, 0.0), None, 0
     link.integrated = []
     link.script = []

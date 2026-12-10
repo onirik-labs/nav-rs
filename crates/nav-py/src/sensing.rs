@@ -32,7 +32,8 @@ fn points_out<'py>(py: Python<'py>, pts: &[[f64; 2]]) -> Bound<'py, PyArray2<f64
 }
 
 /// Ranges from one point, counter-clockwise from `angle_min`, one every `angle_step` radians. A
-/// range that is not finite, or at or past `max_range`, is a ray that hit nothing.
+/// range of `inf`, or at or past `max_range`, is a ray that hit nothing; NaN or a negative range
+/// is an invalid reading, which a `Mapper` neither marks nor clears (REP 117).
 #[pyclass(frozen, module = "nav_rs")]
 pub struct RangeScan {
     pub(crate) scan: RsRangeScan,

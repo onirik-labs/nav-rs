@@ -122,7 +122,10 @@ def diff_drive_dead_reckon(ticks: Sequence[tuple[int, int]], radius: float, trac
 
 @dataclass
 class ScanNoise:
-    """Gaussian range noise, dropouts (no return) and the cutoff, from one seeded generator."""
+    """Gaussian range noise, dropouts and the cutoff, from one seeded generator. A dropout is an
+    invalid reading (NaN, REP 117), which the mapper neither marks nor clears; a ray that hit
+    nothing within the range is `inf` (no return). A dropout as `inf` cleared out to the range
+    through the wall it should have hit, and hollowed solid boxes in the map."""
 
     seed: int = 0
     sigma: float = 0.01
@@ -138,7 +141,8 @@ class ScanNoise:
         noise = self.rng.normal(0.0, self.sigma, n) if self.sigma > 0 else np.zeros(n)
         drop = self.rng.random(n) < self.dropout
         r = r + noise
-        r[drop | ~np.isfinite(r) | (r >= self.max_range) | (r <= 0.0)] = np.inf
+        r[~np.isfinite(r) | (r >= self.max_range)] = np.inf
+        r[drop | (r <= 0.0)] = np.nan
         return r
 
 

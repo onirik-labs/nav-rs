@@ -15,7 +15,8 @@ use crate::{Grid, Pose2};
 pub struct RangeScan {
     pub angle_min_rad: f64,
     pub angle_step_rad: f64,
-    /// Metres; not finite or `>= max_range_m`: nothing was hit.
+    /// Metres. `+inf` or `>= max_range_m`: nothing was hit (no return). NaN or negative
+    /// (`-inf` included): an invalid reading, which neither marks nor clears (REP 117).
     pub ranges_m: Vec<f64>,
     pub max_range_m: f64,
 }
@@ -29,6 +30,11 @@ impl RangeScan {
     /// Whether `r` is a return: finite and short of the range.
     fn hit(&self, r: f64) -> bool {
         r.is_finite() && r < self.max_range_m && r >= 0.0
+    }
+
+    /// Whether `r` is an invalid reading: NaN or negative. Neither a return nor "no return".
+    fn invalid(r: f64) -> bool {
+        r.is_nan() || r < 0.0
     }
 
     /// The hits, in the sensor's frame.
@@ -63,7 +69,8 @@ pub struct MapperParams {
     pub miss_logit: i8,
     /// Cells stay within `+-clamp_logit`: lower, the map changes its mind sooner.
     pub clamp_logit: i8,
-    /// A ray that hit nothing clears the cells out to the range.
+    /// A ray that hit nothing (`+inf` or past the range) clears the cells out to the range.
+    /// An invalid ray (NaN, negative) never does.
     pub clear_no_return: bool,
     /// Keep the sensor inside the middle half of the grid, moving the window in whole cells.
     pub rolling: bool,
@@ -191,6 +198,9 @@ impl Mapper {
             dx.hypot(dy) + g.res
         };
         for (i, &r) in scan.ranges_m.iter().enumerate() {
+            if RangeScan::invalid(r) {
+                continue;
+            }
             let hit = scan.hit(r);
             if !hit && !self.params.clear_no_return {
                 continue;
@@ -443,6 +453,26 @@ mod tests {
         let mut m = Mapper::new(-3.0, -3.0, 0.05, 120, 120, p).unwrap();
         assert_eq!(m.integrate(Pose2::IDENTITY, &empty), 0);
         assert!(m.map().data.iter().all(|&c| c == GRID_UNKNOWN));
+    }
+
+    #[test]
+    fn an_invalid_ray_clears_nothing() {
+        // REP 117: NaN is an invalid reading, -inf (or any negative range) too close to measure;
+        // only +inf or a range at or past the maximum is "no return". An invalid ray cleared out
+        // to the range as if nothing were there, through the wall it should have hit.
+        for bad in [f64::NAN, f64::NEG_INFINITY, -1.0] {
+            let mut m = Mapper::new(-3.0, -3.0, 0.05, 120, 120, MapperParams::default()).unwrap();
+            assert_eq!(m.integrate(Pose2::IDENTITY, &ring(8, bad, 2.0)), 0, "{bad}");
+            assert!(m.map().data.iter().all(|&c| c == GRID_UNKNOWN), "{bad}");
+        }
+        // A seen wall stays seen through invalid readings at it.
+        let mut m = Mapper::new(-3.0, -3.0, 0.05, 120, 120, MapperParams::default()).unwrap();
+        m.integrate(Pose2::IDENTITY, &ring(8, 1.0, 2.0));
+        let wall = m.map().at_xy(1.0, 0.01);
+        for _ in 0..50 {
+            m.integrate(Pose2::IDENTITY, &ring(8, f64::NAN, 2.0));
+        }
+        assert_eq!(m.map().at_xy(1.0, 0.01), wall);
     }
 
     #[test]
