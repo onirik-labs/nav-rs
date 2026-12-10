@@ -302,15 +302,16 @@ class NavLink:
         read."""
         key = (self.map_rev, self.zone_rev)
         if self._plan_cache is None or self._plan_cache[0] != key:
-            g = self.map()
-            if not self.keepouts:
-                out = g
-            else:
-                d = np.array(g.data, dtype=np.int8, copy=True)
-                paint_discs(d, g.res, g.origin, self.keepouts, self.wall)
-                out = nav_rs.LogitGrid(d, g.res, origin=g.origin)
-            self._plan_cache = (key, out)
+            self._plan_cache = (key, self.walled(self.map()))
         return self._plan_cache[1]
+
+    def walled(self, g):
+        """`g` with the keep-out discs painted in as walls; `g` itself with none."""
+        if not self.keepouts:
+            return g
+        d = np.array(g.data, dtype=np.int8, copy=True)
+        paint_discs(d, g.res, g.origin, self.keepouts, self.wall)
+        return nav_rs.LogitGrid(d, g.res, origin=g.origin)
 
     def compose_start(self, odom: Sequence[float]) -> tuple[float, float, float]:
         """The dead-reckoned pose in the map frame: odometry alone, no scan correction."""
@@ -407,7 +408,8 @@ class NavLink:
             return
         grid = self.plan_grid()
         if req.get("clear_around_m"):
-            grid = nav_rs.clear_around(grid, self.est[0], self.est[1], req["clear_around_m"])
+            # The keep-outs go in after the clearing: a zone is not a speck, no clearing lifts it.
+            grid = self.walled(nav_rs.clear_around(self.map(), self.est[0], self.est[1], req["clear_around_m"]))
         try:
             path = self._plan(grid, self.est, req["goal"])
             self.nav.plan_result(
@@ -758,8 +760,9 @@ class NavLink:
         out = []
         # Each goal moves to the nearest floor where the base can turn in place (up to 0.6 m): only
         # 8.5 of the 31 m2 of the default room let the Go2-W spin, and a frontier goal in a tight
-        # gap was where the live takes wedged. `turnable` says whether one was found.
-        for f in nav_rs.frontiers(self.map(), self.est, clearance=self.clearance, min_cells=min_cells):
+        # gap was where the live takes wedged. `turnable` says whether one was found. Read on the
+        # map with the keep-outs painted in, as every goal check is: no frontier inside a zone.
+        for f in nav_rs.frontiers(self.plan_grid(), self.est, clearance=self.clearance, min_cells=min_cells):
             goal = tuple(f.goal)
             spot = self.turnable_near(goal[0], goal[1], goal[2])
             if spot is not None:

@@ -49,13 +49,18 @@ The five crates share one version.
   or, with `OnBlock::Ask`, waits on a `BlockedReport` answered through `Navigator::resolve`.
   A replan refused with `PlanError::TurnBlocked` while following is no way round, not the goal
   given up; a hold is one run of stops, so time parked between two stops is not time held.
+  A block's crops age against the newest crop, not the clock: crops that stop coming are no new
+  reading, and a confirmed block does not read clear for them. Time blocked before a pause still
+  counts against `NavigatorParams::blocked_budget_s` after the resume.
 - `sim::SimParams::navigator`: the simulator runs through the navigator when set. Unset, the
-  loop is the plain one, tick for tick.
+  loop is the plain one, tick for tick. `Sim::{navigator, report, resolve}` reach it;
+  `Sim::{set_speed_zones, speed_zones}` hold the zones every command is guarded against.
 - `goals`: `check_goal` says why a goal is refused before it is planned (`GoalRefusal`, with the
   nearest free spot); `places` are named poses; `mission` drives goals in sequence with dwell,
   timeout and retries (not of a leg a decision gave up, `AbortReason::GivenUp`).
 - `zones::SpeedZones` and `guard::guard_zoned`: polygons with a top speed that the guard applies
-  to every command.
+  to every command, passed with the keep-outs in `guard::Areas`. No zone's top speed is under
+  `zones::MIN_SPEED_LIMIT_MPS`: a zone nothing may move in is a keep-out.
 - `localize`: a correlative scan matcher that refines a pose against a map, agreement over
   several scans before a correction is adopted, a quality reading and the reason of each refusal.
 - `mapping`: a log-odds occupancy grid built from range scans. A scan whose `max_range_m` is not
@@ -63,7 +68,11 @@ The five crates share one version.
 - `sim`: a range sensor with seeded noise, odometry with slip, a believed pose
   (`Sim::set_correction`) and a true world apart from the mapped one (`Sim::set_truth`).
   `Slip::validate` takes gains in (-1, 1] and noises in 0..=1: past them the believed pose runs
-  off any grid within a tick.
+  off any grid within a tick. A sensor of one ray looks along the heading. `sim::Noise` is the
+  seeded generator they draw from.
+- `sim::Sim::set_keepouts`: discs the planner and the crop round the base read as walls, painted
+  in after the clearing a plan request asks for, so no clearing lifts one. The sensor and
+  `Tick::contact` read the world without them. Not in Python.
 - `explore::next_goals` and `explore::approach_goal`: frontier goals that are never the spot the
   base already stands on.
 - `guard::GuardParams::validate`; `controller::Controller::avoids`.
@@ -94,6 +103,15 @@ The five crates share one version.
 
 - The `explore` example picks its goals with `explore::next_goals`.
 - `nav-mcp` builds `nav-rs` with its `serde` feature, for the places files.
+
+### Fixed
+
+- `nav-mcp`: a map file's resolution is kept as written, not narrowed to `f32`. A 0.005 m map
+  loads; narrowed, it read as finer than the finest cell a session takes and was refused.
+- `nav-mcp`: keep-outs are rules for the stack, not things in the room. The simulated range
+  sensor does not see them, a base inside one is not in contact, and a plan asked again on a map
+  cleared round the base keeps them (`Sim::set_keepouts`). `NavBackend::map` and the evidence
+  image still show them.
 
 ## [0.1.1]
 

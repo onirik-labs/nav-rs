@@ -116,6 +116,15 @@ def test_redact_counts():
     assert text == "The room and the room" and n == 2
 
 
+def test_redact_takes_whole_words_and_its_values_literally():
+    text, n = scrub.redact("planning for Ann, and ann's plan", {"ann": "the guest"})
+    assert text == "planning for the guest, and the guest's plan" and n == 2
+    text, n = scrub.redact("the lab", {"lab": r"room \1 \g<0> \\"})
+    assert text == r"the room \1 \g<0> \\" and n == 1
+    text, n = scrub.redact("at #3. and x#3.y", {"#3.": "the hall"})
+    assert text == "at the hall and xthe hally" and n == 2
+
+
 def test_the_demo_text_passes_the_patterns():
     pats = scrub.patterns()
     hits = []

@@ -125,8 +125,10 @@ pub const LOCALIZE_EVERY: u64 = 4;
 /// The stack's own simulator: a world grid, the base on it, every command guarded.
 pub struct SimBackend {
     params: SimParams,
-    /// The map as loaded, without keep-outs.
-    base: Grid<i8>,
+    /// The map as the stack sees it: the map as loaded with the keep-outs painted in. The sim
+    /// holds the map as loaded and the keep-outs apart ([`Sim::set_keepouts`]): its sensor and
+    /// its contact count read no keep-out, and no clearing round the base lifts one.
+    world: Grid<i8>,
     keepouts: Vec<Circle>,
     sim: Sim,
     /// The costmap of the world with its keep-outs: what `plan` and `first_blocked` read.
@@ -167,7 +169,7 @@ impl SimBackend {
                 v_max: params.limits.v_max,
             },
             params,
-            base: map,
+            world: map,
             keepouts: Vec::new(),
             sim,
             cost,
@@ -185,7 +187,7 @@ impl SimBackend {
         Evidence {
             pose: Some(self.sim.believed()),
             pose_age_s: 0.0,
-            map: Some(self.sim.world()),
+            map: Some(&self.world),
             map_age_s: 0.0,
             keepouts: &self.keepouts,
             zones: None,
@@ -277,7 +279,7 @@ impl NavBackend for SimBackend {
     }
 
     fn map(&self) -> &Grid<i8> {
-        self.sim.world()
+        &self.world
     }
 
     fn clearance_m(&self) -> f64 {
@@ -313,10 +315,11 @@ impl NavBackend for SimBackend {
                  {MAX_KEEPOUT_R_M} m are required"
             ));
         }
-        let mut world = self.base.clone();
+        let mut world = self.sim.world().clone();
         paint_keepouts(&mut world, circles, WALL_LOGIT);
         self.cost = costmap(&world, &self.params.cost);
-        self.sim.set_world(world);
+        self.sim.set_keepouts(circles);
+        self.world = world;
         self.keepouts = circles.to_vec();
         Ok(())
     }
@@ -450,7 +453,7 @@ impl NavBackend for SimBackend {
         let localizer = if localize {
             let params = LocalizeParams::default();
             // Built before anything changes: a refused map leaves the session as it was.
-            let reference = Reference::new(&self.base, &params)
+            let reference = Reference::new(self.sim.world(), &params)
                 .map_err(|e| format!("this map cannot be localised against ({e:?}): {e}"))?;
             Some(Localizer::new(reference, params, correction)?)
         } else {
@@ -540,6 +543,30 @@ mod tests {
             assert!(b.set_keepouts(&[bad]).is_err(), "{bad:?}");
         }
         assert_eq!(b.keepouts(), [fine]);
+    }
+
+    /// A keep-out is a rule the stack keeps, not a thing in the room: the stack's map holds it as
+    /// a wall, but the sensor does not see it and a base inside one touches nothing.
+    #[test]
+    fn a_keepout_is_in_the_stacks_map_and_not_in_the_room() {
+        let mut b = SimBackend::new(room(8.0, 0.05, &[]), at(0.0, 0.0)).unwrap();
+        b.send_goal(at(2.0, 0.0)).unwrap();
+        let over = Circle {
+            x: 0.0,
+            y: 0.0,
+            r: 0.4,
+        };
+        b.set_keepouts(&[over]).unwrap();
+        assert_eq!(b.map().at_xy(0.0, 0.0), Some(WALL_LOGIT));
+        let r = b.step(0.5);
+        assert!(r.ran_s > 0.0, "{r:?}");
+        assert_eq!(r.contacts, 0, "{r:?}");
+        let scan = b.sim.scan();
+        assert!(
+            scan.ranges_m.iter().all(|r| !r.is_finite()),
+            "the empty room returns nothing: {:?}",
+            scan.ranges_m.iter().filter(|r| r.is_finite()).count()
+        );
     }
 
     #[test]

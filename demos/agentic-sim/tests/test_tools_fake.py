@@ -71,9 +71,13 @@ def test_refusal_is_typed_with_a_hint(tmp_path):
     assert out["accepted"] is False
     assert out["refusal"]["reason"] == "occupied"
     assert out["refusal"]["nearest_free"] is not None
+    s.end_record()
     s.log.close()
-    ev = [r for r in logmod.read(tmp_path / "log.jsonl") if r["type"] == "event"]
+    recs = list(logmod.read(tmp_path / "log.jsonl"))
+    ev = [r for r in recs if r["type"] == "event"]
     assert any(e["kind"] == "refusal" for e in ev)
+    end = next(r for r in recs if r["type"] == "end")
+    assert end["counters"]["refusals"] == sum(e["kind"] == "refusal" for e in ev) == 1
 
 
 def test_places_mission_and_zone(tmp_path):
@@ -96,6 +100,23 @@ def test_places_mission_and_zone(tmp_path):
     assert out["stopped_because"] == "mission_done"
     assert limited > 0
     assert j(tb.call("mission_status"))["phase"] == "done"
+
+
+def test_a_sweep_that_turns_the_base_waits_for_the_mission(tmp_path):
+    """On a fixed camera the sweep turns the base. A mission dwelling between legs holds no goal,
+    but its next leg would cut the turn short: the sweep is refused, as move_straight is."""
+    tb, s = box(tmp_path)
+    assert not s.spec.has_pan
+    r = tb.call("mission_start", {"legs": [{"x": -1.5, "y": -2.0, "dwell_s": 30.0}, {"x": -1.0, "y": -2.0}]})
+    assert r.ok, r.text
+    for _ in range(5):
+        tb.call("step_sim", {"seconds": 2.0})
+        if j(tb.call("mission_status"))["phase"] == "dwelling":
+            break
+    assert j(tb.call("mission_status"))["phase"] == "dwelling"
+    r = tb.call("camera_sweep", {"views": 2})
+    assert not r.ok and "mission_cancel" in r.text, r.text
+    assert j(tb.call("mission_status"))["phase"] == "dwelling"
 
 
 def test_camera_budget_and_images(tmp_path):
@@ -139,6 +160,8 @@ def test_every_tool_answers(tmp_path):
     for name in tools.tool_names():
         r = tb.call(name, args.get(name, {}))
         assert isinstance(r.text, str) and r.text, name
+        # `Toolbox.call` turns an exception into a reply: that reply is the failure looked for.
+        assert not r.text.startswith("internal error"), r.text
     s.log.close()
     assert logmod.validate(list(logmod.read(tmp_path / "log.jsonl"))) == []
 
@@ -155,6 +178,28 @@ def test_scripted_run_over_fakes(tmp_path):
     # the fakes inject no events: every beat but the barrier, its report and the slip is there
     assert problems == ["the barrier was never dropped", "no blocked report was raised", "the slip never fired"]
     assert out.failed_calls.count("nav_goto_pose") == 1  # the refused one only
+
+
+def test_settle_ends_on_a_step_that_runs_no_time(tmp_path):
+    """`settle` returns once a step runs no time: at the session's time cap, and when less than a
+    tick is left to ask for. A loop that waited for the goal would call step_sim for ever."""
+    for case, limit_s, why in (("cap", 60.0, "sim_time_cap"), ("short", 1.01, None)):
+        tb, s = box(tmp_path / case)
+        if case == "cap":
+            s.cfg.max_sim_s = s.t + 3.0
+        steps = []
+        call = tb.call
+
+        def counted(name, args, call=call, steps=steps):
+            if name == "step_sim":
+                steps.append(args)
+                assert len(steps) < 50, "settle spins"
+            return call(name, args)
+
+        tb.call = counted
+        assert tb.call("nav_goto_pose", {"x": 2.0, "y": 2.0}).ok  # farther than either limit drives
+        assert script.Driver(tb).settle(limit_s) == why, case
+        assert len(steps) <= 3, (case, steps)
 
 
 @pytest.mark.parametrize("bad", [{"seconds": -1}, {"seconds": 1e9}, {"seconds": "x"}])

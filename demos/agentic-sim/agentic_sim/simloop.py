@@ -247,6 +247,8 @@ class Session:
                                        for p in self.nav.place_list()}})
 
     def event(self, kind: str, data: dict[str, Any]) -> None:
+        if kind == "refusal":
+            self.counters["refusals"] += 1
         if self.log is not None:
             self.log.write({"type": "event", "t": self.t, "kind": kind, "data": data})
 

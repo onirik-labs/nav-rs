@@ -652,6 +652,9 @@ class Toolbox:
         else:
             if self.nav.status()["holds_goal"]:
                 raise ToolError("a goal is held: cancel it before a sweep turns the base")
+            if self.nav.mission_running():
+                # Dwelling between legs holds no goal, but the next leg would cut the turn short.
+                raise ToolError("a mission is running: mission_cancel first, then start it again after the sweep")
             yaw0 = self.nav.est[2]
             for h in headings:
                 target = wrap(yaw0 + math.radians(h))

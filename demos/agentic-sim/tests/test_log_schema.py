@@ -51,6 +51,19 @@ def test_round_trip_rounds_and_validates(tmp_path):
     assert (logmod.decode_grid(m["data"], m["w"], m["h"]) == grid).all()
 
 
+def test_a_tool_record_is_on_disk_for_the_agent_at_once(tmp_path):
+    """The agent, another process, reads the last tool `seq` from the file for its transcript: a
+    tool record does not wait in the writer's buffer for `flush_every` lines."""
+    from agentic_sim import agent
+
+    w = logmod.LogWriter(tmp_path / "log.jsonl")
+    w.write(HEADER)
+    w.write(tick(0, 0.05))
+    w.write(tool(7, 0.05))
+    assert agent.last_tool_seq(tmp_path)() == 7
+    w.close()
+
+
 def test_writer_refuses_unknown_types_and_missing_fields(tmp_path):
     w = logmod.LogWriter(tmp_path / "log.jsonl")
     with pytest.raises(ValueError):
