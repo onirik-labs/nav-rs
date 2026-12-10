@@ -52,6 +52,39 @@ Dependencies run one way: `nav-core` <- `nav-rs`, `nav-odometry`; `nav-py` and `
 those and nothing depends on them. `nav-rs` pulls no async runtime, no I/O and nothing but
 `nav-core` (and `serde` when enabled).
 
+## Boundary with a SLAM backend
+
+nav-rs decides where the base goes and how it gets there safely. A SLAM backend (today
+kornia-slam, later slam-rs) decides where the base is and in which frame. The two meet at one
+contract:
+
+- **In from the SLAM backend:** the pose in the map frame (`Pose2`), at the control rate or
+  faster, with its age. A jump in the map frame (a loop closure, a relocalisation) arrives as a
+  new pose, not as an edit of past ones.
+- **In from the host:** range scans (`RangeScan`) for `mapping::Mapper`, which builds the
+  occupancy grid (`Grid<i8>`) at the pose the backend gives. The costmap, planner, controllers
+  and guard read only that grid and that pose.
+- **Out:** twists (through the guard) and navigation state. nav-rs never writes back to the
+  backend.
+
+The SLAM backend owns, and nav-rs does not implement:
+
+- the global pose graph, loop closure and its consistency checks;
+- visual or visual-inertial odometry and IMU fusion;
+- relocalisation without a prior pose, and the transform between the map and the world frame.
+
+nav-rs keeps its own estimation for bases that have only wheels and a 2D range sensor, and for
+`sim`:
+
+- `nav-odometry` integrates wheel ticks and a gyro;
+- `localize` corrects that odometry by matching scans against the map near a prior pose;
+- `mapping::Mapper` builds the grid.
+
+On a base that runs a SLAM backend, `localize` is turned off: the backend's pose is the only
+estimate, and nothing in nav-rs corrects it a second time. `Mapper` stays, fed with the
+backend's pose. A grid published by the backend itself is an option for later; it can be passed
+in as the costmap's input like any other grid.
+
 ## Feature flags (`nav-rs`)
 
 | Feature | Default | Effect |

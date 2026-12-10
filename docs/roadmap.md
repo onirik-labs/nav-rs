@@ -27,7 +27,6 @@ See `docs/learned-navigation.md` for where these plug in.
 
 - Several bases in one world.
 - Latency models.
-- Localisation without a prior pose.
 
 ## Packaging
 
