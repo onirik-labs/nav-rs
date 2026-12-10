@@ -26,6 +26,7 @@ from .tools import Toolbox
 
 PLACE_NAMES = ("alpha", "bravo", "charlie")
 STEP_S = 10.0
+BACK_UP_M = 0.4  # the blocked report's hint: 0.3 to 0.6 m back when there is no room to turn
 FIRST_LEG_M = 2.5  # > EventParams.min_driven_m + min_path_left_m (0.8 + 1.5)
 
 
@@ -79,11 +80,18 @@ class Driver:
             data.setdefault("error", r.text)
         return data
 
-    def settle(self, limit_s: float) -> Optional[str]:
+    def settle(self, limit_s: float, legs: Optional[list[dict[str, Any]]] = None,
+               goal: Optional[dict[str, float]] = None) -> Optional[str]:
         """Step until the goal or mission ends, resolving blocked reports (reroute when offered,
-        else wait once, then abandon); the last stop reason. A step that runs no time (the sim
+        else wait, again each time the report comes back when the wait runs out, else abandon;
+        the navigator gives up by itself past its blocked budget); the last stop reason.
+
+        A report with no room to turn in place (its `hint`) is answered once as the hint says:
+        the mission cancelled (or the goal abandoned), `BACK_UP_M` straight back, then the
+        mission's `legs` from the leg it was on (or the `goal`) sent again. Waiting there never
+        ends: the guard holds the turn every next move opens with. A step that runs no time (the sim
         time cap reached, or less than a tick left to ask for) ends it too."""
-        ran, why, waited = 0.0, None, False
+        ran, why, backed = 0.0, None, False
         while ran < limit_s:
             r = self.call("step_sim", seconds=min(STEP_S, limit_s - ran))
             dt = r.get("ran_s", STEP_S)
@@ -96,13 +104,19 @@ class Driver:
             if why == "blocked":
                 self.out.blocked_seen += 1
                 b = self.call("nav_blocked")
+                if b.get("blocked") and b.get("hint") and not backed and (legs or goal):
+                    backed = True
+                    self.back_up_and_resend(b, legs, goal)
+                    continue
                 if b.get("blocked"):
                     feasible = {o["choice"]: o for o in b["options"] if o["feasible"]}
-                    # reroute if offered; else wait once, then give the goal up
+                    # reroute if offered; else wait (a barrier is lifted in time); else give up.
+                    # Abandoning after one wait failed the mission whenever a barrier left no
+                    # way round: the wait's re-issued report is raised now, it was not before.
                     if "reroute" in feasible:
                         choice = "reroute"
-                    elif "wait" in feasible and not waited:
-                        choice, waited = "wait", True
+                    elif "wait" in feasible:
+                        choice = "wait"
                     else:
                         choice = "abandon"
                     self.call("narrate", text=f"blocked by {b['cause']}, choosing {choice}")
@@ -111,6 +125,21 @@ class Driver:
             if why and (why.startswith("goal_") or why.startswith("mission_")):
                 return why
         return why
+
+    def back_up_and_resend(self, b: dict[str, Any], legs: Optional[list[dict[str, Any]]],
+                           goal: Optional[dict[str, float]]) -> None:
+        self.call("narrate", text="no room to turn here: backing up, then on again")
+        leg = (self.call("mission_status").get("leg") or 0) if legs else None
+        # the report is answered (abandon) before the mission is cancelled: every report raised
+        # is resolved, and the base holds no goal to back up with
+        self.call("resolve_blocked", seq=b["seq"], choice="abandon")
+        if legs and self.call("mission_status").get("phase") not in ("done", "failed", "canceled"):
+            self.call("mission_cancel")
+        self.call("move_straight", distance_m=-BACK_UP_M)
+        if legs:
+            self.call("mission_start", legs=legs[leg:])
+        else:
+            self.call("nav_goto_pose", **goal)
 
     def state(self) -> dict[str, Any]:
         return self.call("robot_state")
@@ -191,9 +220,9 @@ def run_script(tb: Toolbox, start: tuple[float, float, float], bad: tuple[float,
         d.call("speed_zones_set", zones=[{"polygon": [[x0 - h, y0 - h], [x0 + h, y0 - h], [x0 + h, y0 + h], [x0 - h, y0 + h]],
                                           "v_max": 0.15}])
         d.call("narrate", text="slow zone round the first place, then the two-leg mission")
-        d.call("mission_start", legs=[{"place": d.out.places[0], "dwell_s": 2.0},
-                                      {"place": d.out.places[1], "dwell_s": 2.0}])
-        d.settle(150.0)
+        legs = [{"place": d.out.places[0], "dwell_s": 2.0}, {"place": d.out.places[1], "dwell_s": 2.0}]
+        d.call("mission_start", legs=legs)
+        d.settle(150.0, legs=legs)
         d.out.mission = d.call("mission_status").get("phase")
         d.call("localization_status")
     res = d.call("nav_goto_pose", x=bad[0], y=bad[1])
@@ -209,8 +238,9 @@ def run_script(tb: Toolbox, start: tuple[float, float, float], bad: tuple[float,
     else:
         d.settle(60.0)
     d.call("narrate", text="going back to the start")
-    if d.call("nav_goto_pose", x=start[0], y=start[1], yaw_deg=math.degrees(start[2])).get("accepted"):
-        d.settle(90.0)
+    home = {"x": start[0], "y": start[1], "yaw_deg": math.degrees(start[2])}
+    if d.call("nav_goto_pose", **home).get("accepted"):
+        d.settle(90.0, goal=home)
     p = d.state().get("pose") or {}
     if p:
         d.out.home_m = math.hypot(p["x"] - start[0], p["y"] - start[1])

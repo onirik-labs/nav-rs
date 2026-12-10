@@ -277,6 +277,9 @@ class NavLink:
         self.odom = (0.0, 0.0, 0.0)
         self.est = self.start
         self.goal_rev0 = 0
+        # The path revision at the end of the last tick: a reroute adopted between ticks (a
+        # resolved blocked report) is a replan too, seen on the next tick.
+        self.tick_rev = 0
         self.turn_target: Optional[float] = None
         # A straight move (`start_straight`): the start pose and the signed distance along its heading.
         self.straight: Optional[tuple[float, float, float, float]] = None
@@ -482,7 +485,7 @@ class NavLink:
         # A blocked navigator issues a fresh report (seq + 1) when a `wait` runs out, still
         # blocked: that is raised as well, not only the change into `blocked`.
         seq_before = self._report_seq()
-        rev0 = self.nav.path_revision
+        rev0 = self.tick_rev
         if scan is not None:
             self.localise(scan_points if scan_points is not None else scan.points(), odom, t)
             self.est = self.estimate(odom)
@@ -512,7 +515,7 @@ class NavLink:
         self.nav.judged(g.verdict, g.reason, t)
         mission = self._mission_tick(t)
         self.ticks += 1
-        rev = self.nav.path_revision
+        rev = self.tick_rev = self.nav.path_revision
         cap = self.speed.limit_at(self.est[0], self.est[1]) if len(self.speed) else None
         state = self.nav.state
         return TickOut(
