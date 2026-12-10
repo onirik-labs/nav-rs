@@ -176,6 +176,24 @@ def test_a_way_shut_raises_a_blocked_report_and_abandon_ends_it(nav_rs):
     assert (link.status()["state"], link.status()["abort_reason"]) == ("aborted", "given_up")
 
 
+def test_a_report_reissued_after_a_wait_is_raised_again(nav_rs):
+    # When a `wait` runs out, the navigator stays blocked and issues a fresh report (seq + 1).
+    # The tick must flag it, or the agent, waiting on `blocked`, never hears of it.
+    s, phys, link = session(nav_rs)
+    link.send_goal((-2.5, -0.9, math.pi / 2), s.t)
+    drive(s, 1.5)
+    phys.drop_prop("barrier", -2.0, -1.0, 0.0, length=4.0)  # wall to wall across the room
+    r, _ = drive(s, 60.0)
+    assert r.stopped_because == "blocked", (r, link.status())
+    seq = link.report()["seq"]
+    link.resolve(seq, "wait", s.t)
+    r, seen = drive(s, 30.0)
+    assert r.stopped_because == "blocked", (r, link.status())
+    assert seen[-1].state == "blocked" and seen[-1].blocked_raised
+    assert link.report()["seq"] == seq + 1
+    assert sum(o.blocked_raised for o in seen) == 1
+
+
 def test_places_and_a_two_leg_mission(nav_rs):
     s, _, link = session(nav_rs)
     link.place_set("box", (-2.5, -1.0, math.pi / 2))
