@@ -1,8 +1,8 @@
 # Agentic simulation demo
 
-[![A wheeled quadruped exploring a scanned office, with the agent's narrated line below and the live map inset](../../docs/media/agentic-go2w.gif)](../../docs/media/agentic-go2w.mp4)
+[![A wheeled quadruped exploring a scanned office, with the agent's narrated line below and the live map inset](https://github.com/user-attachments/assets/512aa822-e04f-4218-b01c-28a8c3ba212f)](https://github.com/user-attachments/assets/495b3e0f-ba2a-4d89-8d06-533c2d243b92)
 
-*Highlights of one live take; [full video](../../docs/media/agentic-go2w.mp4) and
+*Highlights of one live take; [full video](https://github.com/user-attachments/assets/495b3e0f-ba2a-4d89-8d06-533c2d243b92) and
 [transcript](../../docs/media/agentic-go2w.transcript.jsonl). How they were made:
 [below](#how-the-committed-media-were-made).*
 
@@ -190,13 +190,18 @@ tokens the check saw. The count of replacements goes into the run's `media.json`
 
 ### How the committed media were made
 
-`docs/media/agentic-go2w.{mp4,gif,transcript.jsonl}` come from one unedited live take: seed 7,
+The video, the GIF and `docs/media/agentic-go2w.transcript.jsonl` come from one unedited live take: seed 7,
 the default scene, the Go2-W, `claude-opus-5-5` driving through `agent.py`
 (`just demo-run-go2w`), then `just demo-render RUN`. Nothing in the take was scripted beyond the
 brief and the event engine (barrier drop, wheel slip, barrier lift). The scrub check found no hit
 and made no redaction. The GIF captions are the agent's own narrated lines. The committed
 transcript is the agent's messages and tool calls, each call with the reply the stack gave (from
 the run log); thinking, token usage and cost are left out.
+
+The video and the GIF are not in git: they are hosted as attachments on the repository (the links
+above). `just demo-render RUN` still writes both to `docs/media`, which git ignores for them. The
+hosted video is that render re-encoded to 9.1 MB (two-pass H.264 at 920 kb/s, same 960x540 and
+30 fps) to fit the 10 MB attachment cap.
 
 Budgets: the MP4 is at most 12 MB (two-pass H.264). The GIF is at most 8 MB: a highlights cut of
 four 4 s beats, fitted by a fixed ladder (fps, then width, then colours, then a shorter explore

@@ -4,3 +4,7 @@ __pycache__/
 .pytest_cache/
 *.so
 *.egg-info/
+
+# The agentic demo video and GIF are hosted as GitHub attachments (links in the READMEs), not in git.
+docs/media/agentic-go2w.mp4
+docs/media/agentic-go2w.gif
