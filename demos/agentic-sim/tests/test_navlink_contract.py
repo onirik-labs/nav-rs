@@ -415,18 +415,19 @@ def pocket_session(nav_rs):
 
 
 def test_a_path_opening_with_a_turn_the_guard_holds_is_refused_and_backing_up_frees_it(nav_rs):
-    """Nose in a pocket, a goal behind: the path opens with a turn in place that MPPI hands to
-    RPP and the guard holds every tick. Sent anyway, the base never moves (the live wedge); the
-    refusal says so first, and a straight move back to open floor lets the same goal through."""
+    """Nose in a pocket, a goal behind: the path opens with a turn in place the guard would hold.
+    The refusal says so; sent anyway, MPPI keeps the opening (the guard would refuse RPP's turn,
+    so it is not handed over) and arcs out on its own, where the turn was once held for good
+    (the live wedge). A straight move back to open floor lets the same goal through unrefused."""
     s, phys, link = pocket_session(nav_rs)
     goal = (0.0, -0.6, math.pi / 2)
     assert not link.can_spin_at(link.est)
     assert link.refusal(goal)["reason"] == "turn_blocked"
     link.send_goal(goal, s.t)
-    r = s.run(10.0, s.step_reasons(True, False))
-    assert link.status()["state"] == "blocked" and r.contacts == 0
-    assert phys.true_pose()[1] == pytest.approx(0.55, abs=0.02)
-    link.cancel()
+    r = s.run(30.0, s.step_reasons(True, False))
+    assert r.stopped_because == "goal_succeeded" and r.contacts == 0
+
+    s, phys, link = pocket_session(nav_rs)
     link.start_straight(-1.0)
     r = s.run(12.0, lambda _s, out: "done" if link.straight_done() else ("held" if out.verdict == "stopped" else None))
     link.stop_straight()

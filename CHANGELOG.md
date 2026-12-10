@@ -112,6 +112,12 @@ The five crates share one version.
   sensor does not see them, a base inside one is not in contact, and a plan asked again on a map
   cleared round the base keeps them (`Sim::set_keepouts`). `NavBackend::map` and the evidence
   image still show them.
+- `mapping`: an invalid ray (NaN or a negative range, REP 117) is skipped: it neither marks nor
+  clears a cell.
+- `MppiFollower`: a path's opening turn in place goes to RPP only where the guard would let a
+  boxed footprint turn (`turn_clear`), as `hands_over` already did mid-path. From a spot with no
+  room to spin, RPP asked the same turn every tick and the guard held it for as long as the path
+  stood; MPPI now keeps the opening and arcs out.
 
 ## [0.1.1]
 
