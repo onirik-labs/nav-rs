@@ -319,10 +319,27 @@ def wheel_cylinder(lo: np.ndarray, hi: np.ndarray, axis: int = 1) -> tuple[float
     return float(max(ext[other]) / 2.0), float(ext[axis] / 2.0)
 
 
+def quat_rotate(q: Iterable[float], v: Iterable[float]) -> np.ndarray:
+    """`v` turned by the quaternion `q`, MuJoCo's order (w, x, y, z), normalised first as MuJoCo
+    does."""
+    q = np.asarray(list(q), dtype=float)
+    q = q / np.linalg.norm(q)
+    w, u = q[0], q[1:]
+    v = np.asarray(list(v), dtype=float)
+    return v + 2.0 * w * np.cross(u, v) + 2.0 * np.cross(u, np.cross(u, v))
+
+
 def edit_wheeled_quadruped(xml_text: str, mesh_dir: Optional[Path | str], wheel_r: float, wheel_hw: float,
-                           base_body: str = "base_link", camera_pos: str = "0.33 0 0.05", fovy: float = 80.0) -> ET.Element:
+                           base_body: str = "base_link", camera_pos: str = "0.33 0 0.05", fovy: float = 80.0,
+                           wheel_centre: Iterable[float] = (0.0, 0.0, 0.0)) -> ET.Element:
     """Swap each wheel body's collision mesh for a cylinder about y (smooth rolling) and add a
-    camera `front_cam` looking along +x. Mesh files are made absolute against `mesh_dir`."""
+    camera `front_cam` looking along +x. Mesh files are made absolute against `mesh_dir`.
+
+    `wheel_centre` is the centre of the wheel in its mesh's own frame (the middle of the mesh's
+    bounding box). The cylinder goes where the mesh drew it: at the geom's position plus that
+    centre turned by the geom's `quat`. A wheel mesh modelled off its origin (the Go2-W's sits 5 cm
+    along its axis, outboard once turned) otherwise rolls on a cylinder inside the picture."""
+    centre = np.asarray(list(wheel_centre), dtype=float)
     root = ET.fromstring(xml_text)
     comp = root.find("compiler")
     if comp is not None and mesh_dir is not None:
@@ -348,6 +365,11 @@ def edit_wheeled_quadruped(xml_text: str, mesh_dir: Optional[Path | str], wheel_
                     vis.attrib.pop(a, None)
                 b.insert(list(b).index(g), vis)
                 pictures.append(vis)
+            if centre.any():
+                if any(g.get(a) is not None for a in ("euler", "axisangle", "xyaxes", "zaxis")):
+                    raise ValueError(f"wheel geom in {b.get('name')!r}: only a quat turns a mesh off its centre here")
+                pos = np.array([float(x) for x in g.get("pos", "0 0 0").split()], dtype=float)
+                g.set("pos", fmt(*(pos + quat_rotate([float(x) for x in g.get("quat", "1 0 0 0").split()], centre))))
             for a in ("mesh", "type", "quat", "euler", "axisangle", "xyaxes", "zaxis"):
                 g.attrib.pop(a, None)
             g.set("type", "cylinder")

@@ -139,3 +139,29 @@ def test_slip_correction_measures_the_gap_to_dead_reckoning():
              for t in ticks_of(recs)]
     m, deg = script.slip_correction(ticks, 20.0, 15.0)
     assert deg == pytest.approx(math.degrees(0.1), rel=1e-6) and m == pytest.approx(0.0, abs=1e-9)
+
+
+def test_a_goal_refused_for_no_room_to_turn_is_sent_again_after_backing_up():
+    """Going home from a pocket: the goal is refused (`turn_blocked`), the driver backs up
+    `BACK_UP_M` and sends it once more; any other refusal is not retried."""
+    from agentic_sim.script import BACK_UP_M, Driver
+
+    def driver(replies):
+        d, sent = Driver(None), []
+
+        def call(tool, /, **args):
+            sent.append((tool, args))
+            return replies.pop(0) if tool == "nav_goto_pose" else {}
+
+        d.call = call
+        return d, sent
+
+    home = {"x": 1.0, "y": 2.0, "yaw_deg": 90.0}
+    d, sent = driver([{"accepted": False, "refusal": {"reason": "turn_blocked"}}, {"accepted": True}])
+    assert d.goto(home)
+    assert [t for t, _ in sent if t != "narrate"] == ["nav_goto_pose", "move_straight", "nav_goto_pose"]
+    assert ("move_straight", {"distance_m": -BACK_UP_M}) in sent and sent[-1] == ("nav_goto_pose", home)
+
+    d, sent = driver([{"accepted": False, "refusal": {"reason": "occupied"}}])
+    assert not d.goto(home)
+    assert [t for t, _ in sent] == ["nav_goto_pose"]

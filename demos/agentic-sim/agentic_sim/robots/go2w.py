@@ -86,11 +86,14 @@ class Go2w:
 
     def build_xml(self, world_xml: Optional[str], vendor_xml: str, vendor_dir: Optional[Path] = None,
                   wheel_mesh: Optional[Path] = None) -> str:
+        centre = (0.0, 0.0, 0.0)
         if wheel_mesh is not None and Path(wheel_mesh).exists():
             lo, hi = mjcf.stl_bbox(wheel_mesh)
             self.p.wheel_r, self.p.wheel_hw = mjcf.wheel_cylinder(lo, hi, axis=1)
             self.spec.wheel_radius = self.p.wheel_r
-        root = mjcf.edit_wheeled_quadruped(vendor_xml, vendor_dir, self.p.wheel_r, self.p.wheel_hw, self.p.base_body)
+            centre = tuple((lo + hi) / 2.0)  # the vendor's wheel sits 5 cm along its axis
+        root = mjcf.edit_wheeled_quadruped(vendor_xml, vendor_dir, self.p.wheel_r, self.p.wheel_hw, self.p.base_body,
+                                           wheel_centre=centre)
         if world_xml:
             mjcf.add_world(root, world_xml)
         return mjcf.to_text(root)
