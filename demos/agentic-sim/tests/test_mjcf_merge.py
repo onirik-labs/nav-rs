@@ -122,6 +122,28 @@ def test_wheeled_quadruped_edit(tmp_path):
         mjcf.edit_wheeled_quadruped(QUAD, tmp_path, 0.09, 0.03, base_body="trunk")
 
 
+def test_a_wheel_cylinder_sits_where_its_mesh_was_drawn(tmp_path):
+    """A wheel mesh modelled 5 cm along its axis from its origin: the cylinder goes to the mesh's
+    centre as the geom drew it, turned by the geom's quat (the left wheel is the mesh flipped about
+    x, so its centre lands outboard at +y), and the pictures stay where they were."""
+    root = mjcf.edit_wheeled_quadruped(QUAD, tmp_path, 0.09, 0.03, wheel_centre=(0.0, -0.05, 0.0))
+
+    def cyl_pos(body):
+        b = next(b for b in root.iter("body") if b.get("name") == body)
+        (g,) = [g for g in b.findall("geom") if g.get("type") == "cylinder"]
+        assert all(g.get(a) is None for a in ("quat", "mesh"))
+        return [float(x) for x in g.get("pos").split()], [g.get("pos") for g in b.findall("geom") if g.get("mesh")]
+
+    fl, fl_pictures = cyl_pos("FL_wheel_link")
+    fr, fr_pictures = cyl_pos("FR_wheel_link")
+    assert fl == pytest.approx([0.0, 0.05, 0.0], abs=1e-9) and fr == pytest.approx([0.0, -0.05, 0.0], abs=1e-9)
+    assert fl_pictures == [None] and fr_pictures == [None]
+    assert mjcf.quat_rotate((2.0, 0.0, 0.0, 2.0), (1.0, 0.0, 0.0)) == pytest.approx([0.0, 1.0, 0.0])
+    turned = QUAD.replace('class="foot" quat="0 1 0 0"', 'class="foot" euler="3.14159 0 0"')
+    with pytest.raises(ValueError):
+        mjcf.edit_wheeled_quadruped(turned, tmp_path, 0.09, 0.03, wheel_centre=(0.0, -0.05, 0.0))
+
+
 def test_stl_bbox_binary_and_ascii(tmp_path):
     tri = np.array([[[0, -0.03, 0], [0.09, 0.03, 0], [0, 0, -0.09]]], dtype="<f4")
     b = tmp_path / "w.stl"

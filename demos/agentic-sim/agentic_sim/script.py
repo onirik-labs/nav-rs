@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any, Optional, Sequence
 
 from . import paths
+from .events import EventParams
 from .navlink import wrap
 from .tools import Toolbox
 
@@ -28,6 +29,7 @@ PLACE_NAMES = ("alpha", "bravo", "charlie")
 STEP_S = 10.0
 BACK_UP_M = 0.4  # the blocked report's hint: 0.3 to 0.6 m back when there is no room to turn
 FIRST_LEG_M = 2.5  # > EventParams.min_driven_m + min_path_left_m (0.8 + 1.5)
+LEGS_S = 90.0  # the two legs and their dwells with no barrier in the way
 
 
 @dataclass(frozen=True)
@@ -141,6 +143,16 @@ class Driver:
         else:
             self.call("nav_goto_pose", **goal)
 
+    def goto(self, goal: dict[str, float]) -> bool:
+        """Send `goal`; refused for no room to turn (`turn_blocked`), `BACK_UP_M` straight back
+        and sent once more, as the refusal says. Whether it was accepted."""
+        res = self.call("nav_goto_pose", **goal)
+        if not res.get("accepted") and (res.get("refusal") or {}).get("reason") == "turn_blocked":
+            self.call("narrate", text="no room to turn here: backing up, then on again")
+            self.call("move_straight", distance_m=-BACK_UP_M)
+            res = self.call("nav_goto_pose", **goal)
+        return bool(res.get("accepted"))
+
     def state(self) -> dict[str, Any]:
         return self.call("robot_state")
 
@@ -222,7 +234,11 @@ def run_script(tb: Toolbox, start: tuple[float, float, float], bad: tuple[float,
         d.call("narrate", text="slow zone round the first place, then the two-leg mission")
         legs = [{"place": d.out.places[0], "dwell_s": 2.0}, {"place": d.out.places[1], "dwell_s": 2.0}]
         d.call("mission_start", legs=legs)
-        d.settle(150.0, legs=legs)
+        # A barrier that leaves no way round holds the base until it is lifted, up to
+        # `lift_after_s` after it fell: the legs' own time comes on top of that.
+        events = getattr(tb.s, "events", None)
+        lift_s = events.params.lift_after_s if events is not None else EventParams().lift_after_s
+        d.settle(lift_s + LEGS_S, legs=legs)
         d.out.mission = d.call("mission_status").get("phase")
         d.call("localization_status")
     res = d.call("nav_goto_pose", x=bad[0], y=bad[1])
@@ -239,7 +255,7 @@ def run_script(tb: Toolbox, start: tuple[float, float, float], bad: tuple[float,
         d.settle(60.0)
     d.call("narrate", text="going back to the start")
     home = {"x": start[0], "y": start[1], "yaw_deg": math.degrees(start[2])}
-    if d.call("nav_goto_pose", **home).get("accepted"):
+    if d.goto(home):
         d.settle(90.0, goal=home)
     p = d.state().get("pose") or {}
     if p:
