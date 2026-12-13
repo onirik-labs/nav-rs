@@ -7,8 +7,9 @@ version = "0.2.0"
 rust-version = "1.93"
 edition = "2024"
 license = "Apache-2.0"
-publish = false
 authors = ["Onirik Labs"]
+repository = "https://github.com/onirik-labs/nav-rs"
+homepage = "https://github.com/onirik-labs/nav-rs"
 
 [workspace.dependencies]
 nav-core = { path = "crates/nav-core", version = "0.2.0" }

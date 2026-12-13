@@ -90,13 +90,10 @@ a base model, one control tick per `step`.
 
 ### An agent driving the stack
 
-[![A wheeled quadruped exploring a scanned office, with the agent's narrated line below and the live map inset](https://github.com/user-attachments/assets/512aa822-e04f-4218-b01c-28a8c3ba212f)](https://github.com/user-attachments/assets/495b3e0f-ba2a-4d89-8d06-533c2d243b92)
-
 *One unedited live take: a Claude agent drives a simulated Go2-W through nav-rs over MCP, in a
 room it has never seen. It explores, names places from the camera, answers a blocked report
-when a barrier drops, rides out a wheel slip, repairs a refused goal and goes home. Captions are
-the agent's own words. [Full video](https://github.com/user-attachments/assets/495b3e0f-ba2a-4d89-8d06-533c2d243b92),
-[transcript](docs/media/agentic-go2w.transcript.jsonl),
+when a barrier drops, rides out a wheel slip, repairs a refused goal and goes home. A video of
+the take follows in a later release. [Transcript](docs/media/agentic-go2w.transcript.jsonl),
 [how it was made](demos/agentic-sim/README.md).*
 
 ## Quick start: Rust
