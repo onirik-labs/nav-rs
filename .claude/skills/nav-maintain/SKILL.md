@@ -23,7 +23,7 @@ description: Use when maintaining nav-rs: triaging issues, checking an outside p
 - A new public item has docs, a line in `tests/paths.rs` and a changelog entry under
   `## [Unreleased]`.
 - Read new dependencies: licence allowed by `deny.toml`, maintained, no build-script surprises.
-  `nav-rs` itself takes no new runtime dependency beyond `nav-core` and optional `serde`.
+  `nav-rs` itself takes no new runtime dependency beyond `glam` and optional `serde`.
 - Merge with a merge commit or a squash, never a force push to `main`. Then check the merge
   commit's author and committer are not a personal email.
 

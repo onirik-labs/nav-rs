@@ -5,8 +5,8 @@ description: Use when you need the map of the nav-rs workspace: which crate or m
 
 # nav-rs architecture
 
-Crates: `nav-core` (Pose2 and its frame algebra, Twist2, Grid, cell constants) <- `nav-rs` (the stack) and
-`nav-odometry` (kinematics, dead reckoning); `nav-py` and `nav-mcp` sit on top.
+Crates: `nav-rs` (the stack; at its root Pose2 and its frame algebra, Twist2, Grid, cell constants)
+<- `nav-odometry` (kinematics, dead reckoning); `nav-py` and `nav-mcp` sit on top.
 
 Flow: grid (`Grid<i8>` logits) -> `denoise`/`zones` -> `costmap` (`Grid<u8>`) -> crop -> `planner`
 -> `controller` (`follow` RPP or `mppi`) -> `guard` -> `mux` -> base. The `navigator` sits between

@@ -1,20 +1,20 @@
 ---
 name: nav-release
-description: Use when cutting a nav-rs release (patch or minor): choosing the version, the changelog, the tag, publishing the four crates to crates.io in order and the Python wheels to PyPI as pynav-rs, and the checks after it ships.
+description: Use when cutting a nav-rs release (patch or minor): choosing the version, the changelog, the tag, publishing nav-rs to crates.io and the Python wheels to PyPI as pynav-rs, and the checks after it ships.
 ---
 
 # Release nav-rs
 
-The five crates share one version (`[workspace.package] version` in `Cargo.toml`). `nav-core`,
-`nav-odometry`, `nav-rs` and `nav-mcp` go to crates.io; `nav-py` goes to PyPI as `pynav-rs`
-(module `nav_rs`); `nav-media` is never published. A release is the owner's decision: never tag,
+The four crates share one version (`[workspace.package] version` in `Cargo.toml`). Only `nav-rs`
+goes to crates.io; `nav-py` goes to PyPI as `pynav-rs` (module `nav_rs`); `nav-odometry`,
+`nav-mcp` and `nav-media` are never published. A release is the owner's decision: never tag,
 publish or push a tag without being asked.
 
 ## 1. Pick the version
 
 - 0.x rule: anything breaking (a removed or changed public item, signature, trait bound, the
   meaning of an argument, a renumbered frozen code) bumps MINOR. Fixes and additions bump PATCH.
-- Confirm with `cargo semver-checks check-release -p nav-core -p nav-rs -p nav-odometry --baseline-rev <last tag>`.
+- Confirm with `cargo semver-checks check-release -p nav-rs --baseline-rev <last tag>`.
   A breaking finding in a planned PATCH means the version is MINOR, or the change waits.
 
 ## 2. Prepare, in one pull request
@@ -27,22 +27,20 @@ publish or push a tag without being asked.
    (README, crate READMEs, `llms.txt`, `docs/roadmap.md`).
 4. Run the nav-gates skill in full, plus `just bench` (decision hash unchanged unless the
    changelog says why) and `just media-check` when pictures moved.
-5. Dry runs: `cargo publish --dry-run -p nav-core`, then the others once their dependencies
-   exist on crates.io (a dry run of `nav-rs` fails before `nav-core` is published: expected).
-   `cargo package --list -p <crate>` must show `LICENSE` and `NOTICE`.
+5. Dry run: `cargo publish --dry-run -p nav-rs`. `cargo package --list -p nav-rs` must show
+   `LICENSE` and `NOTICE`.
 
 ## 3. Publish (after the pull request is merged)
 
 1. Tag the merge commit on `main`: `git tag -a vX.Y.Z -m "nav-rs X.Y.Z"`, then push the tag.
    The `release` workflow builds the wheels (Linux x86_64 and aarch64, macOS, Windows) and the
    sdist and publishes `pynav-rs` through the PyPI trusted publisher (environment `pypi`).
-2. crates.io, in dependency order, waiting for each to appear in the index:
-   `nav-core`, `nav-odometry`, `nav-rs`, `nav-mcp`. `cargo publish -p <crate>`.
+2. crates.io: `cargo publish -p nav-rs`.
 3. A GitHub release from the tag, its text copied from the changelog section.
 
 ## 4. After it ships
 
-- docs.rs built all four crates (check each crate's docs.rs page for a failed build).
+- docs.rs built `nav-rs` (check its docs.rs page for a failed build).
 - `pip install pynav-rs` in a clean venv, then `python -c "import nav_rs"`, on x86_64 and on an
   aarch64 board.
 - `cargo new` scratch project depending on `nav-rs = "X.Y"` builds.

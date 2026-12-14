@@ -58,6 +58,23 @@ twist goes.
 
 Run one with `cargo run --release -p nav-rs --example <name>`.
 
+## Shared types
+
+At the crate root, the vocabulary every module, `nav-odometry` and the bindings share:
+
+| Item | What it is |
+|---|---|
+| `Pose2` | `x_m`, `y_m` in metres and `theta_rad` wrapped to `(-pi, pi]`. `compose`, `inverse`, `between` and `apply` are its frame algebra; `stepped` is one exact SE(2) step of a constant twist, not an Euler one |
+| `Twist2` | `vx` forward and `vy` left in m/s, `wz` in rad/s counter-clockwise, in the body frame |
+| `wrap_pi` | wraps an angle to `(-pi, pi]`; `wrap` is the same function |
+| `Grid` | a row-major grid of any `Copy` cell type: cell `(ix, iy)` is `data[iy * width + ix]`, `(0, 0)` the lower-left cell at `origin_x`, `origin_y`, `res` metres per cell |
+| `cells` | the signed log-odds bytes a grid carries: `GRID_UNKNOWN`, `GRID_LOGIT_CLAMP`, `CLEARED_LOGIT`, `is_occupied` |
+
+`cells::GRID_UNKNOWN` (-128, never observed) is distinct from logit 0 (observed, could not tell).
+A cell is occupied when its logit is above 0. Stored logits stay within plus or minus
+`GRID_LOGIT_CLAMP` (126), so -127 is a dead value between the most-free logit and the unknown
+sentinel. These numbers are frozen: map writers encode cells with them.
+
 ## Modules, in data-flow order
 
 | Module | What it does |

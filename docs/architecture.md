@@ -27,7 +27,7 @@ the twist. It proposes; the guard disposes, and stays the last stage before the 
 
 | Stage | Module | Contract |
 |---|---|---|
-| Grid | `nav_core::Grid<T>` | Row-major, cell (0, 0) lower-left corner at `origin`, the OccupancyGrid convention. `i8` log-odds, with `cells::GRID_UNKNOWN` for never observed. |
+| Grid | `nav_rs::Grid<T>` | Row-major, cell (0, 0) lower-left corner at `origin`, the OccupancyGrid convention. `i8` log-odds, with `cells::GRID_UNKNOWN` for never observed. |
 | Clean | `denoise`, `zones` | Remove speckle; paint keep-out polygons as occupied. They edit the grid before it is costed. |
 | Cost | `costmap` | `i8` logits to `u8` costs: `FREE` 0 up to `LETHAL` 254, `NO_INFORMATION` 255, inflation by the footprint. `UnknownPolicy` is `Traverse` or `Forbid`. |
 | Plan | `planner` | `plan`, `plan_turning`, `plan_with_zones`; the `Planner` trait. `plan_valid` and `first_blocked` check a path against a newer costmap. |
@@ -48,9 +48,9 @@ the twist. It proposes; the guard disposes, and stays the last stage before the 
 (`TickIntegrator`), and `gyro_yaw` to fuse a gyro into the heading. Its output is a `Pose2`
 (`crates/nav-odometry/examples/wheel_odometry.rs`).
 
-Dependencies run one way: `nav-core` <- `nav-rs`, `nav-odometry`; `nav-py` and `nav-mcp` depend on
-those and nothing depends on them. `nav-rs` pulls no async runtime, no I/O and nothing but
-`nav-core` (and `serde` when enabled).
+Dependencies run one way: `nav-rs` <- `nav-odometry`; `nav-py` and `nav-mcp` depend on those and
+nothing depends on them. `nav-rs` pulls no async runtime, no I/O and nothing but `glam` (and
+`serde` when enabled).
 
 ## Boundary with a SLAM backend
 
@@ -90,7 +90,7 @@ in as the costmap's input like any other grid.
 | Feature | Default | Effect |
 |---|---|---|
 | `parallel` | on | MPPI scores rollouts on helper threads when `MppiParams::threads > 1`. Off: the caller's thread; commands are identical. |
-| `serde` | off | `Serialize` and `Deserialize` on parameter types. Additive. Also enables `nav-core/serde`. |
+| `serde` | off | `Serialize` and `Deserialize` on parameter types, `Pose2`, `Twist2` and `Grid`. Additive. |
 
 `cargo check --target wasm32-unknown-unknown -p nav-rs --no-default-features` keeps a browser
 build possible (`just wasm`).

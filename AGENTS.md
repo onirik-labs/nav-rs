@@ -6,9 +6,9 @@ simulator), with Python bindings and an MCP server. Version 0.2.x; the API is st
 
 ## Layout
 
-- `crates/nav-core`: `Pose2` (with `compose`, `inverse`, `between`, `apply`), `Twist2`, `wrap_pi`,
-  `Grid<T>`, `cells` constants.
-- `crates/nav-rs`: lib `nav_rs`. Modules: costmap, denoise, footprint, zones, planner, follow, mppi,
+- `crates/nav-rs`: lib `nav_rs`, the one crate published to crates.io. At the root: `Pose2` (with
+  `compose`, `inverse`, `between`, `apply`), `Twist2` and `wrap_pi` (`pose.rs`), `Grid<T>`
+  (`grid.rs`) and the `cells` constants (`cells.rs`). Modules: costmap, denoise, footprint, zones, planner, follow, mppi,
   controller, guard, state, navigator, goals, mux, behaviors, blocked, explore, mapping, localize,
   sim. `planner/` (`mod.rs`: `PlanError` and the `Planner` trait; `astar.rs`, `turning.rs`,
   `zones.rs`, `check.rs`), `mppi/` (`mod.rs`, `params.rs`, `rollout.rs`, `cost.rs`, `pool.rs`,
@@ -16,13 +16,13 @@ simulator), with Python bindings and an MCP server. Version 0.2.x; the API is st
   `places.rs`, `mission.rs`) are directories. `tests/` (scenarios, paths, sim_loop, serde_params,
   navigator, wire_codes). `examples/`: quickstart, bring_your_own_loop, custom_controller,
   keepout_zones, explore, navigator_recovery, mission, localize_slip, mppi_bench.
-- `crates/nav-odometry`: kinematics, tick integrator, gyro yaw. `tests/paths.rs`,
-  `examples/wheel_odometry.rs`.
+- `crates/nav-odometry`: kinematics, tick integrator, gyro yaw; depends on `nav-rs`, not
+  published. `tests/paths.rs`, `examples/wheel_odometry.rs`.
 - `crates/nav-py`: Python bindings, `examples/` (quickstart, python_controller, plot_plan,
   agentic_loop).
   `crates/nav-mcp`: MCP server (stdio) over `nav_rs::sim`; the only crate with tokio and rmcp, so
   `cargo tree -p nav-rs` must stay free of both. `tests/stdio.rs` drives it as a child process.
-- Each crate has a `README.md`. `nav-core`, `nav-rs`, `nav-odometry` and `nav-mcp` include theirs
+- Each crate has a `README.md`. `nav-rs`, `nav-odometry` and `nav-mcp` include theirs
   as the crate docs, so their Rust blocks are doctests.
 - `tools/media` (`nav-media`, not published): renders `docs/media` from seeded simulator runs.
 - `docs/`: architecture, learned navigation, agents, roadmap, `media/`. At the root:
@@ -42,7 +42,7 @@ cargo test -p nav-rs --no-default-features
 cargo test -p nav-rs --features serde --test serde_params
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
 cargo deny check
-cargo semver-checks check-release -p nav-core -p nav-rs -p nav-odometry --baseline-rev <last tag>
+cargo semver-checks check-release -p nav-rs --baseline-rev <last tag>
 scripts/denylist.sh
 just examples                    # the nine Rust examples (not mppi_bench) to the end; each asserts what it prints
 just py                          # Python bindings, pytest, Python examples; then `just clean-py`
@@ -56,11 +56,11 @@ just media                       # re-render docs/media; `just media-check` fail
    command the guard cannot sweep (non-finite twist, pose or stop time, an unbounded sweep) is a
    stop, `StopReason::Unsweepable`. The navigator proposes, the guard disposes: one guard pass
    per proposal, the verdict told back with `judged`.
-2. Dependencies run one way. `nav-rs` depends on `nav-core` and optional `serde` only: no async, no I/O.
+2. Dependencies run one way. `nav-rs` depends on `glam` and optional `serde` only: no async, no I/O.
    Time is passed in (`now_ns: u64`). Nothing in `nav-rs` reads a file, and the one clock read is
    MPPI's solve `budget` (`Duration::MAX` turns it off).
 3. Frozen values: `u8` codes in `state.rs` and `planner/mod.rs`, cost constants in `costmap.rs`, caps in
-   `zones.rs`, cell constants in `nav_core::cells`. Append only; do not renumber
+   `zones.rs`, cell constants in `nav_rs::cells`. Append only; do not renumber
    (`tests/wire_codes.rs` pins them). `StopReason`, `Verdict`, `PlanError`, `AbortReason` and every
    new public enum are `#[non_exhaustive]`: a `match` on them outside the crate has a wildcard arm.
 4. Seeded MPPI is deterministic; a refactor must keep `mppi_bench`'s decision hash.

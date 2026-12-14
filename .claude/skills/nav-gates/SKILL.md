@@ -17,7 +17,7 @@ cargo test -p nav-rs --no-default-features
 cargo test -p nav-rs --features serde --test serde_params
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
 cargo deny check
-cargo semver-checks check-release -p nav-core -p nav-rs -p nav-odometry --baseline-rev <last tag>
+cargo semver-checks check-release -p nav-rs --baseline-rev <last tag>
 scripts/denylist.sh            # --strict needs the extra list; --history scans every commit
 just examples                  # every Rust example run to the end; each asserts what it prints
 ```

@@ -28,7 +28,7 @@ seeded simulator run by `just media`.*
   the latest costmap before it reaches the base. A command that is not finite is stopped too.
 - **Deterministic.** The same inputs give the same commands. MPPI is seeded and, with its time
   budget off, repeats bit for bit; a decision hash in the benchmark pins it across changes.
-- **Small.** The stack depends on `nav-core` and `glam`, and on `serde` only when you ask for it.
+- **Small.** The stack depends on `glam`, and on `serde` only when you ask for it.
   Without the `parallel` feature it uses no threads (`just wasm` checks it for
   `wasm32-unknown-unknown`).
 - **Testable without a robot.** A kinematic simulator runs the whole loop in a unit test, from
@@ -216,12 +216,13 @@ them too.
 
 | Crate | What it is | Depends on |
 |---|---|---|
-| [`nav-core`](crates/nav-core/README.md) | `Pose2` and its frame algebra (`compose`, `inverse`, `between`), `Twist2`, the exact exponential step, `wrap_pi`, `Grid<T>`, the cell encoding | `glam` |
-| [`nav-rs`](crates/nav-rs/README.md) | the stack: `costmap`, `denoise`, `footprint`, `zones`, `planner`, `follow`, `mppi`, `controller`, `guard`, `state`, `navigator`, `goals`, `mux`, `behaviors`, `blocked`, `explore`, `mapping`, `localize`, `sim` | `nav-core` |
-| [`nav-odometry`](crates/nav-odometry/README.md) | tick integrator, gyro-aided yaw, differential and Kiwi-3 kinematics | `nav-core`, `glam`, `thiserror` |
+| [`nav-rs`](crates/nav-rs/README.md) | the stack: `costmap`, `denoise`, `footprint`, `zones`, `planner`, `follow`, `mppi`, `controller`, `guard`, `state`, `navigator`, `goals`, `mux`, `behaviors`, `blocked`, `explore`, `mapping`, `localize`, `sim`; at the root `Pose2` and its frame algebra (`compose`, `inverse`, `between`), `Twist2`, the exact exponential step, `wrap_pi`, `Grid<T>`, the cell encoding (`cells`) | `glam` |
+| [`nav-odometry`](crates/nav-odometry/README.md) | tick integrator, gyro-aided yaw, differential and Kiwi-3 kinematics | `nav-rs`, `glam`, `thiserror` |
 | [`nav-py`](crates/nav-py/README.md) | Python bindings (pyo3, abi3, maturin), module `nav_rs` | the three above, `pyo3`, `numpy`, `serde`, `serde_json` |
-| [`nav-mcp`](crates/nav-mcp/README.md) | MCP server over stdio, backed by the simulator | `nav-rs` (with `serde`), `nav-core`, `rmcp`, `tokio`, `serde`, `serde_json` |
+| [`nav-mcp`](crates/nav-mcp/README.md) | MCP server over stdio, backed by the simulator | `nav-rs` (with `serde`), `rmcp`, `tokio`, `serde`, `serde_json` |
 
+`nav-rs` is the crate published to crates.io; `nav-odometry` and `nav-mcp` are not (use a git
+dependency), and `nav-py` ships to PyPI as `pynav-rs`.
 [`tools/media`](tools/media/README.md) (`nav-media`, not published) renders the pictures above.
 
 Features of `nav-rs`: `parallel` (default; MPPI scores rollouts on helper threads, with the same

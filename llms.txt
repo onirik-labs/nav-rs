@@ -19,9 +19,8 @@
 
 ## Crates
 
-- [nav-core](crates/nav-core/README.md): Pose2 and its frame algebra, Twist2, Grid, cell encoding
 - [nav-rs](crates/nav-rs/README.md): the stack
-- [nav-odometry](crates/nav-odometry/README.md): wheel kinematics and dead reckoning
+- [nav-odometry](crates/nav-odometry/README.md): wheel kinematics and dead reckoning (not published)
 - [nav-py](crates/nav-py/README.md): Python bindings
 - [nav-mcp](crates/nav-mcp/README.md): MCP server over the simulator: 27 tools, none takes a velocity
 

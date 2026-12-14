@@ -1,7 +1,7 @@
 name: release
 # Runs only when a version tag is pushed. Builds the Python wheels (Linux x86_64 and aarch64 for
 # ARM boards, macOS, Windows) and the sdist, then publishes `pynav-rs` to PyPI with trusted
-# publishing. The crates go to crates.io by hand, in order: nav-core, nav-odometry, nav-rs, nav-mcp.
+# publishing. The one crate, nav-rs, goes to crates.io by hand.
 on:
   push:
     tags: ["v*"]
