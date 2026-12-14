@@ -48,6 +48,10 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      # Git on Windows may check the crate's LICENSE and NOTICE symlinks out as text files that
+      # hold only the link target; the wheel must carry the real texts.
+      - shell: bash
+        run: cp LICENSE NOTICE crates/nav-py/
       - uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1
         with:
           args: --release --out dist -m crates/nav-py/Cargo.toml
