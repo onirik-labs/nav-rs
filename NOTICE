@@ -3,3 +3,7 @@ Copyright 2026 Onirik Labs
 
 This product is licensed under the Apache License, Version 2.0 (see LICENSE).
 Third-party assets that the demos fetch are listed, with their licences, in demos/agentic-sim/ATTRIBUTION.md.
+
+The design follows ROS 2 Nav2 (Apache-2.0) in places: the costmap cost scale, inflation, footprint
+checks, the denoise layer and the rotation hand-over before MPPI. nav-rs is Nav2-inspired, not a
+port: it contains no Nav2 source code.

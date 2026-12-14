@@ -10,6 +10,9 @@ localisation, wheel odometry and a kinematic simulator, with Python bindings and
 No middleware, no I/O, no async runtime in the library. You own the clock and the transport;
 nav-rs decides where the robot goes and whether a command is safe to send.
 
+It is Nav2-inspired, not a port: costmap scale, inflation and footprint rules follow Nav2 and
+contain no Nav2 code (see [NOTICE](NOTICE)).
+
 ![An outline crossing a cluttered room: the planned path, MPPI's sampled rollouts fanning out ahead of it, and the one it picks](docs/media/hero.gif)
 
 *MPPI crossing a cluttered room in the simulator: the plan (blue), a fifth of each solve's sampled

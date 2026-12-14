@@ -12,7 +12,8 @@ twists, verdicts, maps and corrections.
 
 ## Install from source
 
-The package is not on PyPI yet. From a checkout of the nav-rs repository:
+The package is not on PyPI yet; it will ship as `pynav-rs` (the module stays `import nav_rs`).
+From a checkout of the nav-rs repository:
 
 ```sh
 python3 -m venv .venv

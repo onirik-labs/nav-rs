@@ -3,12 +3,15 @@ requires = ["maturin>=1.9.4,<2"]
 build-backend = "maturin"
 
 [project]
-name = "nav-rs"
+name = "pynav-rs"
 description = "Navigation stack bindings: costmap, A*, RPP, MPPI, safety guard, navigator, goals and missions, mapping and localisation, kinematic simulator"
 requires-python = ">=3.9"
 license = { text = "Apache-2.0" }
 dependencies = ["numpy>=1.21"]
 dynamic = ["version"]
+
+[project.urls]
+Repository = "https://github.com/onirik-labs/nav-rs"
 
 [project.optional-dependencies]
 test = ["pytest"]
