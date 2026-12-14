@@ -7,13 +7,24 @@ It is maths only: no transport, no message types, no hardware. Reading the encod
 publishing the estimate are the caller's job, so everything here can be read and tested without a
 robot attached. The output is a `nav_rs::Pose2`, the same type the navigation stack reads.
 
+## Status
+
+Not published to crates.io. nav-rs takes poses in and sends twists out, and this crate sits on
+both sides of that line:
+
+- The estimation half (`TickIntegrator`, `GyroYawFuser`, `GravityYaw`: ticks and a gyro to a pose
+  with a covariance) is state estimation, not navigation. It is meant to move upstream into
+  [kornia-slam](https://github.com/kornia/kornia-slam) as an odometry source.
+- The kinematics and servo half (`DiffDriveKinematics`, `Kiwi3Kinematics`, `ServoConvention`: a
+  twist to wheel commands and back) belongs with a robot's base-driver layer.
+
 ## Install
 
-Not on crates.io yet: use a path or git dependency.
+Use a git dependency:
 
 ```toml
 [dependencies]
-nav-odometry = { path = "../nav-rs/crates/nav-odometry" }
+nav-odometry = { git = "https://github.com/onirik-labs/nav-rs" }
 ```
 
 ## Example

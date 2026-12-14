@@ -7,7 +7,12 @@ authors.workspace = true
 rust-version.workspace = true
 repository.workspace = true
 homepage.workspace = true
-documentation = "https://docs.rs/nav-odometry"
+# Not published. nav-rs takes poses in and sends twists out. The estimation half here
+# (TickIntegrator, GyroYawFuser, GravityYaw) is state estimation, meant to move upstream into
+# kornia-slam (https://github.com/kornia/kornia-slam) as an odometry source; the kinematics and
+# servo half (DiffDriveKinematics, Kiwi3Kinematics, ServoConvention) belongs with a robot's
+# base-driver layer.
+publish = false
 description = "Planar wheel kinematics and dead reckoning (differential and Kiwi-3), gyro-aided yaw"
 readme = "README.md"
 keywords = ["robotics", "odometry", "kinematics", "dead-reckoning", "imu"]
