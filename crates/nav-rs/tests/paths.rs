@@ -85,6 +85,11 @@ fn the_public_paths_resolve_to_one_set_of_types() {
     let p: nav_core::Pose2 = nav_rs::Pose2::default();
     assert_eq!(p.stepped(Twist2::new(1.0, 0.0, 0.0), 1.0).x_m, 1.0);
     assert_eq!(wrap(7.0), wrap_pi(7.0));
+    assert_eq!(
+        (GRID_UNKNOWN, GRID_LOGIT_CLAMP, CLEARED_LOGIT),
+        (-128, 126, -1)
+    );
+    assert!(is_occupied(1) && !is_occupied(0) && !is_occupied(GRID_UNKNOWN));
     assert_eq!(nav_rs::denoise(&g, 1), nav_rs::denoise::denoise(&g, 1));
     assert_eq!(NavState::Following.code(), (2, 0));
     assert_eq!(PlanError::NoPath as u8, 5);
