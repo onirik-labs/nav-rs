@@ -427,7 +427,7 @@ fn a_recoverable_refusal_clears_round_the_base_once_then_counts_to_the_limit() {
 
 #[test]
 fn clear_around_frees_occupied_cells_in_reach_and_nothing_else() {
-    use nav_core::cells::GRID_UNKNOWN;
+    use crate::cells::GRID_UNKNOWN;
     let mut x = 0x1234_5678_9abc_def1u64;
     let mut draw = move || {
         x ^= x << 13;

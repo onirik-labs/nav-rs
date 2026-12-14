@@ -19,7 +19,7 @@
 use std::collections::BTreeMap;
 use std::f64::consts::PI;
 
-use nav_core::cells::GRID_UNKNOWN;
+use crate::cells::GRID_UNKNOWN;
 
 use crate::{Grid, Pose2, wrap};
 
@@ -422,7 +422,7 @@ impl Searched {
 }
 
 impl Reference {
-    /// From a grid in the [`nav_core::cells`] encoding: a positive logit is occupied, a negative
+    /// From a grid in the [`crate::cells`] encoding: a positive logit is occupied, a negative
     /// one other than [`GRID_UNKNOWN`] observed free.
     pub fn new(map: &Grid<i8>, p: &LocalizeParams) -> Result<Self, MapRefused> {
         let (width, height) = (map.width, map.height);

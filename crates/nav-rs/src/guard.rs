@@ -620,7 +620,7 @@ mod tests {
         let mut g = Grid::new(-2.0, -2.0, 0.05, 80, 80, -10i8);
         for iy in 0..80 {
             for ix in 44..48 {
-                g.data[iy * 80 + ix] = nav_core::cells::GRID_UNKNOWN;
+                g.data[iy * 80 + ix] = crate::cells::GRID_UNKNOWN;
             }
         }
         costmap(

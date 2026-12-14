@@ -5,7 +5,7 @@
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use nav_core::Pose2;
+use nav_rs::Pose2;
 use nav_rs::costmap::Circle;
 use nav_rs::explore;
 use nav_rs::goals::{

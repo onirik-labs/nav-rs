@@ -11,7 +11,7 @@
 //! cargo run --release -p nav-rs --example explore
 //! ```
 
-use nav_core::cells::GRID_UNKNOWN;
+use nav_rs::cells::GRID_UNKNOWN;
 use nav_rs::controller::ControllerSpec;
 use nav_rs::costmap::{CostParams, UnknownPolicy};
 use nav_rs::explore::{frontiers, known_free, nearest_free, next_goals};

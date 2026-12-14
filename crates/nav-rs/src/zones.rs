@@ -30,7 +30,7 @@
 
 use std::fmt;
 
-use nav_core::cells::GRID_LOGIT_CLAMP;
+use crate::cells::GRID_LOGIT_CLAMP;
 
 use crate::Grid;
 use crate::footprint::Footprint;
@@ -916,7 +916,7 @@ mod tests {
         let mut l = g.clone();
         layer(vec![sliver], 0.0).paint(&mut l);
         assert_eq!(l.at(4, 4), GRID_LOGIT_CLAMP);
-        assert!(nav_core::cells::is_occupied(l.at(4, 4)));
+        assert!(crate::cells::is_occupied(l.at(4, 4)));
         assert_eq!(l.data.iter().filter(|&&v| v != 0).count(), 1);
     }
 

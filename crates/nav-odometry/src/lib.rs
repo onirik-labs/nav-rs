@@ -45,7 +45,7 @@
 #![deny(missing_docs)]
 #![deny(rustdoc::broken_intra_doc_links, rustdoc::private_intra_doc_links)]
 
-pub use nav_core::{Pose2, Twist2, wrap_pi};
+pub use nav_rs::{Pose2, Twist2, wrap_pi};
 
 pub mod diff_drive;
 pub mod gyro_yaw;

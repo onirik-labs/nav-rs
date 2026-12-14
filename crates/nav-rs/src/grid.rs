@@ -1,5 +1,7 @@
 //! [`Grid`]: a row-major grid of cells with its placement in the navigation frame.
 
+#![deny(missing_docs)]
+
 /// A row-major grid of `T` with its placement in nav's frame.
 #[derive(Clone, Debug, Default, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]

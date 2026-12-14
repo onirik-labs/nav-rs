@@ -14,7 +14,7 @@ keywords = ["robotics", "odometry", "kinematics", "dead-reckoning", "imu"]
 categories = ["science::robotics", "algorithms"]
 
 [dependencies]
-nav-core = { workspace = true }
+nav-rs = { workspace = true }
 glam = { workspace = true }
 thiserror = { workspace = true }
 

@@ -6,7 +6,7 @@
 //! Between the inscribed and circumscribed radii only the oriented outline can tell
 //! ([`crate::footprint`]); a [`Footprint::Circle`] has the two equal and needs no such check.
 
-use nav_core::cells::{CLEARED_LOGIT, GRID_UNKNOWN, is_occupied};
+use crate::cells::{CLEARED_LOGIT, GRID_UNKNOWN, is_occupied};
 
 use crate::Grid;
 pub use crate::footprint::Footprint;

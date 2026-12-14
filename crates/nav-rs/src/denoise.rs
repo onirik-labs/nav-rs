@@ -7,7 +7,7 @@
 
 use std::collections::HashSet;
 
-use nav_core::cells::{GRID_UNKNOWN, is_occupied};
+use crate::cells::{GRID_UNKNOWN, is_occupied};
 
 use crate::Grid;
 use crate::costmap::FREE_LOGIT;

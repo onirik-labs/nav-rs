@@ -3,8 +3,6 @@
 
 #![allow(unused_imports)]
 
-use nav_core::cells::{CLEARED_LOGIT, GRID_LOGIT_CLAMP, GRID_UNKNOWN, is_occupied};
-use nav_core::{Twist2, wrap_pi};
 use nav_rs::behaviors::{
     ACT_MAX_S, ALLOW_UNKNOWN_MAX_M, ActParams, CONTACT_V_MAX, Contact, ContactMask, MASK_MARGIN_M,
     MASK_STEP_M, MOVED_MIN_M, MoveRun, Outcome, STALL_AFTER_M,
@@ -21,6 +19,7 @@ use nav_rs::blocked::person::{
     HORIZON_S, MIN_SPAN_NS, MOVING_MPS, Motion, MotionKind, WINDOW_NS, clear_after, motion,
     velocity,
 };
+use nav_rs::cells::{CLEARED_LOGIT, GRID_LOGIT_CLAMP, GRID_UNKNOWN, is_occupied};
 use nav_rs::controller::{
     ControlInput, ControlStep, Controller, ControllerSpec, LocalController, Mover,
 };
@@ -74,15 +73,15 @@ use nav_rs::zones::{
     MIN_RES_M, MIN_SPEED_LIMIT_MPS, MIN_VERTICES, SpeedZone, SpeedZones, ZoneError, ZoneLayer,
     footprint_touches, repaint,
 };
-use nav_rs::{Grid, Pose2, denoise, wrap};
+use nav_rs::{Grid, Pose2, Twist2, denoise, wrap, wrap_pi};
 
 /// The root items are the ones the modules use: one `Grid`, one `Pose2`, one wrap.
 #[test]
 fn the_public_paths_resolve_to_one_set_of_types() {
     let g: nav_rs::Grid<i8> = Grid::new(0.0, 0.0, 0.05, 4, 4, GRID_UNKNOWN);
-    let cost: nav_core::Grid<u8> = costmap(&g, &CostParams::default());
+    let cost: nav_rs::Grid<u8> = costmap(&g, &CostParams::default());
     assert_eq!(cost.data.len(), 16);
-    let p: nav_core::Pose2 = nav_rs::Pose2::default();
+    let p: nav_rs::Pose2 = Pose2::default();
     assert_eq!(p.stepped(Twist2::new(1.0, 0.0, 0.0), 1.0).x_m, 1.0);
     assert_eq!(wrap(7.0), wrap_pi(7.0));
     assert_eq!(

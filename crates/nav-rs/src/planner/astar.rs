@@ -494,7 +494,7 @@ mod tests {
         let mut g = room();
         for y in 1..39 {
             for x in 45..79 {
-                g.data[y * 80 + x] = nav_core::cells::GRID_UNKNOWN;
+                g.data[y * 80 + x] = crate::cells::GRID_UNKNOWN;
             }
         }
         let c = costmap(&g, &params());
@@ -514,7 +514,7 @@ mod tests {
         let mut g = room();
         for y in 1..39 {
             for x in 40..60 {
-                g.data[y * 80 + x] = nav_core::cells::GRID_UNKNOWN;
+                g.data[y * 80 + x] = crate::cells::GRID_UNKNOWN;
             }
         }
         let go = |g: &Grid<i8>, p: &CostParams, to| {

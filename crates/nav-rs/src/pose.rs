@@ -1,22 +1,9 @@
-#![doc = include_str!("../README.md")]
-//!
-//! ## API map
-//!
-//! The vocabulary the navigation crates share: the SE(2) [`Pose2`], the body [`Twist2`], the
-//! exact exponential step between them, [`wrap_pi`], the row-major [`Grid`] and the grid cell
-//! encoding ([`cells`]).
-//!
-//! Only glam (double precision), so wheel dead reckoning and the map can both sit on it. The
-//! optional `serde` feature derives `Serialize` and `Deserialize` on the three data types.
+//! The SE(2) [`Pose2`], the body [`Twist2`], the exact exponential step between them and
+//! [`wrap_pi`]: the pose types every module and `nav-odometry` share.
 
 #![deny(missing_docs)]
-#![deny(rustdoc::broken_intra_doc_links, rustdoc::private_intra_doc_links)]
 
 use glam::{DAffine2, DVec2};
-
-mod grid;
-
-pub use grid::Grid;
 
 /// A planar body twist: velocities in the body frame, `wz` in rad/s CCW.
 ///
@@ -105,7 +92,7 @@ impl Pose2 {
     /// `(1, 1, pi/2)` — which an Euler increment would not.
     ///
     /// ```
-    /// use nav_core::{Pose2, Twist2};
+    /// use nav_rs::{Pose2, Twist2};
     ///
     /// let quarter_turn = std::f64::consts::FRAC_PI_2;
     /// // 0.2 m/s forward while yawing at 0.2 rad/s: radius = vx / wz = 1 m.
@@ -132,7 +119,7 @@ impl Pose2 {
     /// `self * rhs`: `rhs`, given in `self`'s frame, expressed in `self`'s parent frame.
     ///
     /// ```
-    /// use nav_core::Pose2;
+    /// use nav_rs::Pose2;
     ///
     /// let a = Pose2 { x_m: 1.0, y_m: 2.0, theta_rad: std::f64::consts::FRAC_PI_2 };
     /// let b = a.compose(Pose2 { x_m: 1.0, y_m: 0.0, theta_rad: 0.0 });
@@ -188,33 +175,6 @@ impl From<[f64; 3]> for Pose2 {
             y_m,
             theta_rad,
         }
-    }
-}
-
-/// Grid cell encoding: the signed log-odds bytes a grid carries and the three predicates on them
-/// the navigation code reads. Values are frozen: map writers encode cells with the same numbers.
-pub mod cells {
-    /// A cell nothing has ever observed. **Distinct from a cell observed to be 50/50**, which is
-    /// logit `0`: "I have looked and cannot tell" is not "I have never looked", and a nav stack
-    /// that confuses them drives into the second one.
-    ///
-    /// `i8::MIN`, with [`GRID_LOGIT_CLAMP`] one short of `-127` so there is a dead value between
-    /// the most-free logit and this sentinel.
-    pub const GRID_UNKNOWN: i8 = i8::MIN;
-
-    /// Largest magnitude a stored logit may reach: +/-2.0 log-odds at 63 stored units per
-    /// log-odd, p ~ 0.88 / 0.12.
-    pub const GRID_LOGIT_CLAMP: i8 = 126;
-
-    /// The least-free known value a cleared cell is written with (the base's own footprint, or a
-    /// cell a map writer freed without a ray). A threshold stricter than it makes cleared cells
-    /// unknown.
-    pub const CLEARED_LOGIT: i8 = -1;
-
-    /// Whether a stored logit says occupied: above 50/50.
-    pub fn is_occupied(c: i8) -> bool {
-        // The sentinel is negative, so `> 0` already excludes it.
-        c > 0
     }
 }
 

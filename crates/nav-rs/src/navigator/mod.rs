@@ -28,7 +28,7 @@
 
 use std::fmt;
 
-use nav_core::cells::is_occupied;
+use crate::cells::is_occupied;
 
 use crate::blocked::options::{RerouteOpt, to_path};
 use crate::controller::{ControlInput, ControlStep, Controller, LocalController, Mover};

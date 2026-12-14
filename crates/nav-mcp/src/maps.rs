@@ -5,9 +5,9 @@
 
 use std::path::Path;
 
-use nav_core::{Grid, Pose2};
 use nav_rs::explore::decode;
 use nav_rs::sim::room;
+use nav_rs::{Grid, Pose2};
 use serde::Deserialize;
 
 /// The names [`synthetic`] knows.
@@ -191,7 +191,7 @@ fn from_pgm(bytes: &[u8], placement: Placement) -> Result<Grid<i8>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nav_core::cells::GRID_UNKNOWN;
+    use nav_rs::cells::GRID_UNKNOWN;
     use nav_rs::explore::{FREE_CELL as FREE, OCCUPIED_CELL as OCCUPIED};
 
     const PLACE: Placement = Placement {

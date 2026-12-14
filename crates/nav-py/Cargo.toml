@@ -22,7 +22,6 @@ test = false
 doctest = false
 
 [dependencies]
-nav-core = { workspace = true, features = ["serde"] }
 nav-rs = { workspace = true, features = ["serde"] }
 nav-odometry = { workspace = true }
 pyo3 = { version = "0.30", features = ["abi3-py39"] }

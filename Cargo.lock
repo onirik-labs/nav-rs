@@ -368,18 +368,9 @@ dependencies = [
 ]
 
 [[package]]
-name = "nav-core"
-version = "0.2.0"
-dependencies = [
- "glam",
- "serde",
-]
-
-[[package]]
 name = "nav-mcp"
 version = "0.2.0"
 dependencies = [
- "nav-core",
  "nav-rs",
  "rmcp",
  "serde",
@@ -392,7 +383,6 @@ name = "nav-media"
 version = "0.2.0"
 dependencies = [
  "gif",
- "nav-core",
  "nav-rs",
 ]
 
@@ -401,7 +391,7 @@ name = "nav-odometry"
 version = "0.2.0"
 dependencies = [
  "glam",
- "nav-core",
+ "nav-rs",
  "thiserror",
 ]
 
@@ -409,7 +399,6 @@ dependencies = [
 name = "nav-py"
 version = "0.2.0"
 dependencies = [
- "nav-core",
  "nav-odometry",
  "nav-rs",
  "numpy",
@@ -422,7 +411,7 @@ dependencies = [
 name = "nav-rs"
 version = "0.2.0"
 dependencies = [
- "nav-core",
+ "glam",
  "serde",
  "serde_json",
 ]

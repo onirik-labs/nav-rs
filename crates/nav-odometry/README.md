@@ -5,7 +5,7 @@ three-omniwheel (Kiwi-3) bases, with a covariance, and a gyro to take the headin
 
 It is maths only: no transport, no message types, no hardware. Reading the encoders and the IMU and
 publishing the estimate are the caller's job, so everything here can be read and tested without a
-robot attached. The output is a `nav_core::Pose2`, the same type the navigation stack reads.
+robot attached. The output is a `nav_rs::Pose2`, the same type the navigation stack reads.
 
 ## Install
 

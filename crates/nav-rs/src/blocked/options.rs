@@ -347,9 +347,9 @@ pub fn pick_place(
 mod tests {
     use super::*;
     use crate::blocked::blocker::affordance;
+    use crate::cells::GRID_UNKNOWN;
     use crate::costmap::{CostParams, costmap, mask_box};
     use crate::test_support::{OCC, floor};
-    use nav_core::cells::GRID_UNKNOWN;
 
     fn params() -> CostParams {
         CostParams {

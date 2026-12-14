@@ -6,7 +6,7 @@
 //! seen, a logit above zero occupied ([`is_occupied`]), anything else observed free
 //! ([`is_free`]). Off the grid is as unknown as [`GRID_UNKNOWN`].
 
-use nav_core::cells::{CLEARED_LOGIT, GRID_UNKNOWN, is_occupied};
+use crate::cells::{CLEARED_LOGIT, GRID_UNKNOWN, is_occupied};
 
 use crate::{Grid, Pose2};
 

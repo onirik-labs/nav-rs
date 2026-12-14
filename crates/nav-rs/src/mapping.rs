@@ -1,12 +1,12 @@
 //! An occupancy grid built from range scans: each ray clears the cells it crosses and marks the
-//! cell it ends in, as log-odds in the [`nav_core::cells`] encoding the rest of the stack reads.
+//! cell it ends in, as log-odds in the [`crate::cells`] encoding the rest of the stack reads.
 //!
 //! A cell is updated once per scan, a hit winning over a miss, so the many rays that cross the
 //! cells near the sensor do not clear them faster than the cells far out. Cells walked by a ray
 //! are every cell the segment crosses (a grid traversal, not samples). Rays, cells and ends off
 //! the grid are ignored. With [`MapperParams::rolling`] the window follows the sensor.
 
-use nav_core::cells::{GRID_LOGIT_CLAMP, GRID_UNKNOWN};
+use crate::cells::{GRID_LOGIT_CLAMP, GRID_UNKNOWN};
 
 use crate::{Grid, Pose2};
 
@@ -336,8 +336,8 @@ impl Mapper {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cells::is_occupied;
     use crate::sim::{Noise, RangeSensor, room};
-    use nav_core::cells::is_occupied;
 
     fn ring(n: usize, r: f64, max: f64) -> RangeScan {
         RangeScan {

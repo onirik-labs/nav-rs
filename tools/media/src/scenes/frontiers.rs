@@ -1,7 +1,7 @@
 //! `frontiers.gif`: a base that sees only what is near it and in line of sight explores two rooms,
 //! one frontier goal after another, until no frontier is left.
 
-use nav_core::cells::GRID_UNKNOWN;
+use nav_rs::cells::GRID_UNKNOWN;
 use nav_rs::costmap::costmap;
 use nav_rs::explore::frontiers;
 use nav_rs::guard::Verdict;

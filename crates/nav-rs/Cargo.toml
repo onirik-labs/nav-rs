@@ -24,11 +24,12 @@ default = ["parallel"]
 # MPPI scores rollouts on helper threads when `MppiParams::threads > 1`. Without it every solve
 # runs on the caller's thread; the commands are the same either way.
 parallel = []
-# `Serialize` / `Deserialize` on the parameter types. Additive: no type or field changes with it.
-serde = ["dep:serde", "nav-core/serde"]
+# `Serialize` / `Deserialize` on the parameter types, `Pose2`, `Twist2` and `Grid`. Additive: no
+# type or field changes with it.
+serde = ["dep:serde"]
 
 [dependencies]
-nav-core = { workspace = true }
+glam = { workspace = true }
 serde = { workspace = true, optional = true }
 
 [dev-dependencies]

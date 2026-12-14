@@ -11,11 +11,11 @@ use nav_odometry::{
     WheelsWhy, planar_covariance_6x6, ticks_per_rad, wrap_pi,
 };
 
-/// The pose and twist are `nav_core`'s own, so odometry and navigation share one type.
+/// The pose and twist are `nav_rs`'s own, so odometry and navigation share one type.
 #[test]
-fn the_public_paths_resolve_and_the_pose_is_nav_cores() {
-    let p: nav_core::Pose2 = nav_odometry::Pose2::default();
-    let t: nav_core::Twist2 = Twist2::new(0.2, 0.0, 0.0);
+fn the_public_paths_resolve_and_the_pose_is_nav_rs_own() {
+    let p: nav_rs::Pose2 = nav_odometry::Pose2::default();
+    let t: nav_rs::Twist2 = Twist2::new(0.2, 0.0, 0.0);
     assert_eq!(p.stepped(t, 1.0).x_m, 0.2);
     assert!((ticks_per_rad(4096) * std::f64::consts::TAU - 4096.0).abs() < 1e-9);
     assert_eq!(wrap_pi(0.5), 0.5);

@@ -12,16 +12,20 @@
 //! about what blocks a path, [`explore`] frontiers and grid queries, and [`sim`] a kinematic
 //! closed loop over all of it.
 //!
+//! At the root are the types every module shares: the SE(2) [`Pose2`], the body [`Twist2`],
+//! [`wrap_pi`], the row-major [`Grid`] and the grid cell encoding in [`cells`].
+//!
 //! Frames: every pose, path and grid is in nav's one frame, `odom` or `world` (x forward at start,
 //! y left, yaw CCW). Grids are row-major with cell `(0, 0)`'s lower-left corner at `origin`,
 //! `nav_msgs/OccupancyGrid`'s convention.
 //!
 //! Features: `parallel` (default) lets MPPI score rollouts on helper threads; without it every
 //! solve runs on the caller's thread and decides the same. `serde` derives `Serialize` and
-//! `Deserialize` on the parameter types.
+//! `Deserialize` on the parameter types and on `Pose2`, `Twist2` and `Grid`.
 
 pub mod behaviors;
 pub mod blocked;
+pub mod cells;
 pub mod controller;
 pub mod costmap;
 pub mod denoise;
@@ -40,11 +44,15 @@ pub mod sim;
 pub mod state;
 pub mod zones;
 
-pub use denoise::denoise;
-pub use nav_core::{Grid, Pose2};
+mod grid;
+mod pose;
 
-/// Wrap an angle to `(-pi, pi]`: `nav_core`'s, so every crate shares one cut.
-pub use nav_core::wrap_pi as wrap;
+pub use denoise::denoise;
+pub use grid::Grid;
+pub use pose::{Pose2, Twist2, wrap_pi};
+
+/// Wrap an angle to `(-pi, pi]`: [`wrap_pi`] under the short name the modules call it by.
+pub use pose::wrap_pi as wrap;
 
 #[cfg(test)]
 mod test_support;

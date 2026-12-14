@@ -363,7 +363,7 @@ fn reveal(truth: &Grid<i8>, known: &mut Grid<i8>, x: f64, y: f64, r: f64) -> usi
                 continue;
             }
             let i = iy * truth.width + ix;
-            if known.data[i] == nav_core::cells::GRID_UNKNOWN && in_sight(truth, x, y, ix, iy) {
+            if known.data[i] == nav_rs::cells::GRID_UNKNOWN && in_sight(truth, x, y, ix, iy) {
                 known.data[i] = truth.data[i];
                 new += 1;
             }
@@ -377,7 +377,7 @@ fn free_coverage(truth: &Grid<i8>, known: &Grid<i8>) -> f64 {
     let seen = known
         .data
         .iter()
-        .filter(|&&v| v != nav_core::cells::GRID_UNKNOWN && v <= 0)
+        .filter(|&&v| v != nav_rs::cells::GRID_UNKNOWN && v <= 0)
         .count();
     seen as f64 / free as f64
 }
@@ -408,7 +408,7 @@ fn explore(remedy: bool, max_ticks: u64) -> Explored {
         truth.res,
         truth.width,
         truth.height,
-        nav_core::cells::GRID_UNKNOWN,
+        nav_rs::cells::GRID_UNKNOWN,
     );
     let start = pose(-2.5, -2.0, 90.0);
     reveal(&truth, &mut known, start.x_m, start.y_m, SIGHT_M);
@@ -562,7 +562,7 @@ fn a_room_is_mapped_from_scans() {
             if seen {
                 visible += 1;
                 read_free +=
-                    usize::from(map.data[i] < 0 && map.data[i] != nav_core::cells::GRID_UNKNOWN);
+                    usize::from(map.data[i] < 0 && map.data[i] != nav_rs::cells::GRID_UNKNOWN);
             }
             // Farther than 2 cells from a wall: never read occupied.
             let clear = (-2i64..=2).all(|dy| {

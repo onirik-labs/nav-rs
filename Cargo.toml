@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/nav-core", "crates/nav-rs", "crates/nav-odometry", "crates/nav-py", "crates/nav-mcp", "tools/media"]
+members = ["crates/nav-rs", "crates/nav-odometry", "crates/nav-py", "crates/nav-mcp", "tools/media"]
 
 [workspace.package]
 version = "0.2.0"
@@ -12,7 +12,6 @@ repository = "https://github.com/onirik-labs/nav-rs"
 homepage = "https://github.com/onirik-labs/nav-rs"
 
 [workspace.dependencies]
-nav-core = { path = "crates/nav-core", version = "0.2.0" }
 nav-rs = { path = "crates/nav-rs", version = "0.2.0" }
 nav-odometry = { path = "crates/nav-odometry", version = "0.2.0" }
 glam = "0.33"

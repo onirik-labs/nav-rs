@@ -14,7 +14,7 @@ mod sim;
 
 use pyo3::prelude::*;
 
-use nav_core::cells::GRID_UNKNOWN;
+use nav_rs::cells::GRID_UNKNOWN;
 use nav_rs::costmap::{CostParams, FREE, INSCRIBED, LETHAL, NO_INFORMATION};
 use nav_rs::follow::{FollowParams, Limits};
 use nav_rs::goals::{GoalCheck, MissionParams};

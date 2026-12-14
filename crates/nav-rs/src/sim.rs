@@ -145,7 +145,7 @@ impl RangeSensor {
     }
 
     /// Rays from `pose` over `world`: a ray ends in the first occupied cell
-    /// ([`is_occupied`](nav_core::cells::is_occupied)), at a point inside it, or leaves the grid
+    /// ([`is_occupied`](crate::cells::is_occupied)), at a point inside it, or leaves the grid
     /// with no return. `noise` is advanced by the draws made: none with no noise and no dropout.
     pub fn scan(&self, world: &Grid<i8>, pose: Pose2, noise: &mut Noise) -> RangeScan {
         use std::f64::consts::TAU;
@@ -172,7 +172,7 @@ impl RangeSensor {
                     }
                     match world.at_xy(pose.x_m + d * c, pose.y_m + d * s) {
                         None => return f64::INFINITY,
-                        Some(v) if nav_core::cells::is_occupied(v) => {
+                        Some(v) if crate::cells::is_occupied(v) => {
                             return if self.noise_m > 0.0 {
                                 (d + self.noise_m * noise.gauss()).max(0.0)
                             } else {

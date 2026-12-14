@@ -4,12 +4,23 @@ All notable changes to the nav-rs crates. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the crates follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html): while the version is 0.x, a breaking
 change bumps the minor number and a patch release never removes or changes a public item.
-The five crates share one version.
+The four crates share one version; `nav-rs` is the one published to crates.io.
 
 ## [0.2.0]
 
 ### Breaking
 
+- `nav-core` is part of `nav-rs`: the crate is removed and its items are at the `nav_rs` root.
+  `nav_core::Pose2` is `nav_rs::Pose2`, `nav_core::Twist2` is `nav_rs::Twist2`,
+  `nav_core::wrap_pi` is `nav_rs::wrap_pi` (`nav_rs::wrap` stays, the same function),
+  `nav_core::Grid` is `nav_rs::Grid`, and `nav_core::cells::{GRID_UNKNOWN, GRID_LOGIT_CLAMP,
+  CLEARED_LOGIT, is_occupied}` are in `nav_rs::cells`. The types, their fields and the frozen
+  cell values are the same. Replace a `nav-core` dependency with `nav-rs`; the feature
+  `nav-core/serde` is `nav-rs/serde`. `nav-rs` depends on `glam` directly.
+- `nav-odometry` depends on `nav-rs` in place of `nav-core`: `nav_odometry::{Pose2, Twist2,
+  wrap_pi}` are `nav_rs`'s. Its own paths are the same.
+- Only `nav-rs` is published to crates.io. `nav-odometry` and `nav-mcp` are `publish = false`
+  (a git or path dependency); `nav-py` ships to PyPI as `pynav-rs`.
 - nav-mcp's file tools (`places_load`, `places_save`, a map file in `load_map`) take a bare file
   name in the directory `NAV_MCP_DATA_DIR` names, and are off without it. A path is refused:
   an agent's arguments are untrusted.
@@ -42,7 +53,7 @@ The five crates share one version.
 
 ### Added
 
-- `nav_core::Pose2::{compose, inverse, between, apply, IDENTITY}`.
+- `Pose2::{compose, inverse, between, apply, IDENTITY}`.
 - `navigator`: a goal's supervision as a pure state machine. Blocks are confirmed over several
   crops, small detours are taken at once, a base the guard holds is rerouted another way, a base
   that makes no progress is replanned once; when recovery runs out the goal aborts with its cause

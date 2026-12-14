@@ -13,7 +13,7 @@ pub struct DiffTwist {
     pub w: f64,
 }
 
-impl From<DiffTwist> for nav_core::Twist2 {
+impl From<DiffTwist> for crate::Twist2 {
     /// A diff-drive base has no sideways speed.
     fn from(t: DiffTwist) -> Self {
         Self {
@@ -464,8 +464,8 @@ mod tests {
 
     #[test]
     fn a_diff_twist_is_a_planar_twist_with_no_sideways_speed() {
-        let t: nav_core::Twist2 = DiffTwist { v: 0.3, w: -0.5 }.into();
-        assert_eq!(t, nav_core::Twist2::new(0.3, 0.0, -0.5));
+        let t: crate::Twist2 = DiffTwist { v: 0.3, w: -0.5 }.into();
+        assert_eq!(t, crate::Twist2::new(0.3, 0.0, -0.5));
     }
 
     /// Drive the follower in a kinematic loop at 20 Hz; the final pose and the time it took.

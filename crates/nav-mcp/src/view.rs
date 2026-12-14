@@ -1,7 +1,7 @@
 //! The text map an agent reads: one character per block of floor round the base.
 
-use nav_core::cells::{GRID_UNKNOWN, is_occupied};
-use nav_core::{Grid, Pose2};
+use nav_rs::cells::{GRID_UNKNOWN, is_occupied};
+use nav_rs::{Grid, Pose2};
 
 /// Metres of floor per character.
 pub const BLOCK_M: f64 = 0.25;

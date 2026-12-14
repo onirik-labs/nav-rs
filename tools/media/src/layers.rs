@@ -1,6 +1,6 @@
 //! What every scene draws the same way.
 
-use nav_core::cells::{GRID_UNKNOWN, is_occupied};
+use nav_rs::cells::{GRID_UNKNOWN, is_occupied};
 use nav_rs::controller::LocalController;
 use nav_rs::follow::{Base, DiffDriveBase, Limits};
 use nav_rs::footprint::{Footprint, REFERENCE_BOX};

@@ -1,8 +1,8 @@
 use super::*;
+use crate::cells::GRID_UNKNOWN;
 use crate::costmap::Circle;
 use crate::sim::room;
 use crate::state::{AbortReason, NavState};
-use nav_core::cells::GRID_UNKNOWN;
 
 const FP: Footprint = Footprint::Circle { radius_m: 0.3 };
 

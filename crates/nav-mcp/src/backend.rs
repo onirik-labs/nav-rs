@@ -8,7 +8,6 @@
 //! out parks in [`NavState::Blocked`] with a [`BlockedReport`] for the caller to answer
 //! ([`NavBackend::resolve`]), instead of the base standing against what blocks it.
 
-use nav_core::{Grid, Pose2};
 use nav_rs::costmap::{Circle, costmap, paint_keepouts};
 use nav_rs::goals::{self, Evidence, GoalCheck, GoalRefusal, Mission, MissionCmd, MissionPhase};
 use nav_rs::guard::{StopReason, Verdict};
@@ -18,6 +17,7 @@ use nav_rs::planner::{PlanError, Planner, TurningAStar, first_blocked};
 use nav_rs::sim::{Sim, SimParams, Slip, WALL_LOGIT};
 use nav_rs::state::{Choice, NavState};
 use nav_rs::zones::SpeedZones;
+use nav_rs::{Grid, Pose2};
 
 /// Where the base is and what it is doing about its goal.
 #[derive(Clone, Debug, PartialEq)]
