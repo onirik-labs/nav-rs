@@ -6,10 +6,10 @@ a navigator that supervises a goal and recovers when it is blocked, goal checks,
 missions, a command mux, behaviors, frontier queries, an occupancy mapper and a scan localizer
 for range sensors, and a kinematic simulator.
 
-There is no middleware, no I/O and no async runtime inside. The caller owns the clock and the
-transport; the library decides where the robot goes and whether a command is safe to send. Time
-is passed in (MPPI's solve budget aside, see Determinism). It maps from range scans when you hand them in (`mapping`), and
-otherwise reads the occupancy grid you give it.
+Without the `mcp` feature there is no middleware, no I/O and no async runtime inside. The caller
+owns the clock and the transport; the library decides where the robot goes and whether a command
+is safe to send. Time is passed in (MPPI's solve budget aside, see Determinism). It maps from
+range scans when you hand them in (`mapping`), and otherwise reads the occupancy grid you give it.
 
 ## Install
 
@@ -149,6 +149,7 @@ refactor must not change.
 |---|---|---|
 | `parallel` | on | MPPI scores rollouts on helper threads when `MppiParams::threads` is above 1; without it every solve runs on the caller's thread and decides the same |
 | `serde` | off | `Serialize` and `Deserialize` on the parameter types. Additive |
+| `mcp` | off | The MCP server on stdio over the simulator: the module `mcp` and the binary `nav-mcp` (see `MCP.md`, the module docs). Turns on `serde`; adds `rmcp`, `tokio` and `serde_json`, and the only file and environment reads |
 
 With `--no-default-features` the crate checks for `wasm32-unknown-unknown`.
 

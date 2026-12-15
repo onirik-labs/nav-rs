@@ -8,8 +8,10 @@ Three surfaces: the MCP server (drive a simulated robot), the skills (how to cha
 `nav-mcp` speaks MCP over stdio and talks to a `NavBackend` trait (map, plan, check a goal, send a
 goal, status, cancel, blocked reports, speed zones, missions, slip and localisation). It ships one
 backend, the kinematic simulator in `nav_rs::sim`, running through the navigator with
-`OnBlock::Ask`, on a synthetic or loaded map. The binary is `nav-mcp` (`cargo run -p nav-mcp`, no
-flags); a session starts on the `empty` room. `load_map` takes `empty`, `wall` (no way round it),
+`OnBlock::Ask`, on a synthetic or loaded map. The binary is `nav-mcp`, behind nav-rs's `mcp` feature
+(`cargo install nav-rs --features mcp`, or `pip install pynav-rs`; from a checkout
+`cargo run --release -p nav-rs --features mcp --bin nav-mcp`; no flags); a session starts on the
+`empty` room. `load_map` takes `empty`, `wall` (no way round it),
 `doorway` (a 1.4 m gap) or `rooms` (two rooms with walls all round, the map a scan can be
 localised in), or the file name, in the directory `NAV_MCP_DATA_DIR` names, of a `.pgm` image (with `resolution_m` and `origin`) or a `.json`
 occupancy grid (`width`, `height`, `resolution`, `origin`, `data`, -1 unknown, above 50
@@ -37,7 +39,7 @@ Invariants: every motion goes through `guard`; the navigator proposes, the guard
 is no raw-twist tool. A goal that cannot be reached is refused before anything moves, with its
 reason and the nearest free spot, as a tool error reading `refused, nothing moves: {json}`.
 
-[`crates/nav-mcp/README.md`](../crates/nav-mcp/README.md) has each tool's arguments and reply, a
+[`crates/nav-rs/MCP.md`](../crates/nav-rs/MCP.md) has each tool's arguments and reply, a
 client configuration and a sample session.
 
 ## Skills

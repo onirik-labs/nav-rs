@@ -113,12 +113,13 @@ See [crates/nav-py](crates/nav-py/README.md).
 ## Quick start: MCP
 
 ```sh
-cargo run --release -p nav-mcp      # a stdio server on a simulated base, starts on the `empty` room
+cargo install nav-rs --features mcp && nav-mcp     # or: pip install pynav-rs && nav-mcp
+cargo run --release -p nav-rs --features mcp --bin nav-mcp   # from a checkout
 ```
 
-An agent plans, previews and drives through 27 tools. There is no raw-velocity tool: every motion
-is a pose goal the guard checks. See [crates/nav-mcp](crates/nav-mcp/README.md) and
-[docs/agents.md](docs/agents.md).
+A stdio server on a simulated base, starting on the `empty` room. An agent plans, previews and
+drives through 27 tools. There is no raw-velocity tool: every motion is a pose goal the guard
+checks. See [crates/nav-rs/MCP.md](crates/nav-rs/MCP.md) and [docs/agents.md](docs/agents.md).
 
 ## Examples
 
@@ -146,10 +147,10 @@ The Python examples need `just py` first.
 |---|---|---|
 | [`nav-rs`](crates/nav-rs/README.md) | the stack, plus `Pose2`, `Twist2` and `Grid<T>` at the root | `glam` |
 | [`nav-py`](crates/nav-py/README.md) | Python bindings (pyo3, abi3, maturin), module `nav_rs` | `nav-rs`, `pyo3`, `numpy`, `serde`, `serde_json` |
-| [`nav-mcp`](crates/nav-mcp/README.md) | MCP server over stdio, backed by the simulator | `nav-rs` (with `serde`), `rmcp`, `tokio`, `serde`, `serde_json` |
 
-Only `nav-rs` is on crates.io and `pynav-rs` on PyPI; `nav-mcp` runs from a checkout.
-Features of `nav-rs`: `parallel` (default) and `serde`.
+Only `nav-rs` is on crates.io and `pynav-rs` on PyPI. Features of `nav-rs`: `parallel` (default),
+`serde`, and `mcp`: the MCP server ([MCP.md](crates/nav-rs/MCP.md)), the binary `nav-mcp`, with
+`rmcp` and `tokio`.
 
 ## Safety
 

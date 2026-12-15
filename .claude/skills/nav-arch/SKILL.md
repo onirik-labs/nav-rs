@@ -6,7 +6,8 @@ description: Use when you need the map of the nav-rs workspace: which crate or m
 # nav-rs architecture
 
 Crates: `nav-rs` (the stack; at its root Pose2 and its frame algebra, Twist2, Grid, cell constants)
-<- `nav-odometry` (kinematics, dead reckoning); `nav-py` and `nav-mcp` sit on top.
+<- `nav-odometry` (kinematics, dead reckoning); `nav-py` sits on top. The MCP server is
+`nav_rs::mcp` and the binary `nav-mcp`, behind nav-rs's `mcp` feature.
 
 Flow: grid (`Grid<i8>` logits) -> `denoise`/`zones` -> `costmap` (`Grid<u8>`) -> crop -> `planner`
 -> `controller` (`follow` RPP or `mppi`) -> `guard` -> `mux` -> base. The `navigator` sits between
@@ -28,7 +29,8 @@ Runnable entry points: `crates/nav-rs/examples/` (`quickstart`, `bring_your_own_
 `mppi_bench`) and
 `crates/nav-odometry/examples/wheel_odometry.rs`. Each crate has a `README.md`.
 
-Features: `parallel` (default, MPPI helper threads), `serde` (additive).
+Features: `parallel` (default, MPPI helper threads), `serde` (additive), `mcp` (the MCP server
+in `src/mcp/` and `src/bin/nav-mcp.rs`; the only code with rmcp, tokio, files or the environment).
 
 Read `docs/architecture.md` for the full table and the Nav2 concept mapping. Module paths are
 stable; check `CHANGELOG.md` before assuming an old item still exists.

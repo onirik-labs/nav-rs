@@ -22,7 +22,7 @@
 - [nav-rs](crates/nav-rs/README.md): the stack
 - [nav-odometry](crates/nav-odometry/README.md): wheel kinematics and dead reckoning (not published)
 - [nav-py](crates/nav-py/README.md): Python bindings
-- [nav-mcp](crates/nav-mcp/README.md): MCP server over the simulator: 27 tools, none takes a velocity
+- [MCP server](crates/nav-rs/MCP.md): nav-rs's `mcp` feature and the binary `nav-mcp`, over the simulator: 27 tools, none takes a velocity
 
 ## Code
 

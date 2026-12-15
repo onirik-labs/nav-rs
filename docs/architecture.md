@@ -48,9 +48,9 @@ the twist. It proposes; the guard disposes, and stays the last stage before the 
 (`TickIntegrator`), and `gyro_yaw` to fuse a gyro into the heading. Its output is a `Pose2`
 (`crates/nav-odometry/examples/wheel_odometry.rs`).
 
-Dependencies run one way: `nav-rs` <- `nav-odometry`; `nav-py` and `nav-mcp` depend on those and
-nothing depends on them. `nav-rs` pulls no async runtime, no I/O and nothing but `glam` (and
-`serde` when enabled).
+Dependencies run one way: `nav-rs` <- `nav-odometry`; `nav-py` depends on those and nothing
+depends on it. Without its `mcp` feature, `nav-rs` pulls no async runtime, no I/O and nothing but
+`glam` (and `serde` when enabled). The MCP server is `nav_rs::mcp` behind that feature.
 
 ## Boundary with a SLAM backend
 
@@ -91,6 +91,7 @@ in as the costmap's input like any other grid.
 |---|---|---|
 | `parallel` | on | MPPI scores rollouts on helper threads when `MppiParams::threads > 1`. Off: the caller's thread; commands are identical. |
 | `serde` | off | `Serialize` and `Deserialize` on parameter types, `Pose2`, `Twist2` and `Grid`. Additive. |
+| `mcp` | off | The MCP server on stdio (`nav_rs::mcp`, the binary `nav-mcp`), with `rmcp` and `tokio`. Turns on `serde`. Nothing outside `src/mcp/` uses either. |
 
 `cargo check --target wasm32-unknown-unknown -p nav-rs --no-default-features` keeps a browser
 build possible (`just wasm`).

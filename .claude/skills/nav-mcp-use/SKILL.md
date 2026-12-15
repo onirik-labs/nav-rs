@@ -5,7 +5,9 @@ description: Use when starting or driving the nav-rs MCP server: how to launch i
 
 # nav-mcp
 
-Start (stdio, no flags): `cargo run -p nav-mcp`. Register it in your MCP client as a stdio command.
+Start (stdio, no flags): `nav-mcp`, from `cargo install nav-rs --features mcp` or
+`pip install pynav-rs`; from a checkout `cargo run --release -p nav-rs --features mcp --bin nav-mcp`.
+Register it in your MCP client as a stdio command.
 The session starts on the `empty` room; `load_map` takes `empty`, `wall`, `doorway`, `rooms` (the
 one a scan can be localised in), or a `.pgm` or `.json` grid file named bare, in the directory `NAV_MCP_DATA_DIR` names. Time runs only under
 `step_sim`, and only while a goal or a mission is in progress.
@@ -28,4 +30,5 @@ refused before anything moves: `refused, nothing moves: {json}` with `reason`, `
 path, and the test `the_tools_are_the_listed_ones_and_none_takes_a_velocity` lists it.
 
 Each tool's arguments and reply, a client configuration and a sample session:
-`crates/nav-mcp/README.md`.
+`crates/nav-rs/MCP.md`. The code is `crates/nav-rs/src/mcp/`; the stdio tests are
+`crates/nav-rs/tests/mcp_stdio.rs` (`cargo test -p nav-rs --features mcp --test mcp_stdio`).

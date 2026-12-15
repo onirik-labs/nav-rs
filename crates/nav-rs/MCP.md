@@ -1,6 +1,7 @@
-# nav-mcp
+# The MCP server: `nav-mcp`
 
-A Model Context Protocol server, over stdio, that lets an agent drive a simulated mobile base with
+nav-rs's `mcp` feature (off by default): the module `nav_rs::mcp` and the binary `nav-mcp`, a
+Model Context Protocol server, over stdio, that lets an agent drive a simulated mobile base with
 the nav-rs stack: load a map, look at it, plan and preview goals, name places, send the base to a
 pose, a place or a sequence of them, answer a goal that is blocked, and run the simulation until
 it gets there.
@@ -14,8 +15,13 @@ agent cannot command a raw twist.
 ## Run
 
 ```sh
-cargo run --release -p nav-mcp
+cargo install nav-rs --features mcp     # or: pip install pynav-rs (every wheel carries it)
+nav-mcp
 ```
+
+From a checkout: `cargo run --release -p nav-rs --features mcp --bin nav-mcp`. In Rust,
+`nav_rs::mcp::serve_stdio()` runs the same server in the calling process; in Python,
+`nav_rs.mcp.serve()`.
 
 The server takes no flags and starts on the `empty` room. An MCP client starts it as a child
 process; a generic client configuration:
@@ -24,12 +30,15 @@ process; a generic client configuration:
 {
   "mcpServers": {
     "nav": {
-      "command": "cargo",
-      "args": ["run", "--release", "--manifest-path", "/path/to/nav-rs/Cargo.toml", "-p", "nav-mcp"]
+      "command": "nav-mcp"
     }
   }
 }
 ```
+
+From a checkout, the command is `cargo` with the arguments `["run", "--release",
+"--manifest-path", "/path/to/nav-rs/Cargo.toml", "-p", "nav-rs", "--features", "mcp", "--bin",
+"nav-mcp"]`.
 
 ## Tools
 
@@ -105,7 +114,7 @@ a path.
 
 ## A session
 
-What `crates/nav-mcp/tests/stdio.rs` drives through the server:
+What `crates/nav-rs/tests/mcp_stdio.rs` drives through the server:
 
 | Session | The replies show |
 |---|---|

@@ -30,8 +30,8 @@ Reporters are credited in `CHANGELOG.md` unless they ask not to be.
    command whose swept outline reaches a lethal cell of the crop it was given, or for which a call
    does not return.
 2. **A panic, a hang or an unbounded allocation reachable from data a caller does not control:**
-   an MCP tool argument or a JSON map (`nav-mcp`), a Python argument (`nav-py`), a deserialised
-   parameter file (the `serde` feature).
+   an MCP tool argument or a JSON map (nav-rs's `mcp` feature), a Python argument (`nav-py`), a
+   deserialised parameter file (the `serde` feature).
 3. **Memory unsafety.** The one `unsafe` area is the NEON kernel in the MPPI cost of `nav-rs`.
 
 ## What does not

@@ -4,7 +4,7 @@ All notable changes to the nav-rs crates. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the crates follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html): while the version is 0.x, a breaking
 change bumps the minor number and a patch release never removes or changes a public item.
-The four crates share one version; `nav-rs` is the one published to crates.io.
+The three crates share one version; `nav-rs` is the one published to crates.io.
 
 ## [0.2.0] - 2026-12-15
 
@@ -19,8 +19,14 @@ The four crates share one version; `nav-rs` is the one published to crates.io.
   `nav-core/serde` is `nav-rs/serde`. `nav-rs` depends on `glam` directly.
 - `nav-odometry` depends on `nav-rs` in place of `nav-core`: `nav_odometry::{Pose2, Twist2,
   wrap_pi}` are `nav_rs`'s. Its own paths are the same.
-- Only `nav-rs` is published to crates.io. `nav-odometry` and `nav-mcp` are `publish = false`
-  (a git or path dependency); `nav-py` ships to PyPI as `pynav-rs`.
+- `nav-mcp` is part of `nav-rs`, behind the feature `mcp` (off by default): the crate is removed,
+  `nav_mcp::{backend, maps, server, view}` are `nav_rs::mcp::{backend, maps, server, view}`, and
+  the binary is built from `nav-rs` with `--features mcp`. The binary's name, its tools and
+  `NAV_MCP_DATA_DIR` are the same. Install it with `cargo install nav-rs --features mcp` or
+  `pip install pynav-rs`, then run `nav-mcp`; from a checkout,
+  `cargo run --release -p nav-rs --features mcp --bin nav-mcp`.
+- Only `nav-rs` is published to crates.io. `nav-odometry` is `publish = false` (a git or path
+  dependency); `nav-py` ships to PyPI as `pynav-rs`.
 - nav-mcp's file tools (`places_load`, `places_save`, a map file in `load_map`) take a bare file
   name in the directory `NAV_MCP_DATA_DIR` names, and are off without it. A path is refused:
   an agent's arguments are untrusted.
@@ -53,6 +59,10 @@ The four crates share one version; `nav-rs` is the one published to crates.io.
 
 ### Added
 
+- `nav_rs::mcp::serve_stdio()` (feature `mcp`): the MCP server on the process's stdin and
+  stdout, the entry point of the `nav-mcp` binary.
+- `pynav-rs` carries the MCP server: `nav_rs.mcp.serve()` and the `nav-mcp` console script
+  (`python -m nav_rs.mcp`). nav-py's cargo feature `mcp` is on by default.
 - `Pose2::{compose, inverse, between, apply, IDENTITY}`.
 - `navigator`: a goal's supervision as a pure state machine. Blocks are confirmed over several
   crops, small detours are taken at once, a base the guard holds is rerouted another way, a base
@@ -113,7 +123,7 @@ The four crates share one version; `nav-rs` is the one published to crates.io.
 ### Changed
 
 - The `explore` example picks its goals with `explore::next_goals`.
-- `nav-mcp` builds `nav-rs` with its `serde` feature, for the places files.
+- The MCP server needs `nav-rs`'s `serde` feature, for the places files: `mcp` turns it on.
 
 ### Fixed
 
