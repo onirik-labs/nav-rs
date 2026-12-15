@@ -274,7 +274,8 @@ impl Slip {
 pub struct SimParams {
     /// The control period, s.
     pub dt_s: f64,
-    /// Control ticks between two crops of the world round the base.
+    /// Control ticks between two crops of the world round the base. The guard stops the base on
+    /// a crop older than `guard.max_costmap_age_ms`.
     pub crop_every: u32,
     /// The crop's side, cells.
     pub crop_cells: usize,
@@ -418,6 +419,8 @@ pub struct Sim {
     nav: Option<Navigator>,
     /// Grows with every crop taken.
     crop_seq: u64,
+    /// The tick the crop was taken on: the guard reads its age from it.
+    crop_tick: u64,
     /// The navigator's path revision before the goal's first plan.
     goal_rev0: u64,
     /// The world as it is, and its costmap, when the world set is only what was mapped.
@@ -474,6 +477,7 @@ impl Sim {
             speed_zones: SpeedZones::default(),
             nav,
             crop_seq: 0,
+            crop_tick: 0,
             goal_rev0: 0,
             truth: None,
             odom: start,
@@ -573,8 +577,8 @@ impl Sim {
     /// Discs the stack keeps out of, from the next tick on: the planner and the crop round the
     /// base read them as walls ([`paint_keepouts`]), painted in after the clearing a plan request
     /// asks for ([`PlanRequest::clear_around_m`](crate::navigator::PlanRequest::clear_around_m)),
-    /// so no clearing lifts one. They are rules, not things: the sensor and [`Tick::contact`]
-    /// read the world without them. Empty: none.
+    /// so no clearing lifts one, and the guard reads them as keep-outs. They are rules, not
+    /// things: the sensor and [`Tick::contact`] read the world without them. Empty: none.
     pub fn set_keepouts(&mut self, keepouts: &[Circle]) {
         self.keepouts = keepouts.to_vec();
         self.walled = walled(&self.world, &self.keepouts, &self.params.cost);
@@ -888,6 +892,7 @@ impl Sim {
     fn sense(&mut self) {
         if self.ticks.is_multiple_of(u64::from(self.params.crop_every)) {
             self.crop_seq += 1;
+            self.crop_tick = self.ticks;
             let at = self.believed();
             self.crop = crop_costmap(
                 self.walled.as_ref().map_or(&self.world, |w| &w.0),
@@ -905,12 +910,22 @@ impl Sim {
     fn drive(&mut self, nav: Aimed, plain: bool, stepped: bool) -> Tick {
         let p = &self.params;
         let areas = Areas {
-            keepouts: &[],
+            keepouts: &self.keepouts,
             speed: Some(&self.speed_zones),
         };
         let at = self.believed();
-        let guarded =
-            |aimed| guard_zoned(aimed, at, Some(&self.crop), 0, areas, &self.base, &p.guard);
+        let age_ms = ((self.ticks - self.crop_tick) as f64 * p.dt_s * 1e3) as u64;
+        let guarded = |aimed| {
+            guard_zoned(
+                aimed,
+                at,
+                Some(&self.crop),
+                age_ms,
+                areas,
+                &self.base,
+                &p.guard,
+            )
+        };
         let (nav_cmd, verdict) = guarded(nav);
         let teleop_cmd = self
             .teleop
@@ -1114,6 +1129,35 @@ mod tests {
             sim.pose().x_m + r < 1.5,
             "short of the wall: {:?}",
             sim.pose()
+        );
+    }
+
+    /// The guard reads the crop's age: crops further apart than its limit stop the base on the
+    /// first tick the crop is older than that.
+    #[test]
+    fn a_crop_older_than_the_guard_allows_stops_the_base() {
+        let params = SimParams {
+            crop_every: 40,
+            ..SimParams::default()
+        };
+        let tick_ms = params.dt_s * 1e3;
+        let limit_ms = params.guard.max_costmap_age_ms as f64;
+        assert!(f64::from(params.crop_every) * tick_ms > limit_ms);
+        // The crop is taken on tick 0; tick `n` reads it `n` ticks old.
+        let last_fresh = (limit_ms / tick_ms).floor() as usize;
+        let mut sim = Sim::new(room(6.0, 0.05, &[]), pose(0.0, 0.0, 0.0), params).unwrap();
+        sim.set_goal(pose(2.0, 0.0, 0.0)).unwrap();
+        for n in 0..=last_fresh {
+            let t = sim.step();
+            assert_ne!(
+                t.verdict,
+                Verdict::Stopped(StopReason::StaleCostmap),
+                "tick {n}"
+            );
+        }
+        assert_eq!(
+            sim.step().verdict,
+            Verdict::Stopped(StopReason::StaleCostmap)
         );
     }
 
@@ -1512,5 +1556,18 @@ mod sensing_tests {
         assert_eq!(sim.state(), NavState::Aborted(AbortReason::StartInLethal));
         // The sensor reads the world without it: the empty room returns nothing.
         assert!(sim.scan().ranges_m.iter().all(|r| !r.is_finite()));
+        // The guard reads the discs too: inside one, a twist towards its centre is a keep-out stop.
+        let ahead = Circle {
+            x: 0.2,
+            y: 0.0,
+            r: 0.3,
+        };
+        let mut sim = Sim::new(room(6.0, 0.05, &[]), Pose2::default(), navigated()).unwrap();
+        sim.set_keepouts(&[ahead]);
+        let t = sim.step_with(DiffTwist { v: 0.2, w: 0.0 });
+        assert_eq!(
+            t.verdict,
+            Verdict::Stopped(crate::guard::StopReason::Keepout)
+        );
     }
 }

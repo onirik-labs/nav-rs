@@ -41,6 +41,9 @@ The three crates share one version; `nav-rs` is the one published to crates.io.
   search visits only cells on the grid.
 - A progress window that expires while the host may still answer another request (owed under the
   plan timeout) does not spend the goal's one progress replan.
+- The simulator gives the guard the age of its costmap crop and its keep-outs, so a crop older than
+  `GuardParams::max_costmap_age_ms` stops the base (`StaleCostmap`), and inside a keep-out a move
+  towards its centre stops as `Keepout`.
 
 ## [0.2.0] - 2026-12-15
 
