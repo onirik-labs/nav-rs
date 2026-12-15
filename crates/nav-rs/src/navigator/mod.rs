@@ -964,9 +964,10 @@ impl<C: Controller> Navigator<C> {
                 self.escalate(BlockCause::NoProgress, now);
                 return Proposal::REST;
             }
-            self.progress_replanned = true;
             self.anchor = (view.pose, now);
+            // With another request owed the window asks nothing, so it spends no replan.
             if self.pending.is_none() {
+                self.progress_replanned = true;
                 self.issue(Purpose::Progress, None, now);
             }
         }
@@ -1077,13 +1078,22 @@ impl<C: Controller> Navigator<C> {
             self.last_stop,
             Some((StopReason::Collision | StopReason::TurnBlocked, _))
         );
-        let hold_in_force = matches!(
-            self.pending,
+        let hold_owed = match self.pending {
             Some(Pending {
                 purpose: Purpose::Hold(_),
+                due_ns,
                 ..
-            })
-        );
+            }) => Some(due_ns),
+            _ => None,
+        };
+        let hold_in_force = hold_owed.is_some();
+        // A hold reroute is due when it is issued: until `plan_timeout_s` has run since, the host
+        // may still answer it, and the clocks start again instead of ending recovery.
+        if hold_owed.is_some_and(|t| secs(now, t) < self.params.plan_timeout_s) {
+            self.hold_since_ns = None;
+            self.no_rollout_since_ns = None;
+            return;
+        }
         if rerouteable && self.hold_reroutes < self.params.hold_reroutes_max && !hold_in_force {
             self.cause = Some(cause);
             self.issue(Purpose::Hold(cause), None, now);

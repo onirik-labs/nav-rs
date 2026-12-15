@@ -603,6 +603,30 @@ fn a_held_base_asks_for_another_way_and_takes_only_another_way() {
 }
 
 #[test]
+fn a_hold_reroute_that_is_owed_is_waited_for() {
+    // A host that answers late: the hold clock firing again does not end the goal while the
+    // host still has `plan_timeout_s` to answer the reroute.
+    let d = NavigatorParams::default();
+    let mut h = rpp_host(OnBlock::Recover);
+    h.following();
+    h.ticks(ticks_in(d.guard_held_s) + 1, COLLISION);
+    let req = h
+        .nav
+        .plan_request(h.now)
+        .expect("a hold reroute is asked for");
+    let asked = h.now - DT_NS;
+    h.ticks(ticks_in(d.guard_held_s) + 2, COLLISION);
+    assert_eq!(h.nav.state(), NavState::Following, "held again, still owed");
+    assert_eq!(h.nav.plan_request(h.now), Some(req));
+    while h.now <= asked + ns(d.plan_timeout_s + 0.1) {
+        assert_eq!(h.nav.state(), NavState::Following);
+        assert_eq!(h.nav.plan_request(h.now), Some(req));
+        h.tick(COLLISION);
+    }
+    assert_eq!(h.nav.state(), NavState::Aborted(AbortReason::GuardHeld));
+}
+
+#[test]
 fn a_keepout_hold_ends_recovery_without_a_reroute() {
     let mut h = rpp_host(OnBlock::Recover);
     h.following();
@@ -758,6 +782,36 @@ fn no_progress_asks_one_replan_then_ends_recovery() {
     h.ticks(ticks_in(45.0), Verdict::Admit);
     assert_eq!(h.nav.state(), NavState::Following);
     assert_eq!(h.nav.plan_request(h.now), None);
+}
+
+#[test]
+fn a_progress_window_with_a_request_owed_does_not_spend_the_replan() {
+    // A block replan never answered: the progress windows that run out meanwhile ask nothing,
+    // so the block timeout ends the goal, not a second window.
+    let p = NavigatorParams {
+        progress_window_s: 2.0,
+        ..params(OnBlock::Recover)
+    };
+    let mut h = Host::new(
+        p,
+        Probe {
+            avoid: true,
+            ..Probe::rpp()
+        },
+    );
+    h.following();
+    let start = h.now;
+    h.confirm_block();
+    let req = h.nav.plan_request(h.now).expect("the block's replan");
+    while h.now < start + ns(4.1) {
+        h.tick(Verdict::Admit);
+    }
+    assert_eq!(h.nav.state(), NavState::Following, "two windows run out");
+    assert_eq!(h.nav.plan_request(h.now), Some(req));
+    while h.now < start + ns(10.1) {
+        h.tick(Verdict::Admit);
+    }
+    assert_eq!(h.nav.state(), NavState::Aborted(AbortReason::Blocked));
 }
 
 /// Pins that the block timeout ends the goal: under `OnBlock::Recover`, a base held by a block
