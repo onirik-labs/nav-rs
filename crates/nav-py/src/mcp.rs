@@ -7,6 +7,6 @@ use pyo3::prelude::*;
 #[pyfunction]
 #[pyo3(name = "_mcp_serve")]
 pub fn mcp_serve(py: Python<'_>) -> PyResult<()> {
-    py.detach(|| nav_rs::mcp::serve_stdio().map_err(|e| e.to_string()))
-        .map_err(pyo3::exceptions::PyRuntimeError::new_err)
+    py.detach(nav_rs::mcp::serve_stdio)
+        .map_err(|e| pyo3::exceptions::PyRuntimeError::new_err(e.to_string()))
 }

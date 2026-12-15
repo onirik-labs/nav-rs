@@ -20,13 +20,10 @@ jobs:
       - run: cargo fmt --all -- --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo clippy -p nav-rs --all-targets --no-default-features -- -D warnings
-      - run: cargo clippy -p nav-rs --features mcp -- -D warnings
-      - run: cargo clippy -p nav-rs --all-targets --features mcp -- -D warnings
       - run: cargo clippy -p nav-py --no-default-features -- -D warnings
       - run: cargo test --workspace
       - run: cargo test -p nav-rs --no-default-features
       - run: cargo test -p nav-rs --features serde --test serde_params
-      - run: cargo test -p nav-rs --features mcp --lib --test mcp_stdio
       - run: cargo doc --workspace --no-deps
       - name: examples
         run: |

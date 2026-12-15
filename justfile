@@ -14,17 +14,14 @@ lint:
     cargo clippy --workspace --all-targets -- -D warnings
     cargo clippy -p nav-rs --all-targets --no-default-features -- -D warnings
     cargo clippy -p nav-rs --all-targets --features serde -- -D warnings
-    cargo clippy -p nav-rs --features mcp -- -D warnings
-    cargo clippy -p nav-rs --all-targets --features mcp -- -D warnings
     cargo clippy -p nav-py --no-default-features -- -D warnings
 
-# Every test, then nav-rs again without the worker pool, then the serde round trips, then the MCP
-# server (module tests and the stdio tests against the `nav-mcp` binary).
+# Every test (nav-py turns on `mcp`, so the MCP server's tests run here too), then nav-rs again
+# without the worker pool, then the serde round trips.
 test:
     cargo test --workspace
     cargo test -p nav-rs --no-default-features
     cargo test -p nav-rs --features serde --test serde_params
-    cargo test -p nav-rs --features mcp --lib --test mcp_stdio
 
 # MPPI's control tick: timings, and per scene a decision hash that must not change.
 bench *ARGS:

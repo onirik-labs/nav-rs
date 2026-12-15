@@ -67,7 +67,8 @@ fail=0
 # Hits a class allows, by class name: a release heading in CHANGELOG.md,
 # `## [X.Y.Z] - YYYY-MM-DD`, is the one date the tree carries.
 declare -A allow=(
-  ["dated note"]='(^\./|:)CHANGELOG\.md:[0-9]+:## \[[0-9]+\.[0-9]+\.[0-9]+\] - 20[0-9]{2}-[01][0-9]-[0-3][0-9]$'
+  # Release headings in the changelog, and the MCP protocol version (MCP names versions by date).
+  ["dated note"]='(^\./|:)CHANGELOG\.md:[0-9]+:## \[[0-9]+\.[0-9]+\.[0-9]+\] - 20[0-9]{2}-[01][0-9]-[0-3][0-9]$|(^\./|:)crates/nav-py/tests/test_mcp\.py:[0-9]+:PROTOCOL = "20[0-9]{2}-[01][0-9]-[0-3][0-9]"$'
 )
 
 # scan <class> <regex> <self: 0 excludes this script, 1 includes it>

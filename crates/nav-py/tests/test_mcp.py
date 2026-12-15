@@ -10,8 +10,8 @@ import sys
 import pytest
 
 # A protocol version the server's rmcp accepts in `initialize`. MCP names its versions by date;
-# joined from parts so the denylist's date class does not read it as a dated note.
-PROTOCOL = "-".join(("2025", "06", "18"))
+# scripts/denylist.sh allows this one line.
+PROTOCOL = "2025-06-18"
 
 
 @pytest.fixture
