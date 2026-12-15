@@ -26,7 +26,7 @@ The three crates share one version; `nav-rs` is the one published to crates.io.
   as that many), and `person::velocity` on a track with stamps out of order (`None`).
 - The navigator waits for a hold reroute it asked for, up to the plan timeout, before giving the
   goal up.
-- A progress window that expires while another request is owed does not spend the goal's one
+- A progress window that expires while the host may still answer another request (owed under the plan timeout) does not spend the goal's one
   progress replan.
 
 ## [0.2.0] - 2026-12-15

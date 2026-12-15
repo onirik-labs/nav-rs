@@ -618,11 +618,13 @@ fn a_hold_reroute_that_is_owed_is_waited_for() {
     h.ticks(ticks_in(d.guard_held_s) + 2, COLLISION);
     assert_eq!(h.nav.state(), NavState::Following, "held again, still owed");
     assert_eq!(h.nav.plan_request(h.now), Some(req));
-    while h.now <= asked + ns(d.plan_timeout_s + 0.1) {
+    while h.now < asked + ns(d.plan_timeout_s) {
         assert_eq!(h.nav.state(), NavState::Following);
         assert_eq!(h.nav.plan_request(h.now), Some(req));
         h.tick(COLLISION);
     }
+    // At the timeout, not a further `guard_held_s` later.
+    h.tick(COLLISION);
     assert_eq!(h.nav.state(), NavState::Aborted(AbortReason::GuardHeld));
 }
 
@@ -812,6 +814,30 @@ fn a_progress_window_with_a_request_owed_does_not_spend_the_replan() {
         h.tick(Verdict::Admit);
     }
     assert_eq!(h.nav.state(), NavState::Aborted(AbortReason::Blocked));
+
+    // The block reads clear and the host never answers: once the request is past its timeout a
+    // window spends the replan, and the next one ends the goal.
+    let mut h = Host::new(
+        p,
+        Probe {
+            avoid: true,
+            ..Probe::rpp()
+        },
+    );
+    h.following();
+    h.confirm_block();
+    let asked = h.now;
+    while h.now < asked + ns(p.plan_timeout_s + 2.0 * p.progress_window_s + 0.1)
+        && h.nav.state() == NavState::Following
+    {
+        h.set_crop(clear_crop());
+        h.tick(Verdict::Admit);
+    }
+    assert_eq!(
+        h.nav.state(),
+        NavState::Aborted(AbortReason::NoProgress),
+        "an owed request past its timeout does not hold off the progress windows"
+    );
 }
 
 /// Pins that the block timeout ends the goal: under `OnBlock::Recover`, a base held by a block

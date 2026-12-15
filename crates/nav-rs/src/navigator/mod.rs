@@ -965,10 +965,16 @@ impl<C: Controller> Navigator<C> {
                 return Proposal::REST;
             }
             self.anchor = (view.pose, now);
-            // With another request owed the window asks nothing, so it spends no replan.
-            if self.pending.is_none() {
+            // A request the host may still answer (owed under `plan_timeout_s`) can bring the
+            // progress this window lacks: the window asks nothing and spends no replan.
+            let answerable = self
+                .pending
+                .is_some_and(|q| secs(now, q.due_ns) < p.plan_timeout_s);
+            if !answerable {
                 self.progress_replanned = true;
-                self.issue(Purpose::Progress, None, now);
+                if self.pending.is_none() {
+                    self.issue(Purpose::Progress, None, now);
+                }
             }
         }
         // 4. Drive.
@@ -1088,10 +1094,8 @@ impl<C: Controller> Navigator<C> {
         };
         let hold_in_force = hold_owed.is_some();
         // A hold reroute is due when it is issued: until `plan_timeout_s` has run since, the host
-        // may still answer it, and the clocks start again instead of ending recovery.
+        // may still answer it. The clocks keep running, so recovery ends at that timeout.
         if hold_owed.is_some_and(|t| secs(now, t) < self.params.plan_timeout_s) {
-            self.hold_since_ns = None;
-            self.no_rollout_since_ns = None;
             return;
         }
         if rerouteable && self.hold_reroutes < self.params.hold_reroutes_max && !hold_in_force {
