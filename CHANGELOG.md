@@ -76,7 +76,9 @@ The three crates share one version; `nav-rs` is the one published to crates.io.
 - The guard judges a box's sweep between samples too: no point of the outline moves more than a
   quarter cell between two judged poses, so a cell a corner passes over inside one sample period
   stops the command. Where a quarter cell would take more than 32 poses a sample, 32 are judged
-  with the outline grown by the rest of the step.
+  with the outline grown by the rest of the step. Each sample is judged against the whole crop
+  whatever the base does between samples, and a sample period whose travel is not finite stops a
+  box (`Unsweepable`).
 
 ## [0.2.0] - 2026-12-15
 

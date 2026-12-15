@@ -283,20 +283,26 @@ pub fn guard_zoned(
     } else {
         0.0
     };
-    let deeper =
-        |near: &[Cell], q: Pose2| !fp.keeps_off_among(&pressed, near, q.x_m, q.y_m, q.theta_rad);
     let Some(n) = sweep_samples(cmd, base, p) else {
         return stop(StopReason::Unsweepable);
     };
     let Some((parts, grow)) = sweep_parts(cmd, fp, crop.res, p) else {
         return stop(StopReason::Unsweepable);
     };
-    // In collision at `q`: the centre in the inscribed ring, or the (grown) outline on an
-    // occupied cell.
+    let grown = |near: &[Cell], q: Pose2| fp.holds_any(near, q.x_m, q.y_m, q.theta_rad, grow);
+    // In collision at the sample `q`: the centre in the inscribed ring, or the outline on an
+    // occupied cell of the crop, or, past the pose cap, the grown outline on a cell near it.
     let hit = |near: &[Cell], q: Pose2, c: u8| {
-        c >= INSCRIBED || (boxed && fp.holds_any(near, q.x_m, q.y_m, q.theta_rad, grow))
+        c >= INSCRIBED
+            || (boxed && fp.first_hit(crop, q.x_m, q.y_m, q.theta_rad).is_some())
+            || (grow > 0.0 && grown(near, q))
     };
     let e = near_reach(cmd, fp, grow, p);
+    // A reach that is not finite picks no cell near the outline (a NaN one matches none), so
+    // nothing would be judged between samples.
+    if boxed && !e.is_finite() {
+        return stop(StopReason::Unsweepable);
+    }
     // One pass over the samples for the centres' bounds, then one read of the cells in reach. A
     // circle reads none: the crop's cost is its whole check.
     let cells = if boxed {
@@ -330,15 +336,17 @@ pub fn guard_zoned(
             for j in 1..parts {
                 let m = base.step(from, cmd, p.sample_s * j as f64 / parts as f64);
                 let bad = if left_ring {
-                    fp.holds_any(&near, m.x_m, m.y_m, m.theta_rad, grow)
+                    grown(&near, m)
                 } else {
-                    deeper(&near, m)
+                    !fp.keeps_off_among(&pressed, &near, m.x_m, m.y_m, m.theta_rad)
                 };
                 if bad {
                     return stop(StopReason::Collision);
                 }
             }
         }
+        // The sample itself is judged against the crop, as the cells near it assume `base`
+        // moves no faster than `cmd`; a base that does is still judged here.
         q = base.step(from, cmd, p.sample_s);
         // Inside a disc only a sample that does not close on its centre passes: leaving is fine.
         if keepouts
@@ -357,7 +365,7 @@ pub fn guard_zoned(
             left_ring = true;
             false
         } else if boxed {
-            centre_blocked(c) || deeper(&near, q)
+            centre_blocked(c) || !fp.keeps_off(&pressed, crop, q.x_m, q.y_m, q.theta_rad)
         } else {
             centre_blocked(c) || nearest_lethal_m(crop, q.x_m, q.y_m, d0 + 0.1) < d0 - SHRINK_EPS_M
         };
@@ -428,8 +436,10 @@ fn sweep_parts(cmd: DiffTwist, fp: &Footprint, res: f64, p: &GuardParams) -> Opt
         return Some((wanted as usize, 0.0));
     }
     // Every point the outline passes over within a step is within the step of the outline at its
-    // end; the quarter cell is already allowed.
-    Some((MAX_SWEEP_PARTS, travel / MAX_SWEEP_PARTS as f64 - step))
+    // end; the quarter cell is already allowed. An infinite travel (a sample period `validate`
+    // takes, at a top speed) grows it past any cell: no real growth.
+    let grow = travel / MAX_SWEEP_PARTS as f64 - step;
+    grow.is_finite().then_some((MAX_SWEEP_PARTS, grow))
 }
 
 /// How far an occupied cell may be from the outline (grown by `grow`) at a sample and still come
@@ -1655,6 +1665,8 @@ mod tests {
         inner: DiffDriveBase,
         steps: std::cell::Cell<usize>,
         stop_s: Option<f64>,
+        /// It moves this many times the twist it is sent: a base faster than its model.
+        scale: f64,
     }
 
     impl Bounded {
@@ -1663,6 +1675,7 @@ mod tests {
                 inner: base(),
                 steps: std::cell::Cell::new(0),
                 stop_s,
+                scale: 1.0,
             }
         }
     }
@@ -1674,6 +1687,10 @@ mod tests {
         fn step(&self, p: Pose2, c: DiffTwist, dt: f64) -> Pose2 {
             self.steps.set(self.steps.get() + 1);
             assert!(self.steps.get() <= 100_000, "the sweep does not end");
+            let c = DiffTwist {
+                v: c.v * self.scale,
+                w: c.w * self.scale,
+            };
             self.inner.step(p, c, dt)
         }
         fn stop_time(&self, c: DiffTwist) -> f64 {
@@ -1741,6 +1758,19 @@ mod tests {
             assert_eq!(out, STOPPED, "v {v}");
             assert_eq!(b.steps.get(), 0, "v {v} was swept");
         }
+        // A sample period `validate` takes, so long that a box's travel in it is infinite: no
+        // reach to pick the cells near it from.
+        let b = Bounded::new(None);
+        let long = GuardParams {
+            sample_s: 1e308,
+            ..boxed()
+        };
+        let cmd = DiffTwist { v: 2.0, w: 0.0 };
+        assert_eq!(
+            guard(cmd, Pose2::default(), Some(&crop), 0, &[], &b, &long),
+            STOPPED
+        );
+        assert_eq!(b.steps.get(), 0, "a sample of 1e308 s was swept");
         // An ordinary sweep is untouched.
         let b = Bounded::new(None);
         let cmd = DiffTwist { v: 0.2, w: 0.0 };
@@ -1752,54 +1782,94 @@ mod tests {
         let fine = Grid::new(-1.0, -1.0, 0.005, 400, 400, 0u8);
         let mut g = Grid::new(-6.0, -6.0, 0.05, 240, 240, -10i8);
         g.data[115 * 240 + 141] = 54;
-        let near = costmap(
-            &g,
-            &CostParams {
-                footprint: crate::footprint::REFERENCE_BOX,
-                ..CostParams::default()
-            },
-        );
-        let rows: [(&str, f64, DiffTwist, &Grid<u8>); 4] = [
+        let box_cost = CostParams {
+            footprint: crate::footprint::REFERENCE_BOX,
+            ..CostParams::default()
+        };
+        let near = costmap(&g, &box_cost);
+        // A cell 0.775 m ahead: at 1.5 times the twist the sixth (last) sample's nose covers it,
+        // while at the fifth it is past one sample's modelled travel (0.0485 m) of the nose.
+        let mut g = Grid::new(-6.0, -6.0, 0.05, 240, 240, -10i8);
+        g.data[120 * 240 + 135] = 54;
+        let ahead = costmap(&g, &box_cost);
+        enum Want {
+            /// Admitted, each sample stepped once for the bounds and once to judge it.
+            Admit,
+            /// Not stopped, judged between samples near the cell.
+            Between,
+            Collision,
+        }
+        // What, stop time, command, crop, the base's twist scale, verdict.
+        type Row<'a> = (&'a str, f64, DiffTwist, &'a Grid<u8>, f64, Want);
+        let rows: [Row; 5] = [
             (
                 "8006 samples, a free crop",
                 400.0,
                 DiffTwist { v: 1.0, w: 0.0 },
                 &crop,
+                1.0,
+                Want::Admit,
             ),
             (
                 "76 poses a sample wanted at 5 mm",
                 7.5,
                 DiffTwist { v: 1.5, w: 0.8 },
                 &fine,
+                1.0,
+                Want::Admit,
             ),
             (
                 "7 poses a sample, a free crop",
                 3.0,
                 DiffTwist { v: 1.5, w: 0.3 },
                 &crop,
+                1.0,
+                Want::Admit,
             ),
             (
                 "a cell 8 mm outside the corner's path",
                 3.0,
                 DiffTwist { v: 1.5, w: 0.3 },
                 &near,
+                1.0,
+                Want::Between,
+            ),
+            (
+                "a base 1.5 times faster than its twist, onto a cell at its last sample",
+                0.0,
+                DiffTwist { v: 0.97, w: 0.0 },
+                &ahead,
+                1.5,
+                Want::Collision,
             ),
         ];
-        for (what, stop_s, cmd, crop) in rows {
-            let circle = Bounded::new(Some(stop_s));
+        for (what, stop_s, cmd, crop, scale, want) in rows {
+            let circle = Bounded {
+                scale,
+                ..Bounded::new(Some(stop_s))
+            };
             guard(cmd, Pose2::default(), Some(crop), 0, &[], &circle, &p);
             let n = circle.steps.get();
-            let b = Bounded::new(Some(stop_s));
+            let b = Bounded {
+                scale,
+                ..Bounded::new(Some(stop_s))
+            };
             let out = guard(cmd, Pose2::default(), Some(crop), 0, &[], &b, &boxed());
             let steps = b.steps.get();
-            if std::ptr::eq(crop, &near) {
-                assert!(
+            match want {
+                Want::Admit => {
+                    assert_eq!(out, (cmd, Verdict::Admit), "{what}");
+                    assert_eq!(steps, 2 * n, "{what}: n {n}");
+                }
+                Want::Between => assert!(
                     !matches!(out.1, Verdict::Stopped(_)) && 2 * n < steps && steps < 7 * n,
                     "{what}: {out:?}, {steps} steps, n {n}"
-                );
-            } else {
-                assert_eq!(out, (cmd, Verdict::Admit), "{what}");
-                assert_eq!(steps, 2 * n, "{what}: n {n}");
+                ),
+                Want::Collision => assert_eq!(
+                    out,
+                    (DiffTwist::ZERO, Verdict::Stopped(StopReason::Collision)),
+                    "{what}"
+                ),
             }
         }
     }

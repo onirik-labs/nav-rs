@@ -80,7 +80,10 @@ impl Limits {
 /// not here: it is the cost model's (`CostParams::footprint`), which the guard is handed too.
 pub trait Base {
     fn limits(&self) -> Limits;
-    /// The pose after holding `cmd` for `dt` from `pose`.
+    /// The pose after holding `cmd` for `dt` from `pose`. The guard judges a box between its
+    /// samples on the occupied cells `cmd` can reach, so it takes `step` to be deterministic and
+    /// no faster than the twist (speed at most |v|, yaw rate at most |w|); each sample pose is
+    /// judged against the whole crop whatever `step` does.
     fn step(&self, pose: Pose2, cmd: DiffTwist, dt: f64) -> Pose2;
     /// Seconds to brake from `cmd` to rest at the limits. NaN when there is no such time
     /// (an acceleration limit that is not a positive number): the guard stops a command it
