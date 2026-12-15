@@ -21,9 +21,9 @@ The three crates share one version; `nav-rs` is the one published to crates.io.
   differential drive's acceleration limits are not positive) or a keep-out is not
   `Circle::is_valid`.
 - These public calls return instead of panicking: the RPP follower handed a shorter path without a
-  reset, `Mppi::solve` after `params.steps` changes (a zero horizon is no command),
-  `SpeckFilter::new` with more hits than its window holds (it keeps no speck for persisting), and
-  `person::velocity` on a track with stamps out of order (`None`).
+  reset (followed from its start, as after a reset), `Mppi::solve` after `params.steps` changes (a
+  zero horizon is no command), `SpeckFilter::new` with more hits than a cell's history holds (taken
+  as that many), and `person::velocity` on a track with stamps out of order (`None`).
 
 ## [0.2.0] - 2026-12-15
 

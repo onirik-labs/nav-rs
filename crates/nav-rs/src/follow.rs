@@ -228,7 +228,7 @@ impl Follower {
         if path.len() < 2 {
             return path.to_vec();
         }
-        let i = self.seg.min(path.len() - 2);
+        let i = self.seg_on(path);
         let (_, foot) = project_on_segment(pose, path[i], path[i + 1]);
         let mut out = vec![foot];
         out.extend_from_slice(&path[i + 1..]);
@@ -293,11 +293,20 @@ impl Follower {
         self.prev = t;
     }
 
+    /// The segment of `path` (two points or more) the projection is on: a path shorter than the
+    /// one followed, handed over without `reset`, is taken from its start, as `reset` would.
+    fn seg_on(&self, path: &[(f64, f64)]) -> usize {
+        if self.seg + 1 < path.len() {
+            self.seg
+        } else {
+            0
+        }
+    }
+
     /// The point `along` metres down the path from the robot's projection onto it.
     fn project(&mut self, pose: Pose2, path: &[(f64, f64)]) -> (usize, f64) {
-        // Both callers pass two points or more. A shorter path handed over without `reset` is
-        // searched from its last segment.
-        self.seg = self.seg.min(path.len() - 2);
+        // Both callers pass two points or more.
+        self.seg = self.seg_on(path);
         // Search forward only, a few segments: the projection must not jump back onto a part of
         // the path that loops near the robot.
         let mut best = (self.seg, 0.0, f64::INFINITY);
@@ -757,7 +766,7 @@ mod tests {
     /// A caller that hands over a shorter path without `reset` gets a command, not a panic: the
     /// projection's segment is held inside the new path.
     #[test]
-    fn a_shorter_path_without_a_reset_does_not_panic() {
+    fn a_shorter_path_without_a_reset_is_followed_from_its_start() {
         use crate::test_support::pose;
         let b = base();
         let long: Vec<(f64, f64)> = (0..=10).map(|i| (0.2 * i as f64, 0.0)).collect();
@@ -766,7 +775,15 @@ mod tests {
         for _ in 0..2 {
             f.step(at, &long, 0.0, 0, &b.limits, 0.05);
         }
-        let cmd = f.step(at, &[(1.7, 0.0), (2.0, 0.0)], 0.0, 0, &b.limits, 0.05);
+        // A replan from where the base stands, with corners: its first leg is ahead, not the
+        // last one, so no corner is cut to the goal.
+        let short = [(1.7, 0.0), (1.7, 0.6), (1.7, 1.2), (2.3, 1.2)];
+        let cmd = f.step(at, &short, 0.0, 0, &b.limits, 0.05);
         assert!(cmd.v.is_finite(), "{cmd:?}");
+        assert_eq!(
+            f.remaining(at, &short).len(),
+            short.len(),
+            "on its first segment"
+        );
     }
 }
