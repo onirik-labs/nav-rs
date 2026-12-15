@@ -826,6 +826,21 @@ fn clip(
     hi: (f64, f64),
 ) -> Option<((f64, f64), (f64, f64))> {
     let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+    let (t0, t1) = clip_t(a, (dx, dy), lo, hi)?;
+    Some((
+        (a.0 + t0 * dx, a.1 + t0 * dy),
+        (a.0 + t1 * dx, a.1 + t1 * dy),
+    ))
+}
+
+/// Liang-Barsky: the span `t0..=t1` of `0..=1` over which `a + t * d` is inside the box
+/// `lo..hi`, or `None`.
+pub(crate) fn clip_t(
+    a: (f64, f64),
+    (dx, dy): (f64, f64),
+    lo: (f64, f64),
+    hi: (f64, f64),
+) -> Option<(f64, f64)> {
     let (mut t0, mut t1) = (0.0f64, 1.0f64);
     for (p, q) in [
         (-dx, a.0 - lo.0),
@@ -846,10 +861,7 @@ fn clip(
             }
         }
     }
-    (t0 <= t1).then_some((
-        (a.0 + t0 * dx, a.1 + t0 * dy),
-        (a.0 + t1 * dx, a.1 + t1 * dy),
-    ))
+    (t0 <= t1).then_some((t0, t1))
 }
 
 #[cfg(test)]

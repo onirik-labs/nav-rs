@@ -8,6 +8,7 @@
 
 use crate::cells::{GRID_LOGIT_CLAMP, GRID_UNKNOWN};
 
+use crate::zones::clip_t;
 use crate::{Grid, Pose2};
 
 /// Ranges from one point, counter-clockwise from `angle_min_rad`.
@@ -283,18 +284,17 @@ impl Mapper {
     }
 
     /// Mark the cells from `a` to `b`: misses on the way, a hit in `b`'s cell when `hit`.
-    fn cast(&mut self, a: (f64, f64), b: (f64, f64), hit: bool) {
+    fn cast(&mut self, a: (f64, f64), b: (f64, f64), mut hit: bool) {
         let g = &self.grid;
         let (w, h) = (g.width as f64, g.height as f64);
         let (mut gx0, mut gy0) = ((a.0 - g.origin_x) / g.res, (a.1 - g.origin_y) / g.res);
         let (mut gx1, mut gy1) = ((b.0 - g.origin_x) / g.res, (b.1 - g.origin_y) / g.res);
-        let mut hit = hit;
         // From off the grid the ray is cut to its part on the grid first, so the walk crosses
         // at most `width + height` cells however far away the sensor is. From on it, `far`
         // already bounds the walk.
         if !((0.0..w).contains(&gx0) && (0.0..h).contains(&gy0)) {
             let (dx, dy) = (gx1 - gx0, gy1 - gy0);
-            let Some((t0, t1)) = clip(gx0, gy0, dx, dy, w, h) else {
+            let Some((t0, t1)) = clip_t((gx0, gy0), (dx, dy), (0.0, 0.0), (w, h)) else {
                 return;
             };
             // The clamp only absorbs rounding: the cut points are on the grid's edge or inside.
@@ -356,24 +356,6 @@ impl Mapper {
         }
         self.marks[i] = self.marks[i].max(m);
     }
-}
-
-/// The part of the segment from `(x, y)` along `(dx, dy)` inside `[0, w] x [0, h]`, as the
-/// fractions `t0 <= t1` of it where it enters and leaves (Liang-Barsky). `None`: it misses.
-fn clip(x: f64, y: f64, dx: f64, dy: f64, w: f64, h: f64) -> Option<(f64, f64)> {
-    let (mut t0, mut t1) = (0.0f64, 1.0f64);
-    for (p, q) in [(-dx, x), (dx, w - x), (-dy, y), (dy, h - y)] {
-        if p == 0.0 {
-            if q < 0.0 {
-                return None;
-            }
-        } else if p < 0.0 {
-            t0 = t0.max(q / p);
-        } else {
-            t1 = t1.min(q / p);
-        }
-    }
-    (t0 <= t1).then_some((t0, t1))
 }
 
 #[cfg(test)]
