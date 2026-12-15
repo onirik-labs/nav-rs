@@ -129,6 +129,20 @@ impl Mppi {
     ) -> Solution {
         let p = self.params;
         let (k, h) = (p.samples, p.steps);
+        if k == 0 || h == 0 {
+            self.scored = 0;
+            self.best.clear();
+            return Solution {
+                cmd: None,
+                evaluated: 0,
+                free: 0,
+                min_cost: f64::INFINITY,
+            };
+        }
+        // `params` is public: the horizon may have changed since the warm start was sized.
+        if self.mean.len() != h {
+            self.mean.resize(h, DiffTwist::ZERO);
+        }
         let lim = base.limits();
         self.controls.resize(k * h, DiffTwist::ZERO);
         self.costs.resize(k, 0.0);
@@ -358,5 +372,38 @@ mod tests {
             })
             .collect();
         assert_eq!(states, m.best_rollout());
+    }
+
+    /// `params` is public, so the horizon can change between solves: the warm start follows it,
+    /// every rollout has the new `steps` controls, and a zero horizon is no command.
+    #[test]
+    fn a_horizon_changed_after_new_is_followed() {
+        let b = base();
+        let mut m = Mppi::new(exact());
+        let crop = crop_with(&[]);
+        let (window, _) = path_window(&[(0.0, 0.0), (3.0, 0.0)], 0, 0.0, 2.0, 0.05);
+        let target = Target {
+            window: &window,
+            goal: None,
+            detour: None,
+            warm: &[],
+            movers: &[],
+            body: None,
+        };
+        let current = DiffTwist { v: 0.2, w: 0.0 };
+        let solve = |m: &mut Mppi| m.solve(&b, Pose2::default(), current, &target, Some(&crop), DT);
+        solve(&mut m);
+        for change in [5isize, -10] {
+            m.params.steps = m.params.steps.checked_add_signed(change).unwrap();
+            let sol = solve(&mut m);
+            assert!(sol.cmd.is_some(), "steps {}: {sol:?}", m.params.steps);
+            let h = m.params.steps;
+            assert!(
+                m.rollouts().all(|(u, _)| u.len() == h),
+                "steps {h}: every rollout has {h} controls"
+            );
+        }
+        m.params.steps = 0;
+        assert_eq!(solve(&mut m).cmd, None, "steps 0");
     }
 }

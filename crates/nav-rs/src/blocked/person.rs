@@ -47,14 +47,17 @@ pub struct Motion {
 }
 
 /// Least-squares velocity of `track` (`(ns, (x, y))`, oldest first) over its last [`WINDOW_NS`];
-/// `None` with under [`MIN_SPAN_NS`] of it. A fit, not an endpoint difference: the jitter of a
-/// standing person averages out.
+/// `None` with under [`MIN_SPAN_NS`] of it, or with stamps in it out of order. A fit, not an
+/// endpoint difference: the jitter of a standing person averages out.
 pub fn velocity(track: &[(u64, (f64, f64))]) -> Option<(f64, f64)> {
     let last = track.last()?.0;
     let pts: Vec<&(u64, (f64, f64))> = track
         .iter()
         .filter(|(t, _)| last.saturating_sub(*t) <= WINDOW_NS)
         .collect();
+    if pts.windows(2).any(|w| w[1].0 < w[0].0) {
+        return None;
+    }
     let first = pts.first()?.0;
     if last - first < MIN_SPAN_NS || pts.len() < 3 {
         return None;
@@ -236,6 +239,13 @@ mod tests {
     fn too_short_a_track_is_no_velocity() {
         assert_eq!(velocity(&track((0.0, 0.0), (1.0, 0.0), 3)), None);
         assert_eq!(velocity(&[]), None);
+        // Stamps out of order are no track to fit.
+        let back = [
+            (5_000 * MS, (0.0, 0.0)),
+            (4_500 * MS, (0.1, 0.0)),
+            (4_000 * MS, (0.2, 0.0)),
+        ];
+        assert_eq!(velocity(&back), None);
         let m = motion(&track((0.0, 0.0), (1.0, 0.0), 3), &route(), 1.2, (0.0, 0.0));
         assert_eq!((m.kind, m.moving), (MotionKind::Unknown, false));
     }

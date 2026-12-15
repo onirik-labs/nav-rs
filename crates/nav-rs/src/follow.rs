@@ -295,6 +295,9 @@ impl Follower {
 
     /// The point `along` metres down the path from the robot's projection onto it.
     fn project(&mut self, pose: Pose2, path: &[(f64, f64)]) -> (usize, f64) {
+        // Both callers pass two points or more. A shorter path handed over without `reset` is
+        // searched from its last segment.
+        self.seg = self.seg.min(path.len() - 2);
         // Search forward only, a few segments: the projection must not jump back onto a part of
         // the path that loops near the robot.
         let mut best = (self.seg, 0.0, f64::INFINITY);
@@ -749,5 +752,21 @@ mod tests {
                 pose = b.step(pose, cmd, 0.05);
             }
         }
+    }
+
+    /// A caller that hands over a shorter path without `reset` gets a command, not a panic: the
+    /// projection's segment is held inside the new path.
+    #[test]
+    fn a_shorter_path_without_a_reset_does_not_panic() {
+        use crate::test_support::pose;
+        let b = base();
+        let long: Vec<(f64, f64)> = (0..=10).map(|i| (0.2 * i as f64, 0.0)).collect();
+        let mut f = Follower::new(FollowParams::default());
+        let at = pose(1.7, 0.0, 0.0);
+        for _ in 0..2 {
+            f.step(at, &long, 0.0, 0, &b.limits, 0.05);
+        }
+        let cmd = f.step(at, &[(1.7, 0.0), (2.0, 0.0)], 0.0, 0, &b.limits, 0.05);
+        assert!(cmd.v.is_finite(), "{cmd:?}");
     }
 }

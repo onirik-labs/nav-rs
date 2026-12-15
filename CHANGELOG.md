@@ -20,6 +20,10 @@ The three crates share one version; `nav-rs` is the one published to crates.io.
 - The guard stops a command (`Unsweepable`) when the base gives a negative or NaN stop time (the
   differential drive's acceleration limits are not positive) or a keep-out is not
   `Circle::is_valid`.
+- These public calls return instead of panicking: the RPP follower handed a shorter path without a
+  reset, `Mppi::solve` after `params.steps` changes (a zero horizon is no command),
+  `SpeckFilter::new` with more hits than its window holds (it keeps no speck for persisting), and
+  `person::velocity` on a track with stamps out of order (`None`).
 
 ## [0.2.0] - 2026-12-15
 

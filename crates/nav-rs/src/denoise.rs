@@ -95,13 +95,14 @@ pub struct SpeckFilter {
 pub const SPECK_WINDOW_MAX: u32 = 8;
 
 impl SpeckFilter {
-    /// `min_group_cells <= 1` filters nothing; `hits` 0 keeps no speck for persisting. `window` is
-    /// clamped to `hits..=SPECK_WINDOW_MAX`.
+    /// `min_group_cells <= 1` filters nothing; `hits` 0, or above [`SPECK_WINDOW_MAX`], keeps no
+    /// speck for persisting. `window` is clamped to `hits..=SPECK_WINDOW_MAX`, `hits` taken as at
+    /// least 1 and at most [`SPECK_WINDOW_MAX`] there.
     pub fn new(min_group_cells: usize, hits: u32, window: u32) -> Self {
         Self {
             min_group_cells,
             hits,
-            window: window.clamp(hits.max(1), SPECK_WINDOW_MAX),
+            window: window.clamp(hits.clamp(1, SPECK_WINDOW_MAX), SPECK_WINDOW_MAX),
             ..Self::default()
         }
     }
@@ -327,6 +328,11 @@ mod tests {
         assert_eq!(f.update(&b).data[5 * 12 + 3], OCC, "third grid in a row");
         // Off, the filter passes the grid as it is.
         assert_eq!(SpeckFilter::new(1, 3, 3).update(&a), a);
+        // More hits than a cell's history holds: built, and no speck is kept for persisting.
+        let mut f = SpeckFilter::new(2, 9, 4);
+        for _ in 0..SPECK_WINDOW_MAX + 1 {
+            assert!(f.update(&a).data[5 * 12 + 5] <= 0, "hits 9 keeps no speck");
+        }
     }
 
     /// A speck the filter drops on its first grid is back within the near field and only there.
