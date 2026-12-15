@@ -15,3 +15,7 @@ updates:
     groups:
       actions:
         patterns: ["*"]
+    # The tag of dtolnay/rust-toolchain names the Rust toolchain (the MSRV job pins 1.93), not
+    # a version of the action.
+    ignore:
+      - dependency-name: dtolnay/rust-toolchain
