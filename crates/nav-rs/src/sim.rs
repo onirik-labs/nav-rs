@@ -923,7 +923,7 @@ impl Sim {
             speed: Some(&self.speed_zones),
         };
         let at = self.believed();
-        let age_ms = ((self.ticks - self.crop_tick) as f64 * p.dt_s * 1e3) as u64;
+        let age_ms = ((self.ticks - self.crop_tick) as f64 * p.dt_s * 1e3).round() as u64;
         let guarded = |aimed| {
             guard_zoned(
                 aimed,
