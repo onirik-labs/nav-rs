@@ -132,7 +132,6 @@ is a pose goal the guard checks. See [crates/nav-mcp](crates/nav-mcp/README.md) 
 | `cargo run --release -p nav-rs --example navigator_recovery` | the navigator going round a box, then a wall it cannot pass: abort, or ask and be answered |
 | `cargo run --release -p nav-rs --example mission` | named places, a refused goal and its nearest free spot, a mission, a speed zone |
 | `cargo run --release -p nav-rs --example localize_slip` | slipping odometry corrected by scans matched against the map |
-| `cargo run --release -p nav-odometry --example wheel_odometry` | encoder ticks to a pose, and a gyro correcting wheel slip |
 | `cargo run --release -p nav-rs --example mppi_bench` | MPPI tick timings and the decision hashes |
 | `python crates/nav-py/examples/quickstart.py` | plan and drive from Python |
 | `python crates/nav-py/examples/python_controller.py` | a controller written in Python |
@@ -146,12 +145,11 @@ The Python examples need `just py` first.
 | Crate | What it is | Depends on |
 |---|---|---|
 | [`nav-rs`](crates/nav-rs/README.md) | the stack, plus `Pose2`, `Twist2` and `Grid<T>` at the root | `glam` |
-| [`nav-odometry`](crates/nav-odometry/README.md) | tick integrator, gyro-aided yaw, differential and Kiwi-3 kinematics | `nav-rs`, `glam`, `thiserror` |
-| [`nav-py`](crates/nav-py/README.md) | Python bindings (pyo3, abi3, maturin), module `nav_rs` | the three above, `pyo3`, `numpy`, `serde`, `serde_json` |
+| [`nav-py`](crates/nav-py/README.md) | Python bindings (pyo3, abi3, maturin), module `nav_rs` | `nav-rs`, `pyo3`, `numpy`, `serde`, `serde_json` |
 | [`nav-mcp`](crates/nav-mcp/README.md) | MCP server over stdio, backed by the simulator | `nav-rs` (with `serde`), `rmcp`, `tokio`, `serde`, `serde_json` |
 
-Only `nav-rs` is on crates.io and `pynav-rs` on PyPI. Use `nav-odometry` and `nav-mcp` from git,
-with `nav-rs` from the same git source. Features of `nav-rs`: `parallel` (default) and `serde`.
+Only `nav-rs` is on crates.io and `pynav-rs` on PyPI; `nav-mcp` runs from a checkout.
+Features of `nav-rs`: `parallel` (default) and `serde`.
 
 ## Safety
 
