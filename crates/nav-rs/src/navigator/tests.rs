@@ -362,8 +362,10 @@ fn from_here<C: Controller>(h: &Host<C>) -> Planned {
     }
 }
 
-/// One acceleration-limited step from rest.
-const FROM_REST: f64 = 0.8 * 0.05 + 1e-9;
+/// The most `v` one tick from rest may reach under the default acceleration limit.
+fn from_rest() -> f64 {
+    Limits::default().a_lin * DT_NS as f64 * 1e-9 + 1e-9
+}
 
 fn resumed_from_rest<C: Controller>(mut h: Host<C>) {
     at_speed(&mut h);
@@ -372,7 +374,7 @@ fn resumed_from_rest<C: Controller>(mut h: Host<C>) {
     let plan = from_here(&h);
     h.answer(Ok(plan)).expect("the resumed goal's request");
     let v = h.tick(Verdict::Admit).aimed.cmd.v;
-    assert!(v <= FROM_REST, "{v}");
+    assert!(v <= from_rest(), "{v}");
 }
 
 #[test]
@@ -402,7 +404,7 @@ fn a_goal_set_after_ticks_at_rest_starts_from_rest() {
     let plan = from_here(&h);
     h.answer(Ok(plan)).expect("the goal's request");
     let v = h.tick(Verdict::Admit).aimed.cmd.v;
-    assert!(v <= FROM_REST, "{v}");
+    assert!(v <= from_rest(), "{v}");
 }
 
 #[test]

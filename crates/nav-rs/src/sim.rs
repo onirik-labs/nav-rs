@@ -734,11 +734,9 @@ impl Sim {
                 cmd: control.cmd,
                 turn_to: self.controller.turning_to(),
             };
-        } else {
-            // At rest the controller is not stepped: the next goal starts from standstill.
-            self.controller.note_stopped();
         }
-        let mut tick = self.drive(aimed, true);
+        let stepped = self.state == NavState::Following && self.goal.is_some();
+        let mut tick = self.drive(aimed, true, stepped);
         if self.state == NavState::Following && self.controller.done() {
             self.state = next(self.state, Event::Reached);
             tick.state = self.state;
@@ -753,7 +751,7 @@ impl Sim {
     pub fn step_with(&mut self, cmd: DiffTwist) -> Tick {
         self.sense();
         let plain = self.nav.is_none();
-        let tick = self.drive(Aimed { cmd, turn_to: None }, plain);
+        let tick = self.drive(Aimed { cmd, turn_to: None }, plain, true);
         if let Some(nav) = self.nav.as_mut()
             && tick.owner.is_operator()
         {
@@ -819,7 +817,7 @@ impl Sim {
             dt: self.params.dt_s,
         };
         let proposal = nav.tick(&self.base, &view);
-        let mut tick = self.drive(proposal.aimed, false);
+        let mut tick = self.drive(proposal.aimed, false, true);
         let nav = self.nav.as_mut().expect("navigator mode");
         nav.judged(tick.verdict, now);
         if tick.owner.is_operator() {
@@ -903,7 +901,8 @@ impl Sim {
 
     /// The tick's tail, the same for every source: guard, mux, base model. `plain`: the loop
     /// without a navigator, which tells the controller of a stop and pauses the goal itself.
-    fn drive(&mut self, nav: Aimed, plain: bool) -> Tick {
+    /// `stepped`: the controller made the twist it is given.
+    fn drive(&mut self, nav: Aimed, plain: bool, stepped: bool) -> Tick {
         let p = &self.params;
         let areas = Areas {
             keepouts: &[],
@@ -917,9 +916,6 @@ impl Sim {
             .teleop
             .take()
             .map(|cmd| guarded(Aimed { cmd, turn_to: None }).0);
-        if plain && matches!(verdict, Verdict::Stopped(_)) {
-            self.controller.note_stopped();
-        }
         // Nav speaks on every tick (rest, with no goal), so the wheels never run on a stale twist.
         let now_ns = self.ticks * (p.dt_s * 1e9).round() as u64;
         // When the owner did not speak this tick (an operator between two stick samples) the
@@ -933,10 +929,14 @@ impl Sim {
             .tick(now_ns, teleop_cmd, Some(nav_cmd), self.estop, true)
             .unwrap_or_else(|| guarded(held).0);
         let owner = self.mux.owner();
-        if plain && owner.is_operator() {
-            // The operator's twist ran, not the controller's.
-            self.controller.note_stopped();
+        let operated = plain && owner.is_operator();
+        if operated {
             self.state = next(self.state, Event::Pause);
+        }
+        // The controller's twist did not run: it was not stepped, the guard stopped it, or an
+        // operator's ran. The next step starts from standstill.
+        if plain && (!stepped || operated || matches!(verdict, Verdict::Stopped(_))) {
+            self.controller.note_stopped();
         }
         self.pose = self.base.step(self.pose, self.wheels, p.dt_s);
         let read = self.slip.read(self.wheels, &mut self.slip_noise);
@@ -1022,11 +1022,12 @@ mod tests {
         }
         sim.resume().unwrap();
         assert_eq!(sim.state(), NavState::Following);
+        let dv = sim.params.limits.a_lin * sim.params.dt_s;
         for n in 1..=3 {
             let asked = sim.step().asked.v;
             let navigated = sim.nav.is_some();
             assert!(
-                asked <= 0.04 * f64::from(n) + 1e-9,
+                asked <= dv * f64::from(n) + 1e-9,
                 "navigated {navigated}, tick {n}: {asked}"
             );
         }

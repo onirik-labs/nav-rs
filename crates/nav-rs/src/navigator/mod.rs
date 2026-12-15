@@ -764,8 +764,7 @@ impl<C: Controller> Navigator<C> {
                 self.hold_since_ns = None;
                 self.no_rollout_since_ns = None;
             }
-            self.controller.note_stopped();
-            self.rested = true;
+            self.rest();
             self.hold_since_ns.get_or_insert(now_ns);
             self.last_stop = Some((r, now_ns));
             if self.fell_back {
@@ -941,10 +940,8 @@ impl<C: Controller> Navigator<C> {
                 return Proposal::REST;
             }
             if parked {
-                if !self.parked {
-                    self.parked = true;
-                    self.rest();
-                }
+                // The tick tells the controller of the rest: it was not stepped.
+                self.parked = true;
                 return Proposal::REST;
             }
             self.parked = false;
