@@ -22,7 +22,7 @@ use rmcp::{schemars, tool, tool_handler, tool_router};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::mcp::backend::{NavBackend, Status};
+use crate::mcp::backend::{NavBackend, Status, keepouts_fit};
 use crate::mcp::maps::{self, Placement, SYNTHETIC};
 use crate::mcp::view::{self, Overlay};
 
@@ -520,6 +520,8 @@ impl Server {
                        progress is planned again once its path is blocked."
     )]
     fn set_keepouts(&self, Parameters(p): Parameters<KeepoutParams>) -> Result<String, String> {
+        // Refused here, whatever the backend, before the backend is held.
+        keepouts_fit(p.circles.len())?;
         let circles: Vec<Circle> = p
             .circles
             .iter()

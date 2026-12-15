@@ -86,7 +86,8 @@ pub trait NavBackend: Send {
     fn plan(&self, goal: Pose2) -> Result<Vec<(f64, f64)>, PlanError>;
     /// Where `path` first meets an obstacle for the base's outline, if it does.
     fn first_blocked(&self, path: &[(f64, f64)]) -> Option<(f64, f64)>;
-    /// Make `circles` the keep-outs (none clears them): discs nothing may enter.
+    /// Make `circles` the keep-outs (none clears them): discs nothing may enter. The server
+    /// refuses more than [`MAX_KEEPOUTS`] before it calls this.
     fn set_keepouts(&mut self, circles: &[Circle]) -> Result<(), String>;
     fn keepouts(&self) -> &[Circle];
     /// Plan to `goal` and start following it, preempting any goal held. A refused goal is not
@@ -239,6 +240,16 @@ pub const MAX_KEEPOUT_COORD_M: f64 = 1e5;
 /// disc is a pass over its cells while the backend is held.
 pub const MAX_KEEPOUTS: usize = 32;
 
+/// `n` keep-outs fit a session: at most [`MAX_KEEPOUTS`].
+pub(crate) fn keepouts_fit(n: usize) -> Result<(), String> {
+    if n > MAX_KEEPOUTS {
+        return Err(format!(
+            "{n} keep-outs: a session holds at most {MAX_KEEPOUTS}"
+        ));
+    }
+    Ok(())
+}
+
 /// The finest and the coarsest map cell a session takes, metres.
 pub const MIN_RES_M: f64 = 0.005;
 pub const MAX_RES_M: f64 = 1.0;
@@ -302,12 +313,7 @@ impl NavBackend for SimBackend {
     }
 
     fn set_keepouts(&mut self, circles: &[Circle]) -> Result<(), String> {
-        if circles.len() > MAX_KEEPOUTS {
-            return Err(format!(
-                "{} keep-outs: a session holds at most {MAX_KEEPOUTS}",
-                circles.len()
-            ));
-        }
+        keepouts_fit(circles.len())?;
         // Painting works in whole cells: a centre or radius far past any map saturates that
         // arithmetic.
         let ok = |c: &&Circle| {
