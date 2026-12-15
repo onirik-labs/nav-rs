@@ -248,6 +248,11 @@ def test_a_search_the_localizer_cannot_afford_is_refused_before_it_starts():
         loc.update(points, (0.0, 0.0, 0.0), (50.0, math.pi))
     assert loc.status["updates"] == 0, "a refused window is no update"
     assert loc.update(points, (0.0, 0.0, 0.0), (1.0, math.radians(45.0)))["updates"] == 1
+    # A yaw window past a half turn is a full turn; a window with no extent is refused.
+    assert loc.update(points, (0.0, 0.0, 0.0), (0.2, 2.0 * math.pi))["updates"] == 2
+    for bad in [(0.0, 0.5), (0.5, 0.0), (-1.0, 0.5)]:
+        with pytest.raises(ValueError, match="window|xy_m|yaw_rad"):
+            loc.update(points, (0.0, 0.0, 0.0), bad)
     fine = nav_rs.Localizer(ROOMS, {"coarse_xy_m": 1e-4})
     with pytest.raises(ValueError, match="window"):
         fine.update(points, (0.0, 0.0, 0.0))

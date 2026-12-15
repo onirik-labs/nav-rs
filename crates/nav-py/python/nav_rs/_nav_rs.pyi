@@ -328,7 +328,8 @@ class Mapper:
 
 class Localizer:
     """`ValueError` from the constructor when the map cannot be matched against, and from
-    `update` for a window that, at the search steps, would score more than 4e6 poses."""
+    `update` for a window with no extent (`xy` and `yaw` must be > 0; a `yaw` past pi is a full
+    turn) or one that, at the search steps, would score more than 4e6 poses."""
 
     def __init__(self, reference: LogitGrid, params: Optional[Params] = ..., correction: Sequence[float] = ...) -> None: ...
     def set_reference(self, reference: LogitGrid) -> None: ...

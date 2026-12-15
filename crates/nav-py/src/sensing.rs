@@ -297,10 +297,13 @@ impl Localizer {
             None => SearchWindow::default(),
             Some((xy, yaw)) => {
                 let [xy_m, yaw_rad] = finite("window", [xy, yaw])?;
-                if xy_m < 0.0 || yaw_rad < 0.0 {
-                    return Err(value_error("window must be >= 0"));
-                }
-                SearchWindow { xy_m, yaw_rad }
+                // A yaw window past a half turn already covers every heading.
+                let window = SearchWindow {
+                    xy_m,
+                    yaw_rad: yaw_rad.min(std::f64::consts::PI),
+                };
+                window.validate().map_err(value_error)?;
+                window
             }
         };
         // Checked before the search starts: one too large holds the GIL-free thread for hours or
