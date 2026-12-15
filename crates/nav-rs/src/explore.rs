@@ -100,24 +100,22 @@ pub fn known_free(g: &Grid<i8>, x: f64, y: f64, radius: f64) -> bool {
 /// `reach` metres. `(x, y)` may be off the grid; the box never grows past `width + height` cells
 /// each way, which from any cell on the grid covers all of it.
 pub fn nearest_free(g: &Grid<i8>, x: f64, y: f64, radius: f64, reach: f64) -> Option<(f64, f64)> {
-    let mut best: Option<(f64, (f64, f64))> = None;
-    let span = (g.width + g.height) as i64;
-    let n = ((reach / g.res).ceil() as i64).min(span);
     let fx = ((x - g.origin_x) / g.res).floor();
     let fy = ((y - g.origin_y) / g.res).floor();
-    if !(fx.is_finite() && fy.is_finite()) {
+    let n = (reach / g.res).ceil();
+    if !(fx.is_finite() && fy.is_finite() && n >= 0.0) {
         return None;
     }
-    // A centre more than `2 * span` cells out sees no cell of the grid either way; clamped
-    // there, `cx + dx` stays in range.
-    let lim = (2 * span) as f64;
-    let (cx, cy) = (fx.clamp(-lim, lim) as i64, fy.clamp(-lim, lim) as i64);
-    for dy in -n..=n {
-        for dx in -n..=n {
-            let (ix, iy) = (cx + dx, cy + dy);
-            if cell(g, ix, iy).is_none() {
-                continue;
-            }
+    // The cells within `n` of the centre's cell that are on the grid: a query off the grid
+    // still sees every cell its reach covers, and no cell off the grid is visited.
+    let on_grid = |c: f64, len: usize| {
+        let (lo, hi) = ((c - n).max(0.0), (c + n).min(len as f64 - 1.0));
+        (lo <= hi).then_some((lo as i64, hi as i64))
+    };
+    let ((x0, x1), (y0, y1)) = (on_grid(fx, g.width)?, on_grid(fy, g.height)?);
+    let mut best: Option<(f64, (f64, f64))> = None;
+    for iy in y0..=y1 {
+        for ix in x0..=x1 {
             let p = centre(g, ix, iy);
             let d = (p.0 - x).hypot(p.1 - y);
             if d > reach || best.as_ref().is_some_and(|(b, _)| d >= *b) {
@@ -369,6 +367,9 @@ mod tests {
         assert!(nearest_free(&g, 1.0, 0.0, 0.42, 1.5).is_some_and(|(x, _)| x < 0.6));
         // Half a cell off the west edge, the free cells just inside are within reach.
         assert!(nearest_free(&g, -2.05, 0.0, 0.1, 0.5).is_some_and(|(x, _)| x > -2.0));
+        // Far more cells off the grid than it has, with the grid within reach.
+        assert!(nearest_free(&g, -17.0, 0.0, 0.1, 15.5).is_some_and(|(x, _)| x > -2.0));
+        assert_eq!(nearest_free(&g, -17.0, 0.0, 0.1, 14.5), None);
     }
 
     #[test]
