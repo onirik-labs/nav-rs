@@ -794,16 +794,20 @@ fn a_progress_window_with_a_request_owed_does_not_spend_the_replan() {
         progress_window_s: 2.0,
         ..params(OnBlock::Recover)
     };
-    let mut h = Host::new(
-        p,
-        Probe {
-            avoid: true,
-            ..Probe::rpp()
-        },
-    );
-    h.following();
+    let blocked = || {
+        let mut h = Host::new(
+            p,
+            Probe {
+                avoid: true,
+                ..Probe::rpp()
+            },
+        );
+        h.following();
+        h.confirm_block();
+        h
+    };
+    let mut h = blocked();
     let start = h.now;
-    h.confirm_block();
     let req = h.nav.plan_request(h.now).expect("the block's replan");
     while h.now < start + ns(4.1) {
         h.tick(Verdict::Admit);
@@ -817,15 +821,7 @@ fn a_progress_window_with_a_request_owed_does_not_spend_the_replan() {
 
     // The block reads clear and the host never answers: once the request is past its timeout a
     // window spends the replan, and the next one ends the goal.
-    let mut h = Host::new(
-        p,
-        Probe {
-            avoid: true,
-            ..Probe::rpp()
-        },
-    );
-    h.following();
-    h.confirm_block();
+    let mut h = blocked();
     let asked = h.now;
     while h.now < asked + ns(p.plan_timeout_s + 2.0 * p.progress_window_s + 0.1)
         && h.nav.state() == NavState::Following

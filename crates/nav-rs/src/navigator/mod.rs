@@ -965,12 +965,9 @@ impl<C: Controller> Navigator<C> {
                 return Proposal::REST;
             }
             self.anchor = (view.pose, now);
-            // A request the host may still answer (owed under `plan_timeout_s`) can bring the
-            // progress this window lacks: the window asks nothing and spends no replan.
-            let answerable = self
-                .pending
-                .is_some_and(|q| secs(now, q.due_ns) < p.plan_timeout_s);
-            if !answerable {
+            // A request the host may still answer can bring the progress this window lacks:
+            // the window asks nothing and spends no replan.
+            if !self.pending.is_some_and(|q| self.answerable(q, now)) {
                 self.progress_replanned = true;
                 if self.pending.is_none() {
                     self.issue(Purpose::Progress, None, now);
@@ -1078,27 +1075,27 @@ impl<C: Controller> Navigator<C> {
         (hits >= p.block_hits as usize, newest)
     }
 
+    /// The host may still answer `q`: under `plan_timeout_s` since it fell due (a request is due
+    /// when it is issued, or later when it waits out `replan_period_s`).
+    fn answerable(&self, q: Pending, now: u64) -> bool {
+        secs(now, q.due_ns) < self.params.plan_timeout_s
+    }
+
     /// The guard held the base for `cause`: reroute another way, or end recovery.
     fn held(&mut self, cause: BlockCause, now: u64) {
         let rerouteable = matches!(
             self.last_stop,
             Some((StopReason::Collision | StopReason::TurnBlocked, _))
         );
-        let hold_owed = match self.pending {
-            Some(Pending {
-                purpose: Purpose::Hold(_),
-                due_ns,
-                ..
-            }) => Some(due_ns),
-            _ => None,
-        };
-        let hold_in_force = hold_owed.is_some();
-        // A hold reroute is due when it is issued: until `plan_timeout_s` has run since, the host
-        // may still answer it. The clocks keep running, so recovery ends at that timeout.
-        if hold_owed.is_some_and(|t| secs(now, t) < self.params.plan_timeout_s) {
+        let hold = self
+            .pending
+            .filter(|q| matches!(q.purpose, Purpose::Hold(_)));
+        // The clocks keep running while the host may still answer, so recovery ends at the
+        // plan timeout.
+        if hold.is_some_and(|q| self.answerable(q, now)) {
             return;
         }
-        if rerouteable && self.hold_reroutes < self.params.hold_reroutes_max && !hold_in_force {
+        if rerouteable && self.hold_reroutes < self.params.hold_reroutes_max && hold.is_none() {
             self.cause = Some(cause);
             self.issue(Purpose::Hold(cause), None, now);
             self.hold_since_ns = None;
