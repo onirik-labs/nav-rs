@@ -331,7 +331,7 @@ impl NavBackend for SimBackend {
         let mut world = self.sim.world().clone();
         paint_keepouts(&mut world, circles, WALL_LOGIT);
         self.cost = costmap(&world, &self.params.cost);
-        self.sim.set_keepouts(circles);
+        self.sim.set_keepouts(circles)?;
         self.world = world;
         self.keepouts = circles.to_vec();
         Ok(())

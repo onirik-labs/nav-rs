@@ -579,9 +579,18 @@ impl Sim {
     /// asks for ([`PlanRequest::clear_around_m`](crate::navigator::PlanRequest::clear_around_m)),
     /// so no clearing lifts one, and the guard reads them as keep-outs. They are rules, not
     /// things: the sensor and [`Tick::contact`] read the world without them. Empty: none.
-    pub fn set_keepouts(&mut self, keepouts: &[Circle]) {
+    ///
+    /// A disc that is not [`Circle::is_valid`] is refused and the set before is kept: the guard
+    /// would stop every command, teleop included.
+    pub fn set_keepouts(&mut self, keepouts: &[Circle]) -> Result<(), String> {
+        if let Some(c) = keepouts.iter().find(|c| !c.is_valid()) {
+            return Err(format!(
+                "keep-out {c:?}: the centre and radius must be finite and the radius > 0"
+            ));
+        }
         self.keepouts = keepouts.to_vec();
         self.walled = walled(&self.world, &self.keepouts, &self.params.cost);
+        Ok(())
     }
 
     /// The world as it is, when [`Sim::set_world`] holds only what was mapped. The sensor and
@@ -1527,7 +1536,7 @@ mod sensing_tests {
             r: 0.3,
         };
         let mut sim = Sim::new(room(6.0, 0.05, &[]), Pose2::default(), navigated()).unwrap();
-        sim.set_keepouts(&[across]);
+        sim.set_keepouts(&[across]).unwrap();
         sim.set_goal(goal).unwrap();
         assert!(sim.path().len() >= 2);
         assert!(
@@ -1544,7 +1553,7 @@ mod sensing_tests {
             r: 0.3,
         };
         let mut sim = Sim::new(room(6.0, 0.05, &[]), Pose2::default(), navigated()).unwrap();
-        sim.set_keepouts(&[over]);
+        sim.set_keepouts(&[over]).unwrap();
         let _ = sim.set_goal(goal);
         for _ in 0..400 {
             if !sim.state().is_active() {
@@ -1563,7 +1572,22 @@ mod sensing_tests {
             r: 0.3,
         };
         let mut sim = Sim::new(room(6.0, 0.05, &[]), Pose2::default(), navigated()).unwrap();
-        sim.set_keepouts(&[ahead]);
+        sim.set_keepouts(&[ahead]).unwrap();
+        let t = sim.step_with(DiffTwist { v: 0.2, w: 0.0 });
+        assert_eq!(
+            t.verdict,
+            Verdict::Stopped(crate::guard::StopReason::Keepout)
+        );
+        // A disc the guard cannot judge is refused, and the set before is kept.
+        for bad in [
+            Circle { r: 0.0, ..ahead },
+            Circle {
+                x: f64::NAN,
+                ..ahead
+            },
+        ] {
+            assert!(sim.set_keepouts(&[bad]).is_err(), "{bad:?}");
+        }
         let t = sim.step_with(DiffTwist { v: 0.2, w: 0.0 });
         assert_eq!(
             t.verdict,

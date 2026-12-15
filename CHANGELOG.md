@@ -10,6 +10,8 @@ The three crates share one version; `nav-rs` is the one published to crates.io.
 
 ### Breaking
 
+- `Sim::set_keepouts` returns `Result`: a disc that is not `Circle::is_valid` is refused and the
+  set before is kept.
 - The MCP tool `set_keepouts` takes at most 32 discs (`mcp::backend::MAX_KEEPOUTS`); a longer
   list is refused.
 
