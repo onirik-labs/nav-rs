@@ -302,11 +302,9 @@ impl NavBackend for SimBackend {
         // Painting works in whole cells: a centre or radius far past any map saturates that
         // arithmetic.
         let ok = |c: &&Circle| {
-            c.x.is_finite()
-                && c.y.is_finite()
+            c.is_valid()
                 && c.x.abs() <= MAX_KEEPOUT_COORD_M
                 && c.y.abs() <= MAX_KEEPOUT_COORD_M
-                && c.r > 0.0
                 && c.r <= MAX_KEEPOUT_R_M
         };
         if let Some(c) = circles.iter().find(|c| !ok(c)) {

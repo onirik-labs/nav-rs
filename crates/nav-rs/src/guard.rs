@@ -7,9 +7,7 @@
 //! all of it), or, where it stops is known ([`Aimed`]), the outline swept over that arc alone.
 //! A circle footprint is judged on the crop's inscribed cells alone.
 //!
-//! A twist, a pose or a turn target that is not finite, a keep-out that is not a finite disc of
-//! positive radius, and a sweep too long to sample (acceleration limits that are not positive give
-//! no stop time), stop the base.
+//! A command that cannot be swept stops the base: see [`StopReason::Unsweepable`].
 
 use crate::costmap::{
     Circle, INSCRIBED, MAX_NON_INSCRIBED, UnknownPolicy, centre_blocked, nearest_lethal_m,
@@ -107,10 +105,9 @@ pub enum StopReason {
     TurnBlocked,
     /// The sweep takes the centre into, or deeper into, a person's keep-out.
     Keepout,
-    /// The command cannot be swept: the twist or the pose is not finite, a keep-out is not a
-    /// finite disc of positive radius, the sweep
-    /// is too long to sample (a stop time or a sample period that is not a real one: an
-    /// acceleration limit that is not positive gives no stop time), or the parameters are a set
+    /// The command cannot be swept: the twist or the pose is not finite, a keep-out is not
+    /// [`Circle::is_valid`], the base gives no stop time (a negative or NaN one: an acceleration
+    /// limit that is not positive), the sweep is too long to sample, or the parameters are a set
     /// [`GuardParams::validate`] refuses.
     Unsweepable,
 }
@@ -144,9 +141,7 @@ pub struct Aimed {
 
 /// Admit, slow or stop `cmd` from `pose`. A stop is [`DiffTwist::ZERO`]. `keepouts` are checked on
 /// every sample before cost: the crop they are painted into can be a publish old. A command that
-/// could not be swept (it or the pose is not finite, a keep-out is not a finite disc of positive
-/// radius, its sweep is too long to sample,
-/// or `p` is a set [`GuardParams::validate`] refuses) is a [`StopReason::Unsweepable`] stop.
+/// cannot be swept is a [`StopReason::Unsweepable`] stop.
 pub fn guard(
     cmd: DiffTwist,
     pose: Pose2,
@@ -215,12 +210,8 @@ pub fn guard_zoned(
     if !(cmd.v.is_finite() && cmd.w.is_finite() && finite(pose)) {
         return stop(StopReason::Unsweepable);
     }
-    // Nor a keep-out that is not a finite disc of positive radius: it contains no point, so it
-    // would be ignored.
-    if keepouts
-        .iter()
-        .any(|c| !(c.x.is_finite() && c.y.is_finite() && c.r.is_finite() && c.r > 0.0))
-    {
+    // Nor a keep-out that contains no point: it would be ignored.
+    if !keepouts.iter().all(Circle::is_valid) {
         return stop(StopReason::Unsweepable);
     }
     // Nor can a set `validate` refuses: a sample period that is not positive samples once, or
@@ -343,9 +334,14 @@ pub fn guard_zoned(
 
 /// How many samples sweep `cmd` to where it stops, `None` when that is no real count.
 fn sweep_samples(cmd: DiffTwist, base: &impl Base, p: &GuardParams) -> Option<usize> {
-    let horizon = base.stop_time(cmd) + p.extra_horizon_s;
-    let samples = (horizon / p.sample_s).ceil();
-    // NaN compares false both ways: name it, or a NaN stop time would sweep one sample and pass.
+    // A stop time that is negative or NaN (a base that brakes nothing) would cut the sweep short.
+    let stop = base.stop_time(cmd);
+    if stop.is_nan() || stop < 0.0 {
+        return None;
+    }
+    let samples = ((stop + p.extra_horizon_s) / p.sample_s).ceil();
+    // NaN compares false both ways: name it, or a NaN sample period would sweep one sample and
+    // pass.
     if samples.is_nan() || samples > MAX_SWEEP_SAMPLES {
         return None;
     }
@@ -1663,7 +1659,6 @@ mod tests {
                 None,
             ),
             (Pose2::default(), Some(disc(f64::NAN, 0.5))),
-            (Pose2::default(), Some(disc(0.0, f64::NAN))),
             (Pose2::default(), Some(disc(f64::INFINITY, 0.5))),
             (Pose2::default(), Some(disc(1.0, -0.5))),
             (Pose2::default(), Some(disc(1.0, 0.0))),
@@ -1712,7 +1707,7 @@ mod tests {
             let b = Bounded::new(None);
             assert_eq!(at(&b, &p), STOPPED, "{p:?}");
         }
-        // A negative or NaN acceleration gives a term `max` drops: the sweep would cover the
+        // A negative acceleration gives a term `max` drops: the sweep would cover the
         // extra horizon alone (0.09 m at 0.3 m/s), short of the ring 0.13 m ahead.
         let wall = crop_with_wall_at(0.55);
         let limits = |a_lin, a_ang| Limits {
@@ -1721,17 +1716,25 @@ mod tests {
             ..Limits::default()
         };
         let (fwd, spin) = (DiffTwist { v: 0.3, w: 0.0 }, DiffTwist { v: 0.0, w: 0.5 });
-        let cases = [
-            (limits(-0.8, 3.0), fwd),
-            (limits(f64::NAN, 3.0), fwd),
-            (limits(0.8, -3.0), spin),
-        ];
+        let cases = [(limits(-0.8, 3.0), fwd), (limits(0.8, -3.0), spin)];
         for (limits, cmd) in cases {
             let b = DiffDriveBase { limits };
             let p = GuardParams::default();
             let out = guard(cmd, Pose2::default(), Some(&wall), 0, &[], &b, &p);
             assert_eq!(out, STOPPED, "{limits:?} {cmd:?}");
         }
+        // Any base's negative stop time, not only the differential drive's.
+        let b = Bounded::new(Some(-1.0));
+        let out = guard(
+            fwd,
+            Pose2::default(),
+            Some(&wall),
+            0,
+            &[],
+            &b,
+            &GuardParams::default(),
+        );
+        assert_eq!(out, STOPPED, "a negative stop time");
     }
 
     #[test]

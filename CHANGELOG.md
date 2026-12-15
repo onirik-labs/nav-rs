@@ -8,13 +8,18 @@ The three crates share one version; `nav-rs` is the one published to crates.io.
 
 ## [Unreleased]
 
+### Added
+
+- `Circle::is_valid`: a finite centre and a finite, positive radius.
+
 ### Fixed
 
 - A goal resumed after an operator or the estop held the base, and a goal that follows ticks at
   rest, start from rest: the navigator and the simulator's plain loop tell the controller the base
   stopped.
-- The guard stops a command (`Unsweepable`) when the base's acceleration limits are not positive
-  numbers or a keep-out disc is not finite or has a radius that is not positive.
+- The guard stops a command (`Unsweepable`) when the base gives a negative or NaN stop time (the
+  differential drive's acceleration limits are not positive) or a keep-out is not
+  `Circle::is_valid`.
 
 ## [0.2.0] - 2026-12-15
 

@@ -302,6 +302,11 @@ pub struct Circle {
 }
 
 impl Circle {
+    /// A finite centre and a finite, positive radius: any other disc contains no point.
+    pub fn is_valid(&self) -> bool {
+        self.x.is_finite() && self.y.is_finite() && self.r.is_finite() && self.r > 0.0
+    }
+
     pub fn contains(&self, x: f64, y: f64) -> bool {
         (x - self.x).hypot(y - self.y) < self.r
     }
