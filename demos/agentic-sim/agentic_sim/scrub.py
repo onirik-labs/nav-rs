@@ -137,12 +137,11 @@ def patterns(root: Optional[Path] = None, refresh: bool = False) -> list[tuple[s
             # private list's labels and patterns stay out of the agent's view and the log.
             py = _ere_to_python(rx)
             try:
-                compiled = None if py is None else re.compile(py, re.IGNORECASE)
+                if py is None:
+                    raise re.error("a POSIX class Python reads as another set")
+                out.append((cls, re.compile(py, re.IGNORECASE)))
             except re.error:
-                compiled = None
-            if compiled is None:
-                raise ValueError(f"denylist {name} entry {n}: Python reads it otherwise")
-            out.append((cls, compiled))
+                raise ValueError(f"denylist {name} entry {n}: Python reads it otherwise") from None
     if root == repo_root():
         _cache = out
     return out

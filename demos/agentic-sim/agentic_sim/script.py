@@ -404,16 +404,13 @@ def main(argv: Optional[list[str]] = None) -> int:  # pragma: no cover - GPU hos
     try:
         out = run_script(tb, tuple(s.nav.est), bad, a.seconds, camera=cam is not None)
     except HealthAbort as e:
-        aborted: Optional[HealthAbort] = e
-    else:
-        aborted = None
+        print(run)
+        print("FAIL", f"health abort: {e}")
+        return 1
     finally:
         s.end_record()
         s.log.close()
     print(run)
-    if aborted is not None:
-        print("FAIL", f"health abort: {aborted}")
-        return 1
     print(json.dumps(out.__dict__, indent=1))
     if a.check:
         from . import log as logmod
