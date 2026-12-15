@@ -367,55 +367,59 @@ fn from_rest() -> f64 {
     Limits::default().a_lin * DT_NS as f64 * 1e-9 + 1e-9
 }
 
-fn resumed_from_rest<C: Controller>(mut h: Host<C>) {
+/// How a goal follows the one driven at speed.
+#[derive(Clone, Copy, Debug)]
+enum Restart {
+    /// An operator took the base and gave it back.
+    Resumed,
+    /// Cancelled, one tick at rest, then a new goal.
+    AfterRest,
+    /// A new goal within the tick, the base still moving.
+    Preempting,
+}
+
+/// The first `v` of the goal that follows one driven at speed, `how`.
+fn restarted<C: Controller>(mut h: Host<C>, how: Restart) -> f64 {
     at_speed(&mut h);
-    h.nav.pause();
-    h.nav.resume(h.now);
-    let plan = from_here(&h);
-    h.answer(Ok(plan)).expect("the resumed goal's request");
-    let v = h.tick(Verdict::Admit).aimed.cmd.v;
-    assert!(v <= from_rest(), "{v}");
-}
-
-#[test]
-fn a_resumed_goal_starts_from_rest() {
-    resumed_from_rest(rpp_host(OnBlock::Recover));
-}
-
-#[test]
-fn a_resumed_mppi_goal_starts_from_rest() {
-    let mppi = LocalController::new(crate::controller::ControllerSpec::Mppi {
-        follow: crate::follow::FollowParams::default(),
-        mppi: crate::mppi::MppiParams {
-            budget: std::time::Duration::MAX,
-            ..crate::mppi::MppiParams::default()
-        },
-    });
-    resumed_from_rest(Host::new(params(OnBlock::Recover), mppi));
-}
-
-#[test]
-fn a_goal_set_after_ticks_at_rest_starts_from_rest() {
-    let mut h = rpp_host(OnBlock::Recover);
-    at_speed(&mut h);
-    h.nav.cancel();
-    h.tick(Verdict::Admit);
-    h.nav.set_goal(GOAL, h.now);
+    match how {
+        Restart::Resumed => {
+            h.nav.pause();
+            h.nav.resume(h.now);
+        }
+        Restart::AfterRest => {
+            h.nav.cancel();
+            h.tick(Verdict::Admit);
+            h.nav.set_goal(GOAL, h.now);
+        }
+        Restart::Preempting => h.nav.set_goal(GOAL, h.now),
+    }
     let plan = from_here(&h);
     h.answer(Ok(plan)).expect("the goal's request");
-    let v = h.tick(Verdict::Admit).aimed.cmd.v;
-    assert!(v <= from_rest(), "{v}");
+    h.tick(Verdict::Admit).aimed.cmd.v
 }
 
 #[test]
-fn a_goal_that_preempts_within_the_tick_keeps_its_speed() {
-    let mut h = rpp_host(OnBlock::Recover);
-    at_speed(&mut h);
-    h.nav.set_goal(GOAL, h.now);
-    let plan = from_here(&h);
-    h.answer(Ok(plan)).expect("the goal's request");
-    let v = h.tick(Verdict::Admit).aimed.cmd.v;
-    assert!(v > 0.25, "{v}");
+fn a_goal_after_rest_starts_from_rest_and_one_that_preempts_keeps_its_speed() {
+    let mppi = || {
+        Host::new(
+            params(OnBlock::Recover),
+            LocalController::new(crate::controller::ControllerSpec::Mppi {
+                follow: crate::follow::FollowParams::default(),
+                mppi: crate::mppi::MppiParams {
+                    budget: std::time::Duration::MAX,
+                    ..crate::mppi::MppiParams::default()
+                },
+            }),
+        )
+    };
+    for how in [Restart::Resumed, Restart::AfterRest] {
+        let v = restarted(rpp_host(OnBlock::Recover), how);
+        assert!(v <= from_rest(), "rpp, {how:?}: {v}");
+    }
+    let v = restarted(mppi(), Restart::Resumed);
+    assert!(v <= from_rest(), "mppi, Resumed: {v}");
+    let v = restarted(rpp_host(OnBlock::Recover), Restart::Preempting);
+    assert!(v > 0.25, "rpp, Preempting: {v}");
 }
 
 #[test]
