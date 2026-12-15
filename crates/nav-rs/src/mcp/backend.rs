@@ -238,7 +238,7 @@ pub const MAX_KEEPOUT_R_M: f64 = 500.0;
 pub const MAX_KEEPOUT_COORD_M: f64 = 1e5;
 /// The most keep-out discs a session holds, as many as [`crate::zones::MAX_ZONES`]: painting each
 /// disc is a pass over its cells while the backend is held.
-pub const MAX_KEEPOUTS: usize = 32;
+pub const MAX_KEEPOUTS: usize = crate::zones::MAX_ZONES;
 
 /// `n` keep-outs fit a session: at most [`MAX_KEEPOUTS`].
 pub(crate) fn keepouts_fit(n: usize) -> Result<(), String> {
