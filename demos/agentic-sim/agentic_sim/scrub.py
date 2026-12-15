@@ -108,13 +108,11 @@ def _parse_list(path: Path) -> list[tuple[str, str]]:
 _POSIX_CLASS = re.compile(r"\[:[a-z]+:\]")
 
 
-def _ere_to_python(cls: str, rx: str) -> str:
-    """`rx` as Python reads it, or `ValueError` naming `cls` when Python would read it otherwise:
-    grep -E and Python agree on what these lists use, except POSIX classes, and only two map."""
+def _ere_to_python(rx: str) -> Optional[str]:
+    """`rx` as Python reads it, or `None` when Python would read it otherwise: grep -E and
+    Python agree on what these lists use, except POSIX classes, and only two map."""
     py = rx.replace("[[:space:]]", r"\s").replace("[[:digit:]]", r"\d")
-    if _POSIX_CLASS.search(py):
-        raise ValueError(f"denylist class {cls!r}: a POSIX class Python reads as another set")
-    return py
+    return None if _POSIX_CLASS.search(py) else py
 
 
 def patterns(root: Optional[Path] = None, refresh: bool = False) -> list[tuple[str, re.Pattern]]:
@@ -124,20 +122,27 @@ def patterns(root: Optional[Path] = None, refresh: bool = False) -> list[tuple[s
     if _cache is not None and not refresh and root is None:
         return _cache
     root = repo_root() if root is None else root
-    raw: list[tuple[str, str]] = []
+    lists: list[tuple[str, list[tuple[str, str]]]] = []
     script = root / "scripts" / "denylist.sh"
     if script.is_file():
-        raw += _parse_generic(script)
+        lists.append((script.name, _parse_generic(script)))
     extra = Path(os.environ.get("NAV_RS_DENYLIST", root / ".git" / "info" / "denylist"))
     if extra.is_file():
-        raw += _parse_list(extra)
+        lists.append((extra.name, _parse_list(extra)))
     out = []
-    for cls, rx in raw:
-        # A pattern left out would pass text the gate refuses: refuse the list instead.
-        try:
-            out.append((cls, re.compile(_ere_to_python(cls, rx), re.IGNORECASE)))
-        except re.error as e:
-            raise ValueError(f"denylist class {cls!r}: Python cannot compile it: {e}") from None
+    for name, raw in lists:
+        for n, (cls, rx) in enumerate(raw, 1):
+            # A pattern left out would pass text the gate refuses: refuse the list instead. The
+            # error names the list and the entry's place only: it can reach a tool's reply, and a
+            # private list's labels and patterns stay out of the agent's view and the log.
+            py = _ere_to_python(rx)
+            try:
+                compiled = None if py is None else re.compile(py, re.IGNORECASE)
+            except re.error:
+                compiled = None
+            if compiled is None:
+                raise ValueError(f"denylist {name} entry {n}: Python reads it otherwise")
+            out.append((cls, compiled))
     if root == repo_root():
         _cache = out
     return out

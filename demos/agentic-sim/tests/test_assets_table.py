@@ -148,15 +148,17 @@ def test_patterns_come_from_the_gate():
 
 
 def test_a_list_line_python_reads_differently_stops_the_load(tmp_path, monkeypatch):
-    """A line Python cannot compile, or a POSIX class it would read as another set, raises with
-    its class named: skipped, it would pass text the gate refuses."""
+    """A line Python cannot compile, or a POSIX class it would read as another set, raises
+    naming the list and the entry, not its label or pattern: skipped, it would pass text the gate
+    refuses."""
     lst = tmp_path / "list"
     monkeypatch.setenv("NAV_RS_DENYLIST", str(lst))
     for line, cls in (("klass-a|bad|(", "klass-a"), ("klass-b|[[:alpha:]]+x", "klass-b"),
                       ("klass-c|a[^[:space:]]b", "klass-c")):
         lst.write_text(line + "\n", encoding="utf-8")
-        with pytest.raises(ValueError, match=cls):
+        with pytest.raises(ValueError, match="list entry 1") as e:
             scrub.patterns(root=tmp_path)
+        assert cls not in str(e.value), e.value
     lst.write_text("klass-d|x[[:digit:]]{3}\n", encoding="utf-8")
     assert [(c, rx.pattern) for c, rx in scrub.patterns(root=tmp_path)] == [("klass-d", r"x\d{3}")]
 
