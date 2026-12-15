@@ -14,12 +14,16 @@ lint:
     cargo clippy --workspace --all-targets -- -D warnings
     cargo clippy -p nav-rs --all-targets --no-default-features -- -D warnings
     cargo clippy -p nav-rs --all-targets --features serde -- -D warnings
+    cargo clippy -p nav-rs --features mcp -- -D warnings
+    cargo clippy -p nav-rs --all-targets --features mcp -- -D warnings
 
-# Every test, then nav-rs again without the worker pool, then the serde round trips.
+# Every test, then nav-rs again without the worker pool, then the serde round trips, then the MCP
+# server (module tests and the stdio tests against the `nav-mcp` binary).
 test:
     cargo test --workspace
     cargo test -p nav-rs --no-default-features
     cargo test -p nav-rs --features serde --test serde_params
+    cargo test -p nav-rs --features mcp --lib --test mcp_stdio
 
 # MPPI's control tick: timings, and per scene a decision hash that must not change.
 bench *ARGS:
@@ -44,6 +48,10 @@ doc:
 # License, advisory and source policy (needs cargo-deny).
 deny:
     cargo deny check
+
+# nav-rs without `mcp` depends on glam alone (serde is optional and off by default).
+deps:
+    test "$(cargo tree -p nav-rs -e normal --prefix none | sort -u | wc -l)" -eq 2
 
 # nav-rs for the browser: no worker pool. Skipped with a note where the target is missing.
 wasm:
@@ -85,7 +93,7 @@ media-check:
 # it needs the tool installed. `media-check` is not here: the rendered bytes are only promised on
 # one platform (see tools/media/README.md). The denylist runs first, before `py` leaves build
 # artifacts in the tree.
-gates: denylist lint test examples doc deny wasm py
+gates: denylist lint test examples doc deny deps wasm py
 
 # ---------------------------------------------------------------------------------------------
 # The agentic simulation demo (demos/agentic-sim, see its README). Not part of `gates`: only

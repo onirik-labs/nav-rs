@@ -32,14 +32,17 @@ simulator), with Python bindings and an MCP server. Version 0.2.x; the API is st
 ## Commands
 
 ```sh
-just gates                       # denylist, lint, test, examples, doc, deny, wasm, py (not semver, bench, media)
+just gates                       # denylist, lint, test, examples, doc, deny, deps, wasm, py (not semver, bench, media)
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo clippy -p nav-rs --all-targets --no-default-features -- -D warnings
 cargo clippy -p nav-rs --all-targets --features serde -- -D warnings
+cargo clippy -p nav-rs --features mcp -- -D warnings
+cargo clippy -p nav-rs --all-targets --features mcp -- -D warnings
 cargo test --workspace           # the examples' smoke tests included
 cargo test -p nav-rs --no-default-features
 cargo test -p nav-rs --features serde --test serde_params
+cargo test -p nav-rs --features mcp --lib --test mcp_stdio
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
 cargo deny check
 cargo semver-checks check-release -p nav-rs --baseline-rev <last tag>

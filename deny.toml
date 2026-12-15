@@ -20,7 +20,7 @@ multiple-versions = "deny"
 # rmcp-macros builds with syn 3 while tracing-attributes (under rmcp) still uses syn 2: both are
 # proc-macro build dependencies only.
 # windows-sys (under tokio's mio) links windows-link 0.2 while rmcp's process-wrap uses the 0.101
-# windows crates: Windows-only, and under nav-mcp only.
+# windows crates: Windows-only, and under nav-rs's `mcp` feature only.
 skip = [
     { name = "syn", version = "=3.0.10" },
     { name = "windows-link", version = "=0.2.1" },
