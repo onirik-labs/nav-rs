@@ -8,6 +8,9 @@ use crate::costmap::LETHAL;
 /// What a footprint check found in the way: the occupied cell's centre.
 pub type Hit = (f64, f64);
 
+/// An occupied cell: its index into `cost.data` and its centre.
+pub(crate) type Cell = (usize, f64, f64);
+
 /// The base outline in its own frame (x forward, y left, origin on the axle midpoint, the turn
 /// centre), padding included.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -122,6 +125,48 @@ impl Footprint {
                 y_max_m,
             } => x >= x_min_m && x <= x_max_m && y >= y_min_m && y <= y_max_m,
         }
+    }
+
+    /// Whether a point in the base frame is inside the outline grown by `grow` on every side (a
+    /// circle: its radius plus `grow`). With `grow` 0 it is [`Footprint::contains_local`].
+    fn contains_grown(&self, x: f64, y: f64, grow: f64) -> bool {
+        match *self {
+            Footprint::Circle { radius_m } => x.hypot(y) <= radius_m + grow,
+            Footprint::Rect {
+                x_min_m,
+                x_max_m,
+                y_min_m,
+                y_max_m,
+            } => {
+                x >= x_min_m - grow
+                    && x <= x_max_m + grow
+                    && y >= y_min_m - grow
+                    && y <= y_max_m + grow
+            }
+        }
+    }
+
+    /// The `cells` whose centre is inside the outline at `(x, y, theta)` grown by `grow`, as
+    /// `(index, base-frame x, base-frame y)`.
+    pub(crate) fn held<'a>(
+        &'a self,
+        cells: &'a [Cell],
+        x: f64,
+        y: f64,
+        theta: f64,
+        grow: f64,
+    ) -> impl Iterator<Item = (usize, f64, f64)> + 'a {
+        let (s, c) = theta.sin_cos();
+        cells.iter().filter_map(move |&(i, px, py)| {
+            let (dx, dy) = (px - x, py - y);
+            let (lx, ly) = (c * dx + s * dy, -s * dx + c * dy);
+            self.contains_grown(lx, ly, grow).then_some((i, lx, ly))
+        })
+    }
+
+    /// Whether any of `cells` is inside the outline at `(x, y, theta)` grown by `grow`.
+    pub(crate) fn holds_any(&self, cells: &[Cell], x: f64, y: f64, theta: f64, grow: f64) -> bool {
+        self.held(cells, x, y, theta, grow).next().is_some()
     }
 
     /// The first [`LETHAL`] (occupied) cell of `cost` whose centre is inside the outline at
@@ -287,29 +332,54 @@ impl Footprint {
         let sliding = crate::wrap(theta - pressed.theta).abs() < SLIDE_YAW_EPS_RAD;
         self.sided_hits(cost, x, y, theta)
             .into_iter()
-            .all(|(i, d, sides)| {
-                let start = pressed.cells.iter().find(|s| s.0 == i);
-                // Past the left or right side a cell under the box may not deepen, even while its depth
-                // to the nearest side shrinks (a rear corner cell on an arc closes on the wall).
-                let no_deeper_past_bands = |s: &(usize, f64, Option<[f64; 4]>)| match (sides, s.2) {
-                    (Some(sd), Some(s0)) => [2, 3]
-                        .into_iter()
-                        .all(|side| sd[side] <= s0[side] + DEEPEN_EPS_M),
-                    _ => true,
-                };
-                if start.is_some_and(|s| d <= s.1 + DEEPEN_EPS_M && no_deeper_past_bands(s)) {
-                    return true;
-                }
-                let Some(sd) = sides else { return false };
-                (start.is_some() || sliding)
-                    && [2, 3].into_iter().enumerate().any(|(k, side)| {
-                        let band = pressed.band_m[k];
-                        band > 0.0
-                            && sd[side] <= band + DEEPEN_EPS_M
-                            && start.is_none_or(|s| {
-                                s.2.is_some_and(|s0| sd[side] <= s0[side] + DEEPEN_EPS_M)
-                            })
-                    })
+            .all(|hit| self.allows(pressed, sliding, hit))
+    }
+
+    /// [`Footprint::keeps_off`] judged on `cells` alone: every occupied cell under the outline at
+    /// `(x, y, theta)` must be among them.
+    pub(crate) fn keeps_off_among(
+        &self,
+        pressed: &Pressed,
+        cells: &[Cell],
+        x: f64,
+        y: f64,
+        theta: f64,
+    ) -> bool {
+        let sliding = crate::wrap(theta - pressed.theta).abs() < SLIDE_YAW_EPS_RAD;
+        self.held(cells, x, y, theta, 0.0).all(|(i, lx, ly)| {
+            let d = self.depth_local(lx, ly).unwrap_or(0.0);
+            self.allows(pressed, sliding, (i, d, self.side_depths(lx, ly)))
+        })
+    }
+
+    /// Whether one cell under the outline, `(index, depth, side depths)`, is one `pressed` allows:
+    /// see [`Footprint::keeps_off`].
+    fn allows(
+        &self,
+        pressed: &Pressed,
+        sliding: bool,
+        (i, d, sides): (usize, f64, Option<[f64; 4]>),
+    ) -> bool {
+        let start = pressed.cells.iter().find(|s| s.0 == i);
+        // Past the left or right side a cell under the box may not deepen, even while its depth
+        // to the nearest side shrinks (a rear corner cell on an arc closes on the wall).
+        let no_deeper_past_bands = |s: &(usize, f64, Option<[f64; 4]>)| match (sides, s.2) {
+            (Some(sd), Some(s0)) => [2, 3]
+                .into_iter()
+                .all(|side| sd[side] <= s0[side] + DEEPEN_EPS_M),
+            _ => true,
+        };
+        if start.is_some_and(|s| d <= s.1 + DEEPEN_EPS_M && no_deeper_past_bands(s)) {
+            return true;
+        }
+        let Some(sd) = sides else { return false };
+        (start.is_some() || sliding)
+            && [2, 3].into_iter().enumerate().any(|(k, side)| {
+                let band = pressed.band_m[k];
+                band > 0.0
+                    && sd[side] <= band + DEEPEN_EPS_M
+                    && start
+                        .is_none_or(|s| s.2.is_some_and(|s0| sd[side] <= s0[side] + DEEPEN_EPS_M))
             })
     }
 
@@ -357,6 +427,35 @@ impl Pressed {
     pub fn is_empty(&self) -> bool {
         self.cells.is_empty()
     }
+}
+
+/// Every [`LETHAL`] cell of `cost` whose column spans `x0..=x1` and row `y0..=y1` (by the cell
+/// each bound falls in), row by row, clipped to the grid. A NaN or infinite bound reads to the
+/// grid's edge.
+pub(crate) fn lethal_in(cost: &Grid<u8>, [x0, x1, y0, y1]: [f64; 4]) -> Vec<Cell> {
+    // Clamped in f64 before the cast: a bound far off the grid saturates, a NaN one reads it all.
+    let span = |lo: f64, hi: f64, origin: f64, n: usize| {
+        let n = n as f64;
+        let first = ((lo - origin) / cost.res).floor();
+        let last = ((hi - origin) / cost.res).floor() + 1.0;
+        let first = if first.is_nan() {
+            0.0
+        } else {
+            first.clamp(0.0, n)
+        };
+        let last = if last.is_nan() { n } else { last.clamp(0.0, n) };
+        first as usize..last as usize
+    };
+    let mut out = Vec::new();
+    for iy in span(y0, y1, cost.origin_y, cost.height) {
+        for ix in span(x0, x1, cost.origin_x, cost.width) {
+            if cost.at(ix, iy) == LETHAL {
+                let (px, py) = cost.center(ix, iy);
+                out.push((iy * cost.width + ix, px, py));
+            }
+        }
+    }
+    out
 }
 
 /// The first [`LETHAL`] cell whose centre is within `r` of `(x, y)`.
@@ -489,6 +588,23 @@ mod tests {
             REFERENCE_BOX.keeps_off(&pressed, &g, 0.03, 0.0, 0.0),
             "a straight slide"
         );
+        // Judged on a list of the grid's occupied cells, the same.
+        let (all, only) = (
+            lethal_in(&g, [-1.0, 1.0, -1.0, 1.0]),
+            lethal_in(&alone, [-1.0, 1.0, -1.0, 1.0]),
+        );
+        assert!(!REFERENCE_BOX.holds_any(&only, 0.0, 0.0, 0.0, 0.0));
+        assert!(REFERENCE_BOX.holds_any(&only, 0.03, 0.0, -0.15, 0.0));
+        assert!(!REFERENCE_BOX.keeps_off_among(&pressed, &all, 0.03, 0.0, -0.15));
+        assert!(REFERENCE_BOX.keeps_off_among(&pressed, &all, 0.03, 0.0, 0.0));
+        // A box round one cell's centre reads that cell alone.
+        let (px, py) = post;
+        let (ix, iy) = g.cell_of(px, py).unwrap();
+        let (cx, cy) = g.center(ix, iy);
+        assert_eq!(
+            lethal_in(&g, [cx, cx, cy, cy]),
+            vec![(iy * 40 + ix, cx, cy)]
+        );
     }
 
     /// Three cells 0.04 m inside the left side and a fourth ahead of the nose in line with them:
@@ -510,6 +626,17 @@ mod tests {
             assert!(REFERENCE_BOX.first_hit(&ahead, 0.03, 0.0, 0.0).is_some());
             assert_eq!(
                 REFERENCE_BOX.keeps_off(&pressed, &g, 0.03, 0.0, 0.0),
+                slides,
+                "step {step}"
+            );
+            let (all, only) = (
+                lethal_in(&g, [-1.0, 1.0, -1.0, 1.0]),
+                lethal_in(&ahead, [-1.0, 1.0, -1.0, 1.0]),
+            );
+            assert!(!REFERENCE_BOX.holds_any(&only, 0.0, 0.0, 0.0, 0.0));
+            assert!(REFERENCE_BOX.holds_any(&only, 0.03, 0.0, 0.0, 0.0));
+            assert_eq!(
+                REFERENCE_BOX.keeps_off_among(&pressed, &all, 0.03, 0.0, 0.0),
                 slides,
                 "step {step}"
             );

@@ -97,13 +97,16 @@ pub struct Target<'a> {
     pub warm: &'a [DiffTwist],
     /// People a rollout must not close on inside their disc.
     pub movers: &'a [Mover],
-    /// A box footprint's rules, as the guard applies them; `None` for a circle.
+    /// A box footprint's rules, applied at each state as the guard applies them at its samples;
+    /// `None` for a circle. The guard also judges between its samples.
     pub body: Option<&'a BoxRules>,
 }
 
-/// The guard's box rules for one solve: no state may bring an occupied cell under the outline
-/// except as the start allows ([`Footprint::keeps_off`]), and no turn in place may start where an
-/// occupied cell is inside the corner circle. Exact checks run only on cells near an obstacle.
+/// The guard's box rules for one solve, applied at each state: no state may bring an occupied
+/// cell under the outline except as the start allows ([`Footprint::keeps_off`]), and no turn in
+/// place may start where an occupied cell is inside the corner circle. Exact checks run only on
+/// cells near an obstacle. The guard also judges the outline between its samples, which these
+/// rules do not.
 #[derive(Clone, Debug)]
 pub struct BoxRules {
     fp: Footprint,
