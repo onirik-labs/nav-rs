@@ -14,7 +14,7 @@ The three crates share one version; `nav-rs` is the one published to crates.io.
   rest, start from rest: the navigator and the simulator's plain loop tell the controller the base
   stopped.
 - The guard stops a command (`Unsweepable`) when the base's acceleration limits are not positive
-  numbers or a keep-out disc is not finite.
+  numbers or a keep-out disc is not finite or has a radius that is not positive.
 
 ## [0.2.0] - 2026-12-15
 

@@ -7,8 +7,9 @@
 //! all of it), or, where it stops is known ([`Aimed`]), the outline swept over that arc alone.
 //! A circle footprint is judged on the crop's inscribed cells alone.
 //!
-//! A twist, a pose, a turn target or a keep-out that is not finite, and a sweep too long to
-//! sample (acceleration limits that are not positive give no stop time), stop the base.
+//! A twist, a pose or a turn target that is not finite, a keep-out that is not a finite disc of
+//! positive radius, and a sweep too long to sample (acceleration limits that are not positive give
+//! no stop time), stop the base.
 
 use crate::costmap::{
     Circle, INSCRIBED, MAX_NON_INSCRIBED, UnknownPolicy, centre_blocked, nearest_lethal_m,
@@ -106,7 +107,8 @@ pub enum StopReason {
     TurnBlocked,
     /// The sweep takes the centre into, or deeper into, a person's keep-out.
     Keepout,
-    /// The command cannot be swept: the twist, the pose or a keep-out is not finite, the sweep
+    /// The command cannot be swept: the twist or the pose is not finite, a keep-out is not a
+    /// finite disc of positive radius, the sweep
     /// is too long to sample (a stop time or a sample period that is not a real one: an
     /// acceleration limit that is not positive gives no stop time), or the parameters are a set
     /// [`GuardParams::validate`] refuses.
@@ -142,7 +144,8 @@ pub struct Aimed {
 
 /// Admit, slow or stop `cmd` from `pose`. A stop is [`DiffTwist::ZERO`]. `keepouts` are checked on
 /// every sample before cost: the crop they are painted into can be a publish old. A command that
-/// could not be swept (it, the pose or a keep-out is not finite, its sweep is too long to sample,
+/// could not be swept (it or the pose is not finite, a keep-out is not a finite disc of positive
+/// radius, its sweep is too long to sample,
 /// or `p` is a set [`GuardParams::validate`] refuses) is a [`StopReason::Unsweepable`] stop.
 pub fn guard(
     cmd: DiffTwist,
@@ -212,10 +215,11 @@ pub fn guard_zoned(
     if !(cmd.v.is_finite() && cmd.w.is_finite() && finite(pose)) {
         return stop(StopReason::Unsweepable);
     }
-    // Nor a keep-out that is not finite: it contains no point, so it would be ignored.
+    // Nor a keep-out that is not a finite disc of positive radius: it contains no point, so it
+    // would be ignored.
     if keepouts
         .iter()
-        .any(|c| !(c.x.is_finite() && c.y.is_finite() && c.r.is_finite()))
+        .any(|c| !(c.x.is_finite() && c.y.is_finite() && c.r.is_finite() && c.r > 0.0))
     {
         return stop(StopReason::Unsweepable);
     }
@@ -1629,9 +1633,10 @@ mod tests {
         assert!((1..1000).contains(&b.steps.get()), "{}", b.steps.get());
     }
 
-    /// A keep-out with a NaN or infinite field contains no point, so it would be ignored.
+    /// A keep-out with a NaN or infinite field, or a radius that is not positive, contains no
+    /// point, so it would be ignored.
     #[test]
-    fn a_pose_or_keepout_that_is_not_finite_is_stopped_and_a_zero_twist_still_passes() {
+    fn a_pose_or_keepout_that_cannot_be_swept_is_stopped_and_a_zero_twist_still_passes() {
         let crop = free_crop();
         let p = GuardParams::default();
         let disc = |x, r| Circle { x, y: 0.0, r };
@@ -1660,6 +1665,8 @@ mod tests {
             (Pose2::default(), Some(disc(f64::NAN, 0.5))),
             (Pose2::default(), Some(disc(0.0, f64::NAN))),
             (Pose2::default(), Some(disc(f64::INFINITY, 0.5))),
+            (Pose2::default(), Some(disc(1.0, -0.5))),
+            (Pose2::default(), Some(disc(1.0, 0.0))),
         ];
         for (pose, keepout) in cases {
             let keepouts: Vec<Circle> = keepout.into_iter().collect();
