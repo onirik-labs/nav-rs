@@ -323,13 +323,16 @@ impl Footprint {
     /// through `by` radians (signed), sampled so a corner moves at most a quarter cell between
     /// headings: inside the padding ([`REFERENCE_PADDING_M`]). The arc only, not the full circle.
     pub fn sweep_hit(&self, cost: &Grid<u8>, x: f64, y: f64, from: f64, by: f64) -> Option<Hit> {
-        let n = (by.abs() * self.circumscribed_m() / (0.25 * cost.res))
+        let n = (by.abs() * self.circumscribed_m() / (SWEEP_STEP_CELLS * cost.res))
             .ceil()
             .max(1.0) as usize;
         (0..=n).find_map(|k| self.first_hit(cost, x, y, from + by * k as f64 / n as f64))
     }
 }
 
+/// No point of the outline moves more than this part of a cell between two checked poses: inside
+/// the padding ([`REFERENCE_PADDING_M`]).
+pub(crate) const SWEEP_STEP_CELLS: f64 = 0.25;
 /// A cell already under the outline may not go deeper than this: float noise only.
 const DEEPEN_EPS_M: f64 = 1e-4;
 /// A contact a slide may follow is at least this many cells along the left or right side...

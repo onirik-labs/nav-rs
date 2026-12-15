@@ -2,9 +2,11 @@
 //! stop must stay off obstacles in the local crop, the speed drops near cost, and a costmap that
 //! is old or missing stops the base. It judges the command, never the plan.
 //!
-//! A box footprint is checked at every sample pose, heading included; a turn in place must also
-//! find its circumscribed circle free of occupied cells (Nav2's rule: a corner swings through
-//! all of it), or, where it stops is known ([`Aimed`]), the outline swept over that arc alone.
+//! A box footprint is checked at every sample pose and between them, heading included, so no
+//! point of its outline moves more than a quarter cell between two checked poses; a turn in place
+//! must also find its circumscribed circle free of occupied cells (Nav2's rule: a corner swings
+//! through all of it), or, where it stops is known ([`Aimed`]), the outline swept over that arc
+//! alone.
 //! A circle footprint is judged on the crop's inscribed cells alone.
 //!
 //! A command that cannot be swept stops the base: see [`StopReason::Unsweepable`].
@@ -13,7 +15,7 @@ use crate::costmap::{
     Circle, INSCRIBED, MAX_NON_INSCRIBED, UnknownPolicy, centre_blocked, nearest_lethal_m,
 };
 use crate::follow::{Base, DiffTwist};
-use crate::footprint::Footprint;
+use crate::footprint::{Footprint, SWEEP_STEP_CELLS};
 use crate::zones::SpeedZones;
 use crate::{Grid, Pose2};
 
@@ -29,8 +31,9 @@ pub(crate) const SPIN_V_EPS: f64 = 1e-3;
 /// corner (0.4714 m out) 2.5 cm, on top of the padding, which only covers whole cells.
 /// The planner sweeps the turns it plans with it too, so a plan the guard would hold is not made.
 pub(crate) const TRIM_MARGIN_RAD: f64 = 3.0 * std::f64::consts::PI / 180.0;
-/// A sweep longer than this many samples is not one: its stop time or sample period is not
-/// a real one (an infinite twist, a zero period). Far past any base: 500 s at the default period.
+/// A sweep longer than this many judged poses is not one: its stop time or sample period is not
+/// a real one (an infinite twist, a zero period). Far past any base: 500 s at the default period
+/// for a circle. A box is judged between samples too, and every one of those poses counts.
 const MAX_SWEEP_SAMPLES: f64 = 10_000.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -42,7 +45,9 @@ pub struct GuardParams {
     /// Seconds swept past the stop time: the control loop's own latency and a tick of
     /// margin.
     pub extra_horizon_s: f64,
-    /// Sweep sample period.
+    /// Sweep sample period: the cost slow-down is read at each sample. A box is also checked
+    /// between samples, close enough that no point of its outline moves more than a quarter cell
+    /// between two checked poses.
     pub sample_s: f64,
     /// Above this cost anywhere on the sweep the speed scales down...
     pub slow_cost_start: u8,
@@ -278,37 +283,52 @@ pub fn guard_zoned(
     let Some(n) = sweep_samples(cmd, base, p) else {
         return stop(StopReason::Unsweepable);
     };
+    let Some(parts) = sweep_parts(cmd, fp, crop.res, n, p) else {
+        return stop(StopReason::Unsweepable);
+    };
     let mut worst = 0u8;
     let mut q = pose;
     let mut left_ring = !inside;
     let to = |c: &Circle, q: Pose2| (q.x_m - c.x).hypot(q.y_m - c.y);
     for _ in 0..n {
-        q = base.step(q, cmd, p.sample_s);
-        // Inside a disc only a sample that does not close on its centre passes: leaving is fine.
-        if keepouts
-            .iter()
-            .any(|c| c.contains(q.x_m, q.y_m) && to(c, q) < to(c, pose) - SHRINK_EPS_M)
-        {
-            return stop(StopReason::Keepout);
+        let from = q;
+        for j in 1..=parts {
+            // The last part steps the whole period, so the sample pose is the one a single step
+            // reaches.
+            q = if j == parts {
+                base.step(from, cmd, p.sample_s)
+            } else {
+                base.step(from, cmd, p.sample_s * j as f64 / parts as f64)
+            };
+            // Inside a disc only a pose that does not close on its centre passes: leaving is fine.
+            if keepouts
+                .iter()
+                .any(|c| c.contains(q.x_m, q.y_m) && to(c, q) < to(c, pose) - SHRINK_EPS_M)
+            {
+                return stop(StopReason::Keepout);
+            }
+            if p.unknown_policy == UnknownPolicy::Forbid && crop.cell_of(q.x_m, q.y_m).is_none() {
+                return stop(StopReason::Collision);
+            }
+            let c = cost_at(q);
+            let blocked = if left_ring {
+                hit(q, c)
+            } else if !hit(q, c) {
+                left_ring = true;
+                false
+            } else if boxed {
+                centre_blocked(c) || deeper(q)
+            } else {
+                centre_blocked(c)
+                    || nearest_lethal_m(crop, q.x_m, q.y_m, d0 + 0.1) < d0 - SHRINK_EPS_M
+            };
+            if blocked {
+                return stop(StopReason::Collision);
+            }
+            if j == parts {
+                worst = worst.max(c);
+            }
         }
-        if p.unknown_policy == UnknownPolicy::Forbid && crop.cell_of(q.x_m, q.y_m).is_none() {
-            return stop(StopReason::Collision);
-        }
-        let c = cost_at(q);
-        let blocked = if left_ring {
-            hit(q, c)
-        } else if !hit(q, c) {
-            left_ring = true;
-            false
-        } else if boxed {
-            centre_blocked(c) || deeper(q)
-        } else {
-            centre_blocked(c) || nearest_lethal_m(crop, q.x_m, q.y_m, d0 + 0.1) < d0 - SHRINK_EPS_M
-        };
-        if blocked {
-            return stop(StopReason::Collision);
-        }
-        worst = worst.max(c);
     }
     let k = if inside {
         // Pressed against something: whatever may leave leaves slowly.
@@ -349,6 +369,29 @@ fn sweep_samples(cmd: DiffTwist, base: &impl Base, p: &GuardParams) -> Option<us
         return None;
     }
     Some(samples.max(1.0) as usize)
+}
+
+/// How many poses each sample period of a box sweep is judged at, so no point of the outline
+/// moves more than [`SWEEP_STEP_CELLS`] of a `res` cell between two of them; `None` when the
+/// sweep's `samples` times that is more poses than [`MAX_SWEEP_SAMPLES`]. A circle is judged at
+/// the samples alone.
+fn sweep_parts(
+    cmd: DiffTwist,
+    fp: &Footprint,
+    res: f64,
+    samples: usize,
+    p: &GuardParams,
+) -> Option<usize> {
+    if fp.is_circle() {
+        return Some(1);
+    }
+    // A point r from the turn centre moves at most |v| + |w| r: the corner is the farthest.
+    let travel = (cmd.v.abs() + cmd.w.abs() * fp.circumscribed_m()) * p.sample_s;
+    let parts = (travel / (SWEEP_STEP_CELLS * res)).ceil().max(1.0);
+    if parts.is_nan() || parts * samples as f64 > MAX_SWEEP_SAMPLES {
+        return None;
+    }
+    Some(parts as usize)
 }
 
 /// The lowest speed limit on `cmd`'s sweep from `pose` (the centre at `pose` and at every
@@ -1630,6 +1673,85 @@ mod tests {
         let out = guard(cmd, Pose2::default(), Some(&crop), 0, &[], &b, &p);
         assert_eq!(out, (cmd, Verdict::Admit));
         assert!((1..1000).contains(&b.steps.get()), "{}", b.steps.get());
+        // A box judged a quarter cell apart: 8006 samples of 4 poses each are too many.
+        let b = Bounded::new(Some(400.0));
+        let cmd = DiffTwist { v: 1.0, w: 0.0 };
+        let out = guard(cmd, Pose2::default(), Some(&crop), 0, &[], &b, &boxed());
+        assert_eq!(out, STOPPED);
+        assert_eq!(b.steps.get(), 0, "the long box sweep was swept");
+    }
+
+    /// A cell the outline passes over between two samples stops the command as surely as one a
+    /// sample lands on: the default sweep finds what a 1 ms one finds.
+    #[test]
+    fn a_box_sweep_finds_what_a_1_ms_sweep_finds() {
+        let footprint = crate::footprint::REFERENCE_BOX;
+        let b = DiffDriveBase {
+            limits: Limits {
+                v_max: 1.5,
+                w_max: 0.8,
+                a_lin: 0.5,
+                a_ang: 3.0,
+            },
+        };
+        let coarse = GuardParams {
+            footprint,
+            ..GuardParams::default()
+        };
+        let fine = GuardParams {
+            sample_s: 0.001,
+            ..coarse
+        };
+        let cp = CostParams {
+            footprint,
+            ..CostParams::default()
+        };
+        let cases: [(f64, (usize, usize), bool, &str); 12] = [
+            (
+                0.3,
+                (140, 115),
+                true,
+                "the outer front corner passes over it in 20 ms",
+            ),
+            (0.3, (160, 121), true, "the same, 15 ms"),
+            (0.3, (174, 128), true, "the same, 15 ms"),
+            (0.3, (183, 134), true, "the same, 15 ms"),
+            (
+                0.3,
+                (118, 117),
+                true,
+                "under the rear at the start, the arc slides it sideways",
+            ),
+            (0.3, (118, 118), true, "the same"),
+            (0.3, (118, 120), true, "the same"),
+            (0.3, (118, 121), true, "the same"),
+            (0.3, (140, 120), true, "dead ahead"),
+            (0.3, (141, 115), false, "8 mm outside the corner's path"),
+            (0.3, (116, 119), false, "behind the rear edge"),
+            (
+                0.0,
+                (118, 117),
+                false,
+                "straight off a cell under the rear: leaving",
+            ),
+        ];
+        let mut wrong = Vec::new();
+        for (w, (ix, iy), stops, what) in cases {
+            let mut g = Grid::new(-6.0, -6.0, 0.05, 240, 240, -10i8);
+            g.data[iy * 240 + ix] = 54;
+            let crop = costmap(&g, &cp);
+            let cmd = DiffTwist { v: 1.5, w };
+            let judge =
+                |p: &GuardParams| guard(cmd, Pose2::default(), Some(&crop), 0, &[], &b, p).1;
+            let (f, c) = (judge(&fine), judge(&coarse));
+            let collides = |v: Verdict| matches!(v, Verdict::Stopped(StopReason::Collision));
+            if collides(f) != stops || collides(c) != stops {
+                wrong.push(format!(
+                    "{what}: cell ({ix}, {iy}) w {w}: fine {f:?}, default {c:?}"
+                ));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
     /// A keep-out with a NaN or infinite field, or a radius that is not positive, contains no

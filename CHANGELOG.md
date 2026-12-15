@@ -73,6 +73,9 @@ The three crates share one version; `nav-rs` is the one published to crates.io.
 - The simulator gives the guard the age of its costmap crop and its keep-outs, so a crop older than
   `GuardParams::max_costmap_age_ms` stops the base (`StaleCostmap`), and inside a keep-out a move
   towards its centre stops as `Keepout`.
+- The guard judges a box's sweep between samples too: no point of the outline moves more than a
+  quarter cell between two judged poses, so a cell a corner passes over inside one sample period
+  stops the command. A box sweep of more than 10 000 such poses is stopped (`Unsweepable`).
 
 ## [0.2.0] - 2026-12-15
 
