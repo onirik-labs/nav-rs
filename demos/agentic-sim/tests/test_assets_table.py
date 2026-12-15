@@ -60,6 +60,42 @@ def test_hashes(tmp_path):
         fa.verify(p, size=1)
 
 
+def test_a_gated_fetch_keeps_its_token_on_its_host_and_drops_a_file_failing_its_pin(tmp_path, monkeypatch):
+    """The download redirects to another host (as a hub sends a file to its CDN): the bearer
+    token goes to the first host only. The bytes fail the pin, and the file is deleted, so the
+    next fetch downloads again rather than failing on the bad copy. No network: HTTPS is faked."""
+    import email.message
+    import io
+    import urllib.parse
+    import urllib.request
+    import urllib.response
+
+    seen = []
+
+    def https_open(self, req):
+        host = urllib.parse.urlsplit(req.full_url).hostname
+        seen.append((host, req.get_header("Authorization")))
+        hdrs = email.message.Message()
+        if host == "hub.invalid":
+            hdrs["Location"] = "https://cdn.invalid/blob"
+            r = urllib.response.addinfourl(io.BytesIO(b""), hdrs, req.full_url, 302)
+        else:
+            r = urllib.response.addinfourl(io.BytesIO(b"not the pinned bytes"), hdrs, req.full_url, 200)
+        r.msg = "fake"
+        return r
+
+    monkeypatch.setattr(urllib.request.HTTPSHandler, "https_open", https_open)
+    monkeypatch.setattr(fa.paths, "assets_dir", lambda: tmp_path)
+    monkeypatch.setenv("HF_TOKEN", "tok")
+    asset = {"id": "t", "licence": fa.load_assets()["licence_allow"][0], "attribution": "t", "gated": True,
+             "url": "https://hub.invalid/f.bin", "sha256": "0" * 64}
+    for _ in range(2):
+        with pytest.raises(ValueError, match="sha256"):
+            fa.fetch(asset)
+    one = [("hub.invalid", "Bearer tok"), ("cdn.invalid", None)]
+    assert (seen, (tmp_path / "t" / "f.bin").exists()) == (one * 2, False)
+
+
 def test_unpack_selects_and_refuses_escapes(tmp_path):
     z = tmp_path / "a.zip"
     with zipfile.ZipFile(z, "w") as f:
@@ -109,6 +145,20 @@ def test_patterns_come_from_the_gate():
     assert len(pats) >= 10  # the generic classes at least
     hits = scrub.scrub_problems(["write to " + "someone" + "@" + "example.org", "nothing to see"], pats)
     assert len(hits) == 1
+
+
+def test_a_list_line_python_reads_differently_stops_the_load(tmp_path, monkeypatch):
+    """A line Python cannot compile, or a POSIX class it would read as another set, raises with
+    its class named: skipped, it would pass text the gate refuses."""
+    lst = tmp_path / "list"
+    monkeypatch.setenv("NAV_RS_DENYLIST", str(lst))
+    for line, cls in (("klass-a|bad|(", "klass-a"), ("klass-b|[[:alpha:]]+x", "klass-b"),
+                      ("klass-c|a[^[:space:]]b", "klass-c")):
+        lst.write_text(line + "\n", encoding="utf-8")
+        with pytest.raises(ValueError, match=cls):
+            scrub.patterns(root=tmp_path)
+    lst.write_text("klass-d|x[[:digit:]]{3}\n", encoding="utf-8")
+    assert [(c, rx.pattern) for c, rx in scrub.patterns(root=tmp_path)] == [("klass-d", r"x\d{3}")]
 
 
 def test_redact_counts():

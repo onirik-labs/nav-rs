@@ -165,3 +165,32 @@ def test_a_goal_refused_for_no_room_to_turn_is_sent_again_after_backing_up():
     d, sent = driver([{"accepted": False, "refusal": {"reason": "occupied"}}])
     assert not d.goto(home)
     assert [t for t, _ in sent] == ["nav_goto_pose"]
+
+
+def test_exploration_on_a_session_whose_time_does_not_move_raises():
+    """A step that runs no sim time (a dead session) fails the script within a pass or two;
+    `while t < t_end` alone would explore forever."""
+    import json
+    import types
+
+    from agentic_sim.simloop import HealthAbort
+    from agentic_sim.tools import Reply
+
+    class Stuck:
+        def __init__(self):
+            self.s = types.SimpleNamespace(t=0.0, cfg=types.SimpleNamespace(max_sim_s=420.0))
+            self.passes = 0
+
+        def call(self, name, args):
+            if name == "frontiers":
+                self.passes += 1
+                assert self.passes <= 5, "run_script kept exploring a session whose time does not move"
+                return Reply(json.dumps({"frontiers": [{"goal": {"x": 1.0, "y": 0.0, "yaw_deg": 0.0}}]}))
+            if name == "step_sim":
+                return Reply(json.dumps({"ran_s": 0.0}))
+            return Reply(json.dumps({"accepted": True}))
+
+    tb = Stuck()
+    with pytest.raises(HealthAbort, match="sim time"):
+        script.run_script(tb, (0.0, 0.0, 0.0), (1.0, 1.0), explore_s=60.0, camera=False)
+    assert tb.passes <= 5

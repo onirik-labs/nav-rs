@@ -20,6 +20,7 @@ import urllib.request
 import zipfile
 from pathlib import Path
 from typing import Any, Optional
+from urllib.parse import urlsplit
 
 from . import paths
 
@@ -116,6 +117,17 @@ def file_hashes(path: Path) -> tuple[str, str]:
     return s256.hexdigest(), s1.hexdigest()
 
 
+def _verified(path: Path, sha256: Optional[str] = None, git_sha1: Optional[str] = None,
+              size: Optional[int] = None) -> None:
+    """`verify`, deleting a file that fails: left in place, it would be trusted as fetched and
+    fail every later run without a new download."""
+    try:
+        verify(path, sha256, git_sha1, size)
+    except ValueError:
+        path.unlink(missing_ok=True)
+        raise
+
+
 def verify(path: Path, sha256: Optional[str] = None, git_sha1: Optional[str] = None,
            size: Optional[int] = None) -> None:
     if size is not None and path.stat().st_size != size:
@@ -127,14 +139,27 @@ def verify(path: Path, sha256: Optional[str] = None, git_sha1: Optional[str] = N
         raise ValueError(f"{path.name}: git blob {h1} is not the pinned {git_sha1}")
 
 
+class _TokenStaysOnHost(urllib.request.HTTPRedirectHandler):
+    """Follows redirects, carrying the `Authorization` header only to the same scheme and host:
+    urllib copies every header to the new URL, and a hub sends its files on to a CDN."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        new = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if new is not None and urlsplit(new.full_url)[:2] != urlsplit(req.full_url)[:2]:
+            new.remove_header("Authorization")
+        return new
+
+
 def download(url: str, dest: Path, token: Optional[str] = None) -> None:
-    """Stream `url` to `dest` (through a temporary file beside it)."""
+    """Stream `url` to `dest` (through a temporary file beside it). The token goes to `url`'s
+    host only, never to a host it redirects to."""
     dest.parent.mkdir(parents=True, exist_ok=True)
     req = urllib.request.Request(url, headers={"User-Agent": "agentic-sim-fetch"})
     if token:
         req.add_header("Authorization", f"Bearer {token}")
     tmp = dest.with_name("." + dest.name + ".part")
-    with urllib.request.urlopen(req, timeout=60) as r, open(tmp, "wb") as f:
+    opener = urllib.request.build_opener(_TokenStaysOnHost)
+    with opener.open(req, timeout=60) as r, open(tmp, "wb") as f:
         shutil.copyfileobj(r, f, CHUNK)
     tmp.replace(dest)
 
@@ -174,7 +199,7 @@ def fetch(a: dict[str, Any], pin: bool = False) -> Path:
             dest = out / f["path"]
             if not dest.exists():
                 download(a["base_url"] + f["path"], dest)
-            verify(dest, f.get("sha256"), f.get("git_sha1"), f.get("bytes"))
+            _verified(dest, f.get("sha256"), f.get("git_sha1"), f.get("bytes"))
         return out
     name = a["url"].rsplit("/", 1)[-1]
     dest = out / name
@@ -186,7 +211,7 @@ def fetch(a: dict[str, Any], pin: bool = False) -> Path:
         if not pin:
             raise ValueError(f"{a['id']} is not pinned yet: run with --pin, then write the hash in")
     else:
-        verify(dest, a.get("sha256"), None, a.get("bytes"))
+        _verified(dest, a.get("sha256"), None, a.get("bytes"))
     if a.get("archive") == "zip":
         unpack(dest, a["members"], out)
     return out

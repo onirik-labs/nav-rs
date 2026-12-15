@@ -23,6 +23,7 @@ from typing import Any, Optional, Sequence
 from . import paths
 from .events import EventParams
 from .navlink import wrap
+from .simloop import HealthAbort
 from .tools import Toolbox
 
 PLACE_NAMES = ("alpha", "bravo", "charlie")
@@ -165,7 +166,12 @@ def run_script(tb: Toolbox, start: tuple[float, float, float], bad: tuple[float,
     # Past the session's time cap no step runs, and the loop below would never end.
     t_end = min(tb.s.t + explore_s, tb.s.cfg.max_sim_s)
     saved: list[tuple[float, float]] = []
+    last_t = None
     while tb.s.t < t_end:
+        # Every pass steps the sim; a pass that ran no time would repeat forever.
+        if tb.s.t == last_t:
+            raise HealthAbort(f"exploration ran no sim time in a pass (stuck at {tb.s.t:.3f} s)")
+        last_t = tb.s.t
         f = d.call("frontiers", min_cells=8).get("frontiers", [])
         if not f:
             d.call("step_sim", seconds=1.0)

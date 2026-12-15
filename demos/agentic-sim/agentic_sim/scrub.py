@@ -105,9 +105,16 @@ def _parse_list(path: Path) -> list[tuple[str, str]]:
     return out
 
 
-def _ere_to_python(rx: str) -> str:
-    # grep -E and Python agree on what these lists use, except POSIX classes
-    return rx.replace("[[:space:]]", r"\s").replace("[[:digit:]]", r"\d")
+_POSIX_CLASS = re.compile(r"\[:[a-z]+:\]")
+
+
+def _ere_to_python(cls: str, rx: str) -> str:
+    """`rx` as Python reads it, or `ValueError` naming `cls` when Python would read it otherwise:
+    grep -E and Python agree on what these lists use, except POSIX classes, and only two map."""
+    py = rx.replace("[[:space:]]", r"\s").replace("[[:digit:]]", r"\d")
+    if _POSIX_CLASS.search(py):
+        raise ValueError(f"denylist class {cls!r}: a POSIX class Python reads as another set")
+    return py
 
 
 def patterns(root: Optional[Path] = None, refresh: bool = False) -> list[tuple[str, re.Pattern]]:
@@ -126,10 +133,11 @@ def patterns(root: Optional[Path] = None, refresh: bool = False) -> list[tuple[s
         raw += _parse_list(extra)
     out = []
     for cls, rx in raw:
+        # A pattern left out would pass text the gate refuses: refuse the list instead.
         try:
-            out.append((cls, re.compile(_ere_to_python(rx), re.IGNORECASE)))
-        except re.error:
-            continue
+            out.append((cls, re.compile(_ere_to_python(cls, rx), re.IGNORECASE)))
+        except re.error as e:
+            raise ValueError(f"denylist class {cls!r}: Python cannot compile it: {e}") from None
     if root == repo_root():
         _cache = out
     return out

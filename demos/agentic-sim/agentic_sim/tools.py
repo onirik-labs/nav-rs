@@ -25,6 +25,7 @@ import numpy as np
 from . import scrub
 from .log import MAP_READERS as _MAP_READERS
 from .navlink import Refused, wrap
+from .simloop import HealthAbort
 
 MAX_STEP_S = 30.0
 MAX_REACH_M = 8.0
@@ -223,6 +224,7 @@ class Toolbox:
         self.seq += 1
         seq = self.seq
         t0 = self.s.t
+        abort: Optional[HealthAbort] = None
         if spec is None:
             reply = Reply(f"no tool is named {name!r}", ok=False)
         else:
@@ -240,6 +242,11 @@ class Toolbox:
                 reply = Reply(str(e), ok=False)
             except Refused as e:
                 reply = Reply("refused, nothing moves: " + dumps(e.refusal), ok=False)
+            except HealthAbort as e:
+                # The take is over: logged with the call below, then raised so the caller stops.
+                # Caught as a fault, a dead session would answer every later call.
+                abort = e
+                reply = Reply(f"the take ended in {name}: {e}", ok=False)
             except Exception as e:  # noqa: BLE001 - a fault, logged with the call; the agent reads it
                 # Raised past here, the server turned it into an error the log never saw (a camera
                 # fault hid 6 of 10 calls in one take).
@@ -255,6 +262,8 @@ class Toolbox:
 
             self.s.log.write({"type": "tool", "seq": seq, "t0": t0, "t1": self.s.t, "name": name, "args": args,
                               "ok": reply.ok, "reply": cut(reply.text), "image": image})
+        if abort is not None:
+            raise abort
         return reply
 
     def _save_image(self, seq: int, data: bytes) -> dict[str, str]:
@@ -774,7 +783,8 @@ class Toolbox:
             ToolSpec("camera_image", self.camera_image,
                      "A picture from the robot's camera (JPEG). With pan_deg/tilt_deg the head aims first, on "
                      "robots that have a head; a fixed camera ignores them and shows the view ahead.",
-                     {"pan_deg": {**num, "description": "-150 to 150"}, "tilt_deg": {**num, "description": "-20 to 20"}}),
+                     {"pan_deg": {**num, "description": "-150 to 150"}, "tilt_deg": {**num, "description": "-20 to 20"}},
+                     moves_time=True),
             ToolSpec("look", self.look, "Aim the head (pan, tilt); takes 0.5 s of sim time. Robots without a "
                      "head say so: use camera_sweep.",
                      {"pan_deg": num, "tilt_deg": num}, ("pan_deg",), moves_time=True),

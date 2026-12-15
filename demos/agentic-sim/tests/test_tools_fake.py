@@ -1,6 +1,7 @@
 """The tools over a fake session: every tool answers, refusals are typed, places, zones and the
 mission go through, the log stays well formed. No nav_rs, no mujoco."""
 
+import dataclasses
 import json
 import math
 import re
@@ -227,7 +228,7 @@ ARGS = {
     "speed_zones_set": {"zones": []}, "look": {"pan_deg": 10.0}, "camera_sweep": {"views": 2},
     "narrate": {"text": "checking the clock"}, "step_sim": {"seconds": 0.5},
 }
-MOVERS = {"step_sim", "look", "camera_sweep", "move_straight"}
+MOVERS = {"step_sim", "look", "camera_sweep", "move_straight", "camera_image"}
 
 
 def test_sim_time_moves_only_in_step_sim_and_the_moving_camera_tools(tmp_path):
@@ -242,6 +243,11 @@ def test_sim_time_moves_only_in_step_sim_and_the_moving_camera_tools(tmp_path):
         assert s.t == t0, f"{name} moved sim time"
     t0 = s.t
     tb.call("step_sim", {"seconds": 1.0})
+    assert s.t > t0
+    # On a robot with a head, camera_image aims it first, and that takes sim time.
+    s.spec = dataclasses.replace(s.spec, has_pan=True)
+    t0 = s.t
+    assert tb.call("camera_image", {"pan_deg": 10.0}).ok
     assert s.t > t0
 
 
@@ -367,9 +373,15 @@ def test_a_twist_the_guard_did_not_give_aborts_the_tick(tmp_path):
     s.admitted = (0.3, 0.0)  # not what the guard gave on the last tick (the base is idle)
     with pytest.raises(HealthAbort, match="the guard gave"):
         s.tick()
+    # A tool on the ended session raises too, and its call is logged as failed.
+    with pytest.raises(HealthAbort, match="the session has ended"):
+        tb.call("step_sim", {"seconds": 1.0})
+    assert tb.history[-1]["name"] == "step_sim" and not tb.history[-1]["ok"]
     s.log.close()
     recs = list(logmod.read(tmp_path / "log.jsonl"))
     assert any(r["type"] == "event" and r["kind"] == "health_abort" for r in recs)
+    last = [r for r in recs if r["type"] == "tool"][-1]
+    assert last["name"] == "step_sim" and not last["ok"] and "the session has ended" in last["reply"]
 
 
 def test_move_straight_goes_back_and_refuses_while_a_goal_is_held(tmp_path):
