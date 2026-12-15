@@ -1,6 +1,9 @@
 # Agentic simulation demo
 
-*One live take. A video follows in a later release. [Transcript](../../docs/media/agentic-go2w.transcript.jsonl); how it was made:
+[![A wheeled quadruped exploring a scanned office, with the agent's narrated line below and the live map inset](https://github.com/user-attachments/assets/512aa822-e04f-4218-b01c-28a8c3ba212f)](https://github.com/user-attachments/assets/495b3e0f-ba2a-4d89-8d06-533c2d243b92)
+
+*Highlights of one live take; [full video](https://github.com/user-attachments/assets/495b3e0f-ba2a-4d89-8d06-533c2d243b92) and
+[transcript](../../docs/media/agentic-go2w.transcript.jsonl). How they were made:
 [below](#how-the-committed-media-were-made).*
 
 A Claude agent drives a simulated wheeled robot through the nav_rs stack over MCP. The robot
