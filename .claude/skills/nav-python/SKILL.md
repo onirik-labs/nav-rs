@@ -36,6 +36,9 @@ Conventions:
   georeferenced frame must be shifted to a local origin first), crop sides over 4096 cells
   (`crop_costmap`, a `Sim`'s `crop_cells`) and footprints that fail `validate()` raise
   `ValueError`.
+- The MCP server: `nav_rs/mcp.py` (`serve()`, `main()`, the `nav-mcp` console script) calls the
+  private `_mcp_serve`, built with nav-py's default `mcp` feature; it releases the GIL for the
+  whole session. `tests/test_mcp.py` drives it over stdio.
 - `costmap`, `crop_costmap`, `plan`, `first_blocked`, `Controller.step`, `nearest_free`, `frontiers`
   and the `Sim` steps release the GIL; do not hold Python locks across them.
 - A Python policy drives the sim through `Sim.step_with((v, w))`, which guards it like any other

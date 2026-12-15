@@ -16,6 +16,7 @@ lint:
     cargo clippy -p nav-rs --all-targets --features serde -- -D warnings
     cargo clippy -p nav-rs --features mcp -- -D warnings
     cargo clippy -p nav-rs --all-targets --features mcp -- -D warnings
+    cargo clippy -p nav-py --no-default-features -- -D warnings
 
 # Every test, then nav-rs again without the worker pool, then the serde round trips, then the MCP
 # server (module tests and the stdio tests against the `nav-mcp` binary).

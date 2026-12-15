@@ -97,6 +97,20 @@ Four scripts live in the repository's `crates/nav-py/examples` directory:
 | `plot_plan.py` | the costmap and a plan as numpy arrays, drawn with matplotlib when it is installed |
 | `agentic_loop.py` | a goal blocked by a wall, its report printed and answered with `"abandon"`, then a goal refused by `check_goal` with the nearest free spot |
 
+## MCP server
+
+The wheel carries the same MCP server (stdio) as the Rust `nav-mcp` binary: tools for an agent to
+load a map, plan, preview and drive a base in the simulator, every motion through the guard.
+
+```sh
+pip install pynav-rs
+nav-mcp                      # or: python -m nav_rs.mcp
+```
+
+stdout is the transport. The file tools are on only when `NAV_MCP_DATA_DIR` names a directory.
+From Python, `nav_rs.mcp.serve()` runs it in the calling process until the client closes stdin.
+The tools are described in the repository's `crates/nav-rs/MCP.md`.
+
 ## Typing
 
 The package ships type stubs (`_nav_rs.pyi`) with every signature, and a `py.typed` marker, so

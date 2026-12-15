@@ -10,6 +10,9 @@ license = { text = "Apache-2.0" }
 dependencies = ["numpy>=1.21"]
 dynamic = ["version"]
 
+[project.scripts]
+nav-mcp = "nav_rs.mcp:main"
+
 [project.urls]
 Repository = "https://github.com/onirik-labs/nav-rs"
 

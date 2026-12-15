@@ -6,6 +6,8 @@
 mod control;
 mod convert;
 mod grid;
+#[cfg(feature = "mcp")]
+mod mcp;
 mod navigation;
 mod odometry;
 mod planning;
@@ -123,6 +125,8 @@ fn _nav_rs(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(planning::first_blocked, m)?)?;
     m.add_function(wrap_pyfunction!(planning::path_length, m)?)?;
     m.add_function(wrap_pyfunction!(planning::frontiers, m)?)?;
+    #[cfg(feature = "mcp")]
+    m.add_function(wrap_pyfunction!(mcp::mcp_serve, m)?)?;
     m.add_function(wrap_pyfunction!(planning::known_free, m)?)?;
     m.add_function(wrap_pyfunction!(planning::nearest_free, m)?)?;
     m.add_function(wrap_pyfunction!(planning::occupied_within, m)?)?;

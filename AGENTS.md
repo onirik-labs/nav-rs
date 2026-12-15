@@ -39,6 +39,7 @@ cargo clippy -p nav-rs --all-targets --no-default-features -- -D warnings
 cargo clippy -p nav-rs --all-targets --features serde -- -D warnings
 cargo clippy -p nav-rs --features mcp -- -D warnings
 cargo clippy -p nav-rs --all-targets --features mcp -- -D warnings
+cargo clippy -p nav-py --no-default-features -- -D warnings
 cargo test --workspace           # the examples' smoke tests included
 cargo test -p nav-rs --no-default-features
 cargo test -p nav-rs --features serde --test serde_params

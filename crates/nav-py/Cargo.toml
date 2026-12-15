@@ -21,6 +21,11 @@ crate-type = ["cdylib"]
 test = false
 doctest = false
 
+[features]
+# Every wheel carries the MCP server: `_mcp_serve` behind `nav_rs.mcp` and the `nav-mcp` script.
+default = ["mcp"]
+mcp = ["nav-rs/mcp"]
+
 [dependencies]
 nav-rs = { workspace = true, features = ["serde"] }
 nav-odometry = { workspace = true }
