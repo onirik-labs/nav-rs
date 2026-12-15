@@ -734,6 +734,9 @@ impl Sim {
                 cmd: control.cmd,
                 turn_to: self.controller.turning_to(),
             };
+        } else {
+            // At rest the controller is not stepped: the next goal starts from standstill.
+            self.controller.note_stopped();
         }
         let mut tick = self.drive(aimed, true);
         if self.state == NavState::Following && self.controller.done() {
@@ -931,6 +934,8 @@ impl Sim {
             .unwrap_or_else(|| guarded(held).0);
         let owner = self.mux.owner();
         if plain && owner.is_operator() {
+            // The operator's twist ran, not the controller's.
+            self.controller.note_stopped();
             self.state = next(self.state, Event::Pause);
         }
         self.pose = self.base.step(self.pose, self.wheels, p.dt_s);
@@ -998,6 +1003,44 @@ mod tests {
         assert_eq!(
             room_where(8.0, 0.05, |x, _| x > 3.9).at_xy(3.95, 0.0),
             Some(WALL_LOGIT)
+        );
+    }
+
+    /// Up to speed towards (2, 0), held by the estop, released, resumed: the first three ticks
+    /// stay within what the acceleration limit allows from rest.
+    fn resumed_after_the_estop(mut sim: Sim) {
+        sim.set_goal(pose(2.0, 0.0, 0.0)).unwrap();
+        for _ in 0..40 {
+            sim.step();
+        }
+        sim.set_estop(true);
+        sim.step();
+        assert_eq!(sim.state(), NavState::PausedTeleop);
+        sim.set_estop(false);
+        for _ in 0..12 {
+            sim.step();
+        }
+        sim.resume().unwrap();
+        assert_eq!(sim.state(), NavState::Following);
+        for n in 1..=3 {
+            let asked = sim.step().asked.v;
+            let navigated = sim.nav.is_some();
+            assert!(
+                asked <= 0.04 * f64::from(n) + 1e-9,
+                "navigated {navigated}, tick {n}: {asked}"
+            );
+        }
+    }
+
+    #[test]
+    fn after_the_estop_a_resumed_goal_starts_from_rest() {
+        resumed_after_the_estop(open_floor());
+        let navigated = SimParams {
+            navigator: Some(NavigatorParams::default()),
+            ..SimParams::default()
+        };
+        resumed_after_the_estop(
+            Sim::new(room(6.0, 0.05, &[]), pose(0.0, 0.0, 0.0), navigated).unwrap(),
         );
     }
 

@@ -343,6 +343,79 @@ fn rpp_parks_on_a_confirmed_block_and_an_avoiding_controller_drives_on() {
     assert_eq!(h.nav.controller().steps, steps);
 }
 
+/// The goal followed for a second, the base driven: at top speed on the straight path.
+fn at_speed<C: Controller>(h: &mut Host<C>) {
+    h.drive = true;
+    h.following();
+    let mut last = Proposal::REST;
+    for _ in 0..20 {
+        last = h.tick(Verdict::Admit);
+    }
+    assert!(last.aimed.cmd.v > 0.25, "{:?}", last.aimed.cmd);
+}
+
+/// The rest of the straight path, from where the base stands.
+fn from_here<C: Controller>(h: &Host<C>) -> Planned {
+    Planned {
+        path: vec![(h.pose.x_m, 0.0), (GOAL.x_m, 0.0)],
+        unknown_m: 0.0,
+    }
+}
+
+/// One acceleration-limited step from rest.
+const FROM_REST: f64 = 0.8 * 0.05 + 1e-9;
+
+fn resumed_from_rest<C: Controller>(mut h: Host<C>) {
+    at_speed(&mut h);
+    h.nav.pause();
+    h.nav.resume(h.now);
+    let plan = from_here(&h);
+    h.answer(Ok(plan)).expect("the resumed goal's request");
+    let v = h.tick(Verdict::Admit).aimed.cmd.v;
+    assert!(v <= FROM_REST, "{v}");
+}
+
+#[test]
+fn a_resumed_goal_starts_from_rest() {
+    resumed_from_rest(rpp_host(OnBlock::Recover));
+}
+
+#[test]
+fn a_resumed_mppi_goal_starts_from_rest() {
+    let mppi = LocalController::new(crate::controller::ControllerSpec::Mppi {
+        follow: crate::follow::FollowParams::default(),
+        mppi: crate::mppi::MppiParams {
+            budget: std::time::Duration::MAX,
+            ..crate::mppi::MppiParams::default()
+        },
+    });
+    resumed_from_rest(Host::new(params(OnBlock::Recover), mppi));
+}
+
+#[test]
+fn a_goal_set_after_ticks_at_rest_starts_from_rest() {
+    let mut h = rpp_host(OnBlock::Recover);
+    at_speed(&mut h);
+    h.nav.cancel();
+    h.tick(Verdict::Admit);
+    h.nav.set_goal(GOAL, h.now);
+    let plan = from_here(&h);
+    h.answer(Ok(plan)).expect("the goal's request");
+    let v = h.tick(Verdict::Admit).aimed.cmd.v;
+    assert!(v <= FROM_REST, "{v}");
+}
+
+#[test]
+fn a_goal_that_preempts_within_the_tick_keeps_its_speed() {
+    let mut h = rpp_host(OnBlock::Recover);
+    at_speed(&mut h);
+    h.nav.set_goal(GOAL, h.now);
+    let plan = from_here(&h);
+    h.answer(Ok(plan)).expect("the goal's request");
+    let v = h.tick(Verdict::Admit).aimed.cmd.v;
+    assert!(v > 0.25, "{v}");
+}
+
 #[test]
 fn a_detour_that_fits_is_taken_at_once_and_one_through_the_block_is_dropped() {
     let mut h = rpp_host(OnBlock::Recover);

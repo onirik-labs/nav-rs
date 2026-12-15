@@ -51,6 +51,8 @@ pub struct ControlStep {
 /// [`Controller::note_stopped`] when someone else stopped the base.
 pub trait Controller {
     fn new_path(&mut self);
+    /// The base is at rest and the last step's twist did not run: the next step starts from
+    /// standstill. The guard's stop, a pause and a tick the controller was not stepped all call it.
     fn note_stopped(&mut self);
     fn done(&self) -> bool;
     /// The path still ahead of the robot's projection onto it.

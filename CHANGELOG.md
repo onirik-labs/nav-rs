@@ -6,6 +6,14 @@ All notable changes to the nav-rs crates. The format follows
 change bumps the minor number and a patch release never removes or changes a public item.
 The three crates share one version; `nav-rs` is the one published to crates.io.
 
+## [Unreleased]
+
+### Fixed
+
+- A goal resumed after an operator or the estop held the base, and a goal that follows ticks at
+  rest, start from rest: the navigator and the simulator's plain loop tell the controller the base
+  stopped.
+
 ## [0.2.0] - 2026-12-15
 
 ### Breaking

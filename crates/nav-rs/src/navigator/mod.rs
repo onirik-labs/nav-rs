@@ -15,6 +15,10 @@
 //!    [`guard_zoned`](crate::guard::guard_zoned)), then [`Navigator::judged`] with the verdict.
 //! 4. An operator who took the base this tick: [`Navigator::pause`].
 //!
+//! The controller is told the base stopped ([`Controller::note_stopped`]) once on the first tick
+//! that rests after it drove and on a pause, so a goal set or resumed after rest starts from
+//! standstill while a goal that preempts within the tick keeps its speed.
+//!
 //! Recovery, in the order it is tried: a block on the kept path is confirmed over several crops,
 //! not believed on one; a replan round it is taken at once when it is not much longer; a base
 //! that cannot avoid the block parks while it waits; after a planner refusal the map round the
@@ -510,6 +514,8 @@ pub struct Navigator<C: Controller = LocalController> {
     last_stop: Option<(StopReason, u64)>,
     no_rollout_since_ns: Option<u64>,
     stepped: bool,
+    // The controller knows the base is at rest: told once per run of ticks it was not stepped.
+    rested: bool,
     fell_back: bool,
     // Progress.
     anchor: (Pose2, u64),
@@ -562,6 +568,7 @@ impl<C: Controller> Navigator<C> {
             last_stop: None,
             no_rollout_since_ns: None,
             stepped: false,
+            rested: true,
             fell_back: false,
             anchor: (Pose2::default(), 0),
             blocked_since_ns: None,
@@ -646,6 +653,8 @@ impl<C: Controller> Navigator<C> {
         ) {
             return;
         }
+        // The operator's twist ran, not the controller's.
+        self.rest();
         self.leave_blocked(self.now_ns);
         self.event(Event::Pause);
         self.pending = None;
@@ -717,7 +726,7 @@ impl<C: Controller> Navigator<C> {
         self.v_max = base.limits().v_max;
         self.now_ns = now;
         self.stepped = false;
-        match self.state {
+        let proposal = match self.state {
             NavState::Planning => {
                 if secs(now, self.goal_since_ns) >= self.params.plan_timeout_s {
                     self.event(Event::GaveUp(AbortReason::PlanTimeout));
@@ -731,7 +740,11 @@ impl<C: Controller> Navigator<C> {
                 Proposal::REST
             }
             _ => Proposal::REST,
+        };
+        if !self.stepped {
+            self.rest();
         }
+        proposal
     }
 
     /// What the guard made of the last [`Navigator::tick`]'s proposal.
@@ -752,6 +765,7 @@ impl<C: Controller> Navigator<C> {
                 self.no_rollout_since_ns = None;
             }
             self.controller.note_stopped();
+            self.rested = true;
             self.hold_since_ns.get_or_insert(now_ns);
             self.last_stop = Some((r, now_ns));
             if self.fell_back {
@@ -929,7 +943,7 @@ impl<C: Controller> Navigator<C> {
             if parked {
                 if !self.parked {
                     self.parked = true;
-                    self.controller.note_stopped();
+                    self.rest();
                 }
                 return Proposal::REST;
             }
@@ -972,6 +986,7 @@ impl<C: Controller> Navigator<C> {
         self.controller.prepare(base, &input);
         let control = self.controller.step(base, &input);
         self.stepped = true;
+        self.rested = false;
         self.fell_back = control.fell_back;
         Proposal {
             aimed: Aimed {
@@ -1114,7 +1129,7 @@ impl<C: Controller> Navigator<C> {
                     self.wait_until_ns = None;
                     if !self.parked {
                         self.parked = true;
-                        self.controller.note_stopped();
+                        self.rest();
                     }
                     self.open_report(cause, now);
                 }
@@ -1197,6 +1212,14 @@ impl<C: Controller> Navigator<C> {
         self.report = None;
         self.wait_until_ns = None;
         self.unconfirmed_since_ns = None;
+    }
+
+    /// Tell the controller the base is at rest, once until it is stepped again.
+    fn rest(&mut self) {
+        if !self.rested {
+            self.controller.note_stopped();
+            self.rested = true;
+        }
     }
 
     fn stop_clocks(&mut self) {
