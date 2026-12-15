@@ -14,11 +14,16 @@ The three crates share one version; `nav-rs` is the one published to crates.io.
   set before is kept.
 - The MCP tool `set_keepouts` takes at most 32 discs (`mcp::backend::MAX_KEEPOUTS`); a longer
   list is refused.
+- `sim::SimParams::validate` checks `limits`, the follower's and the planner's parameters;
+  `localize::Reference::locate` refuses (`NoOverlap`) a parameter set or window `validate`
+  refuses.
 
 ### Added
 
 - `Circle::is_valid`: a finite centre and a finite, positive radius.
 - `mcp::backend::MAX_KEEPOUTS`.
+- `follow::Limits::validate`, `follow::FollowParams::validate`, `planner::PlanOpts::validate` and
+  `localize::SearchWindow::validate`.
 
 ### Fixed
 

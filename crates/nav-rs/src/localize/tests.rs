@@ -496,6 +496,11 @@ fn the_same_inputs_give_the_same_match_bits() {
 fn params_refuse_what_cannot_run() {
     assert_eq!(LocalizeParams::default().validate(), Ok(()));
     let p = LocalizeParams::default();
+    // Each set below is refused by `locate` too, before it searches.
+    let world = l_room();
+    let reference = Reference::new(&world, &p).unwrap();
+    let base = pose(-1.0, -1.0, 0.0);
+    let points = seen(&world, base, 3);
     for bad in [
         LocalizeParams { tol_m: 0.0, ..p },
         LocalizeParams {
@@ -521,7 +526,48 @@ fn params_refuse_what_cannot_run() {
             direction_bin_rad: 4.0,
             ..p
         },
+        LocalizeParams {
+            direction_bin_rad: 0.0,
+            ..p
+        },
+        LocalizeParams {
+            coarse_xy_m: 0.0,
+            ..p
+        },
     ] {
         assert!(bad.validate().is_err(), "{bad:?}");
+        assert_eq!(
+            reference.locate(
+                &points,
+                Pose2::IDENTITY,
+                base,
+                SearchWindow::default(),
+                &bad
+            ),
+            Err(MatchRefused::NoOverlap),
+            "{bad:?}"
+        );
+    }
+    assert_eq!(SearchWindow::default().validate(), Ok(()));
+    for bad in [
+        SearchWindow {
+            xy_m: f64::NAN,
+            yaw_rad: 0.1,
+        },
+        SearchWindow {
+            xy_m: 0.5,
+            yaw_rad: 0.0,
+        },
+        SearchWindow {
+            xy_m: 0.5,
+            yaw_rad: 4.0,
+        },
+    ] {
+        assert!(bad.validate().is_err(), "{bad:?}");
+        assert_eq!(
+            reference.locate(&points, Pose2::IDENTITY, base, bad, &p),
+            Err(MatchRefused::NoOverlap),
+            "{bad:?}"
+        );
     }
 }

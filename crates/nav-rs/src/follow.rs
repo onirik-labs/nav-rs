@@ -5,6 +5,7 @@
 use crate::costmap::INSCRIBED;
 use crate::guard::SPIN_V_EPS;
 use crate::{Pose2, wrap};
+use std::f64::consts::PI;
 
 /// A diff-drive body twist: `v` m/s forward, `w` rad/s CCW.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -54,6 +55,24 @@ impl Default for Limits {
             a_lin: 0.8,
             a_ang: 3.0,
         }
+    }
+}
+
+impl Limits {
+    /// Refuse limits the follower and the guard cannot use.
+    pub fn validate(&self) -> Result<(), String> {
+        let positive = [
+            ("v_max", self.v_max),
+            ("w_max", self.w_max),
+            ("a_lin", self.a_lin),
+            ("a_ang", self.a_ang),
+        ];
+        for (name, v) in positive {
+            if !(v.is_finite() && v > 0.0) {
+                return Err(format!("{name} {v} must be finite and > 0"));
+            }
+        }
+        Ok(())
     }
 }
 
@@ -162,6 +181,55 @@ impl Default for FollowParams {
     }
 }
 
+impl FollowParams {
+    /// Refuse a set the follower cannot run.
+    pub fn validate(&self) -> Result<(), String> {
+        let nonneg = [
+            ("v_min", self.v_min),
+            ("w_min_rot", self.w_min_rot),
+            ("lookahead_time_s", self.lookahead_time_s),
+            ("min_turn_radius_m", self.min_turn_radius_m),
+            ("approach_dist_m", self.approach_dist_m),
+        ];
+        for (name, v) in nonneg {
+            if !(v.is_finite() && v >= 0.0) {
+                return Err(format!("{name} {v} must be finite and >= 0"));
+            }
+        }
+        let positive = [
+            ("k_rot", self.k_rot),
+            ("xy_tol_m", self.xy_tol_m),
+            ("yaw_tol_rad", self.yaw_tol_rad),
+        ];
+        for (name, v) in positive {
+            if !(v.is_finite() && v > 0.0) {
+                return Err(format!("{name} {v} must be finite and > 0"));
+            }
+        }
+        let (lo, hi) = (self.lookahead_min_m, self.lookahead_max_m);
+        if !(0.0 < lo && lo <= hi && hi.is_finite()) {
+            return Err(format!(
+                "lookahead_min_m {lo} and lookahead_max_m {hi} must be finite and hold \
+                 0 < min <= max"
+            ));
+        }
+        let (aligned, rotate) = (self.aligned_rad, self.rotate_to_heading_rad);
+        if !(0.0 < aligned && aligned <= rotate && rotate <= PI) {
+            return Err(format!(
+                "aligned_rad {aligned} and rotate_to_heading_rad {rotate} must hold \
+                 0 < aligned <= rotate <= pi"
+            ));
+        }
+        if !(0.0..=1.0).contains(&self.cost_slow_min_frac) {
+            return Err(format!(
+                "cost_slow_min_frac {} must be finite and in 0..=1",
+                self.cost_slow_min_frac
+            ));
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Phase {
     /// Turning in place toward the path.
@@ -188,6 +256,7 @@ pub struct Follower {
 }
 
 impl Follower {
+    /// Takes `params` as they are: [`FollowParams::validate`] checks them.
     pub fn new(params: FollowParams) -> Self {
         Self {
             params,

@@ -340,8 +340,11 @@ impl SimParams {
             return Err("crop_every, replan_every and crop_cells must be >= 1".into());
         }
         self.footprint.validate()?;
+        self.limits.validate()?;
+        self.follow().validate()?;
         let one = self.with_one_footprint();
         one.cost.validate()?;
+        one.plan.validate()?;
         one.guard.validate()?;
         if let ControllerSpec::Mppi { mppi, .. } = self.controller {
             mppi.validate()?;
@@ -1262,6 +1265,110 @@ mod tests {
             ..SimParams::default()
         };
         assert!(Sim::new(room(2.0, 0.05, &[]), Pose2::default(), bad).is_err());
+    }
+
+    /// One bad set per rule of the limits', the follower's and the planner's checks: each is
+    /// refused on its own and as part of a loop's parameters.
+    #[test]
+    fn params_refuse_what_the_loop_cannot_run() {
+        assert_eq!(Limits::default().validate(), Ok(()));
+        assert_eq!(FollowParams::default().validate(), Ok(()));
+        assert_eq!(PlanOpts::default().validate(), Ok(()));
+        let l = Limits::default();
+        let f = FollowParams::default();
+        let o = PlanOpts::default();
+        let limits = [
+            Limits { a_lin: -0.8, ..l },
+            Limits { v_max: 0.0, ..l },
+            Limits {
+                a_ang: f64::INFINITY,
+                ..l
+            },
+        ];
+        let follow = [
+            FollowParams {
+                v_min: f64::NAN,
+                ..f
+            },
+            FollowParams {
+                approach_dist_m: -0.1,
+                ..f
+            },
+            FollowParams { k_rot: 0.0, ..f },
+            FollowParams {
+                lookahead_min_m: 0.0,
+                ..f
+            },
+            FollowParams {
+                lookahead_min_m: 1.0,
+                ..f
+            },
+            FollowParams {
+                lookahead_max_m: f64::INFINITY,
+                ..f
+            },
+            FollowParams {
+                aligned_rad: 0.0,
+                ..f
+            },
+            FollowParams {
+                aligned_rad: 0.7,
+                ..f
+            },
+            FollowParams {
+                rotate_to_heading_rad: 4.0,
+                ..f
+            },
+            FollowParams {
+                cost_slow_min_frac: 1.5,
+                ..f
+            },
+        ];
+        let plan = [
+            PlanOpts {
+                goal_tolerance_m: -0.1,
+                ..o
+            },
+            PlanOpts {
+                cost_weight: f64::NAN,
+                ..o
+            },
+            PlanOpts {
+                max_expansions: 0,
+                ..o
+            },
+        ];
+        let mut sets = Vec::new();
+        for l in limits {
+            assert!(l.validate().is_err(), "{l:?}");
+            sets.push(SimParams {
+                limits: l,
+                ..SimParams::default()
+            });
+        }
+        for f in follow {
+            assert!(f.validate().is_err(), "{f:?}");
+            sets.push(SimParams {
+                controller: ControllerSpec::Rpp(f),
+                ..SimParams::default()
+            });
+        }
+        for o in plan {
+            assert!(o.validate().is_err(), "{o:?}");
+            sets.push(SimParams {
+                plan: o,
+                ..SimParams::default()
+            });
+        }
+        for p in sets {
+            assert!(Sim::new(room(2.0, 0.05, &[]), Pose2::default(), p).is_err());
+        }
+        // The loop writes its own outline into the planner's: a bad one is refused on its own.
+        let bad_outline = PlanOpts {
+            footprint: Footprint::Circle { radius_m: 0.0 },
+            ..o
+        };
+        assert!(bad_outline.validate().is_err());
     }
 
     /// One outline everywhere: the costmap's ring, the planner's check and the guard's sweep.

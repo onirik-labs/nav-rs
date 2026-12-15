@@ -263,6 +263,23 @@ impl Default for SearchWindow {
     }
 }
 
+impl SearchWindow {
+    /// Refuse a window the matcher cannot search. `xy_m` must also exceed
+    /// [`LocalizeParams::edge_margin_m`], or a match off the prior's position is refused as at
+    /// the window's edge.
+    pub fn validate(&self) -> Result<(), String> {
+        for (name, v) in [("xy_m", self.xy_m), ("yaw_rad", self.yaw_rad)] {
+            if !(v.is_finite() && v > 0.0) {
+                return Err(format!("{name} {v} must be finite and > 0"));
+            }
+        }
+        if self.yaw_rad > PI {
+            return Err(format!("yaw_rad {} must be at most pi", self.yaw_rad));
+        }
+        Ok(())
+    }
+}
+
 /// Why a map cannot be a [`Reference`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
@@ -298,7 +315,8 @@ pub enum MatchRefused {
     TooFewPoints,
     /// One wall or a corridor: a match slides along it.
     OneDirection,
-    /// The best scores under [`LocalizeParams::min_score`]; also a window with no extent.
+    /// The best scores under [`LocalizeParams::min_score`]; also a window or a parameter set
+    /// that `validate` refuses, as no search runs.
     NoOverlap,
     /// The best lies near the window's edge: the truth may lie outside it.
     WindowEdge,
@@ -480,6 +498,9 @@ impl Reference {
         window: SearchWindow,
         p: &LocalizeParams,
     ) -> Result<Match, MatchRefused> {
+        if p.validate().is_err() || window.validate().is_err() {
+            return Err(MatchRefused::NoOverlap);
+        }
         let finite: Vec<[f64; 2]> = points
             .iter()
             .copied()
@@ -493,12 +514,7 @@ impl Reference {
         }
         let finite_pose =
             |q: Pose2| q.x_m.is_finite() && q.y_m.is_finite() && q.theta_rad.is_finite();
-        let extent = |v: f64| v.is_finite() && v > 0.0;
-        let usable = extent(window.xy_m)
-            && extent(window.yaw_rad)
-            && finite_pose(prior)
-            && finite_pose(base_odom);
-        if !usable {
+        if !(finite_pose(prior) && finite_pose(base_odom)) {
             return Err(MatchRefused::NoOverlap);
         }
         let stride = finite.len().div_ceil(p.max_points.max(1)).max(1);

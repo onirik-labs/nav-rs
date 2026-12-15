@@ -133,6 +133,25 @@ impl Default for PlanOpts {
     }
 }
 
+impl PlanOpts {
+    /// Refuse a set the planner cannot run.
+    pub fn validate(&self) -> Result<(), String> {
+        let nonneg = [
+            ("goal_tolerance_m", self.goal_tolerance_m),
+            ("cost_weight", self.cost_weight),
+        ];
+        for (name, v) in nonneg {
+            if !(v.is_finite() && v >= 0.0) {
+                return Err(format!("{name} {v} must be finite and >= 0"));
+            }
+        }
+        if self.max_expansions == 0 {
+            return Err("max_expansions must be >= 1".into());
+        }
+        self.footprint.validate()
+    }
+}
+
 fn clear(c: u8) -> bool {
     c < INSCRIBED
 }

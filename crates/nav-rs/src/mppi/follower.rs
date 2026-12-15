@@ -105,6 +105,8 @@ impl CropPrep {
 }
 
 impl MppiFollower {
+    /// Takes both sets as they are: [`MppiParams::validate`] and [`FollowParams::validate`]
+    /// check them.
     pub fn new(params: MppiParams, follow: FollowParams) -> Self {
         Self {
             mppi: Mppi::new(params),
