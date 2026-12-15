@@ -122,6 +122,8 @@ The three crates share one version; `nav-rs` is the one published to crates.io.
 
 ### Changed
 
+- `glam` 0.34 and `tokio` 1.54.2. glam is used inside `Pose2::shifted` only; no glam type is in
+  nav-rs's API.
 - The `explore` example picks its goals with `explore::next_goals`.
 - The MCP server needs `nav-rs`'s `serde` feature, for the places files: `mcp` turns it on.
 
