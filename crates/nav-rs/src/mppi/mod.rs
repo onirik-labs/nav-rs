@@ -393,11 +393,11 @@ mod tests {
         let current = DiffTwist { v: 0.2, w: 0.0 };
         let solve = |m: &mut Mppi| m.solve(&b, Pose2::default(), current, &target, Some(&crop), DT);
         solve(&mut m);
-        for change in [5isize, -10] {
-            m.params.steps = m.params.steps.checked_add_signed(change).unwrap();
+        let first = m.params.steps;
+        for h in [first + 5, first - 5] {
+            m.params.steps = h;
             let sol = solve(&mut m);
-            assert!(sol.cmd.is_some(), "steps {}: {sol:?}", m.params.steps);
-            let h = m.params.steps;
+            assert!(sol.cmd.is_some(), "steps {h}: {sol:?}");
             assert!(
                 m.rollouts().all(|(u, _)| u.len() == h),
                 "steps {h}: every rollout has {h} controls"

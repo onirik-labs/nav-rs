@@ -293,8 +293,8 @@ impl Follower {
         self.prev = t;
     }
 
-    /// The segment of `path` (two points or more) the projection is on: a path shorter than the
-    /// one followed, handed over without `reset`, is taken from its start, as `reset` would.
+    /// The segment of `path` (two points or more) the projection is on: from the start of a path
+    /// shorter than the one followed, handed over without `reset`.
     fn seg_on(&self, path: &[(f64, f64)]) -> usize {
         if self.seg + 1 < path.len() {
             self.seg
@@ -306,12 +306,12 @@ impl Follower {
     /// The point `along` metres down the path from the robot's projection onto it.
     fn project(&mut self, pose: Pose2, path: &[(f64, f64)]) -> (usize, f64) {
         // Both callers pass two points or more.
-        self.seg = self.seg_on(path);
+        let seg = self.seg_on(path);
         // Search forward only, a few segments: the projection must not jump back onto a part of
         // the path that loops near the robot.
-        let mut best = (self.seg, 0.0, f64::INFINITY);
+        let mut best = (seg, 0.0, f64::INFINITY);
         let fold = self.params.lookahead_min_m;
-        for i in self.seg..(self.seg + 8).min(path.len() - 1) {
+        for i in seg..(seg + 8).min(path.len() - 1) {
             let (t, foot) = project_on_segment(pose, path[i], path[i + 1]);
             let d = (foot.0 - pose.x_m).hypot(foot.1 - pose.y_m);
             // Where the path folds back over itself (a lead-out's turn) both legs are as near:
