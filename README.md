@@ -103,7 +103,7 @@ the take follows in a later release. [Transcript](docs/media/agentic-go2w.transc
 
 ```toml
 [dependencies]
-nav-rs = { path = "../nav-rs/crates/nav-rs" }   # not on crates.io yet: a path or git dependency
+nav-rs = "0.2"
 ```
 
 The simulator runs the whole loop, grid to costmap to plan to controller to guard to mux to a base
@@ -258,6 +258,7 @@ scripts/denylist.sh   # disclosure gate; extra patterns come from a list outside
 ## Status
 
 Version 0.2: the API is still moving. A breaking change bumps the minor version and is listed in
-the changelog. Not on crates.io or PyPI yet.
+the changelog. On crates.io as [`nav-rs`](https://crates.io/crates/nav-rs) and on PyPI as
+[`pynav-rs`](https://pypi.org/project/pynav-rs/).
 
 License: [Apache-2.0](LICENSE).

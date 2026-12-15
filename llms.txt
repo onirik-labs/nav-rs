@@ -4,7 +4,7 @@
 > state machine, a navigator that recovers from blocks or asks, goal checks, named places and
 > missions, keep-out and speed zones, frontiers, mapping and scan localisation, odometry and a
 > kinematic simulator. Python bindings and an MCP server. Version 0.2.x: the API is still moving;
-> not on crates.io or PyPI yet.
+> `nav-rs` on crates.io, `pynav-rs` on PyPI (`import nav_rs`).
 
 ## Docs
 

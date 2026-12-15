@@ -13,11 +13,9 @@ otherwise reads the occupancy grid you give it.
 
 ## Install
 
-Not on crates.io yet: use a path or git dependency.
-
 ```toml
 [dependencies]
-nav-rs = { path = "../nav-rs/crates/nav-rs" }
+nav-rs = "0.2"
 ```
 
 ## Start here

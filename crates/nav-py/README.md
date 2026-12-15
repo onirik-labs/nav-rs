@@ -10,9 +10,17 @@ numpy arrays and parameter dicts across, and releases the GIL while the stack wo
 owns. It does not talk to a robot: you give it grids, scans and poses, it gives you paths,
 twists, verdicts, maps and corrections.
 
+## Install
+
+```sh
+pip install pynav-rs
+```
+
+The package is `pynav-rs`; the module is `import nav_rs`. Wheels cover Linux (x86_64, aarch64),
+macOS and Windows.
+
 ## Install from source
 
-The package is not on PyPI yet; it will ship as `pynav-rs` (the module stays `import nav_rs`).
 From a checkout of the nav-rs repository:
 
 ```sh

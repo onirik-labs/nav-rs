@@ -30,5 +30,4 @@ See `docs/learned-navigation.md` for where these plug in.
 
 ## Packaging
 
-- Releases on crates.io and PyPI, wheels, docs.rs.
-- An MSRV job, `cargo semver-checks` and `just media-check` in CI.
+- `cargo semver-checks` and `just media-check` in CI.

@@ -6,7 +6,7 @@ All notable changes to the nav-rs crates. The format follows
 change bumps the minor number and a patch release never removes or changes a public item.
 The four crates share one version; `nav-rs` is the one published to crates.io.
 
-## [0.2.0]
+## [0.2.0] - 2026-12-15
 
 ### Breaking
 
@@ -130,7 +130,7 @@ The four crates share one version; `nav-rs` is the one published to crates.io.
   room to spin, RPP asked the same turn every tick and the guard held it for as long as the path
   stood; MPPI now keeps the opening and arcs out.
 
-## [0.1.1]
+## [0.1.1] - 2026-12-07
 
 ### Fixed
 
@@ -158,7 +158,7 @@ The four crates share one version; `nav-rs` is the one published to crates.io.
   `crates/nav-rs/tests/paths.rs` imports each of them.
 - `docs/removed-api.md` is folded into this file.
 
-## [0.1.0]
+## [0.1.0] - 2026-12-06
 
 The first tagged version: `nav-core`, `nav-rs`, `nav-odometry`, `nav-py` and `nav-mcp`.
 
@@ -180,3 +180,7 @@ For code written against an untagged revision, these are the public changes that
   `occupied_within` takes it as occupied when `nav_core::cells::is_occupied` does (logit above 0).
   On a grid from `explore::decode` the answers are the same.
 - `explore::Frontier::goal` is a `Pose2` with its heading in radians.
+
+[0.2.0]: https://github.com/onirik-labs/nav-rs/compare/v0.1.1...v0.2.0
+[0.1.1]: https://github.com/onirik-labs/nav-rs/compare/v0.1.0...v0.1.1
+[0.1.0]: https://github.com/onirik-labs/nav-rs/releases/tag/v0.1.0
