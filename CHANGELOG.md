@@ -32,6 +32,13 @@ The three crates share one version; `nav-rs` is the one published to crates.io.
   as that many), and `person::velocity` on a track with stamps out of order (`None`).
 - The navigator waits for a hold reroute it asked for, up to the plan timeout, before giving the
   goal up.
+- `Mapper::recentre` on a centre more than `i32::MAX` cells out leaves the window as it is instead
+  of overflowing; a ray from a sensor off the grid walks only the cells of its part on the grid,
+  so a sensor far away returns at once.
+- `plan_turning` on a grid with no positive cell size returns `PlanError::StartOffGrid` instead of
+  overflowing.
+- `explore::nearest_free` takes a query off the grid (the free cells within reach count), and its
+  search box never grows past `width + height` cells each way.
 - A progress window that expires while the host may still answer another request (owed under the
   plan timeout) does not spend the goal's one progress replan.
 

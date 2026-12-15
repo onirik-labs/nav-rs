@@ -245,8 +245,16 @@ impl Mapper {
         }
         let g = &self.grid;
         let (w, h) = (g.width as i64, g.height as i64);
-        let cx = ((x - g.origin_x) / g.res).floor() as i64;
-        let cy = ((y - g.origin_y) / g.res).floor() as i64;
+        let fx = ((x - g.origin_x) / g.res).floor();
+        let fy = ((y - g.origin_y) / g.res).floor();
+        // A shift past the grid's size clears it (every cell is new). One past `i32::MAX` cells
+        // has no cell index to shift by, and an origin that far cannot sit on the cell lattice:
+        // the window stays as it is.
+        let limit = f64::from(i32::MAX);
+        if fx.abs() > limit || fy.abs() > limit {
+            return;
+        }
+        let (cx, cy) = (fx as i64, fy as i64);
         let (sx, sy) = (cx - w / 2, cy - h / 2);
         if sx == 0 && sy == 0 {
             return;
@@ -277,8 +285,25 @@ impl Mapper {
     /// Mark the cells from `a` to `b`: misses on the way, a hit in `b`'s cell when `hit`.
     fn cast(&mut self, a: (f64, f64), b: (f64, f64), hit: bool) {
         let g = &self.grid;
-        let (gx0, gy0) = ((a.0 - g.origin_x) / g.res, (a.1 - g.origin_y) / g.res);
-        let (gx1, gy1) = ((b.0 - g.origin_x) / g.res, (b.1 - g.origin_y) / g.res);
+        let (w, h) = (g.width as f64, g.height as f64);
+        let (mut gx0, mut gy0) = ((a.0 - g.origin_x) / g.res, (a.1 - g.origin_y) / g.res);
+        let (mut gx1, mut gy1) = ((b.0 - g.origin_x) / g.res, (b.1 - g.origin_y) / g.res);
+        let mut hit = hit;
+        // From off the grid the ray is cut to its part on the grid first, so the walk crosses
+        // at most `width + height` cells however far away the sensor is. From on it, `far`
+        // already bounds the walk.
+        if !((0.0..w).contains(&gx0) && (0.0..h).contains(&gy0)) {
+            let (dx, dy) = (gx1 - gx0, gy1 - gy0);
+            let Some((t0, t1)) = clip(gx0, gy0, dx, dy, w, h) else {
+                return;
+            };
+            // The clamp only absorbs rounding: the cut points are on the grid's edge or inside.
+            if t1 < 1.0 {
+                hit = false;
+                (gx1, gy1) = ((gx0 + t1 * dx).clamp(0.0, w), (gy0 + t1 * dy).clamp(0.0, h));
+            }
+            (gx0, gy0) = ((gx0 + t0 * dx).clamp(0.0, w), (gy0 + t0 * dy).clamp(0.0, h));
+        }
         let (mut ix, mut iy) = (gx0.floor() as i64, gy0.floor() as i64);
         let (ex, ey) = (gx1.floor() as i64, gy1.floor() as i64);
         let (dx, dy) = (gx1 - gx0, gy1 - gy0);
@@ -331,6 +356,24 @@ impl Mapper {
         }
         self.marks[i] = self.marks[i].max(m);
     }
+}
+
+/// The part of the segment from `(x, y)` along `(dx, dy)` inside `[0, w] x [0, h]`, as the
+/// fractions `t0 <= t1` of it where it enters and leaves (Liang-Barsky). `None`: it misses.
+fn clip(x: f64, y: f64, dx: f64, dy: f64, w: f64, h: f64) -> Option<(f64, f64)> {
+    let (mut t0, mut t1) = (0.0f64, 1.0f64);
+    for (p, q) in [(-dx, x), (dx, w - x), (-dy, y), (dy, h - y)] {
+        if p == 0.0 {
+            if q < 0.0 {
+                return None;
+            }
+        } else if p < 0.0 {
+            t0 = t0.max(q / p);
+        } else {
+            t1 = t1.min(q / p);
+        }
+    }
+    (t0 <= t1).then_some((t0, t1))
 }
 
 #[cfg(test)]
@@ -494,6 +537,23 @@ mod tests {
         m.integrate(Pose2::IDENTITY, &ring(15, f64::INFINITY, 1e300));
         assert!(near.map().data.contains(&-4));
         assert_eq!(m.map().data, near.map().data);
+        // A sensor far off the grid walks only the cells on it: a hit 1e12 m back lands in the
+        // origin's cell, the cells on the way to it are misses.
+        let mut m = Mapper::new(-3.0, -3.0, 0.05, 120, 120, MapperParams::default()).unwrap();
+        let far = Pose2 {
+            x_m: 1e12,
+            y_m: 0.0,
+            theta_rad: std::f64::consts::PI,
+        };
+        let one = RangeScan {
+            angle_min_rad: 0.0,
+            angle_step_rad: 0.0,
+            ranges_m: vec![1e12],
+            max_range_m: 2e12,
+        };
+        assert!(m.integrate(far, &one) > 0);
+        assert_eq!(m.map().at_xy(0.01, 0.01), Some(20));
+        assert_eq!(m.map().at_xy(2.0, 0.01), Some(-4));
     }
 
     #[test]
@@ -546,6 +606,10 @@ mod tests {
                 assert_eq!(after.at(ix, iy), want);
             }
         }
+        // A centre too far for a cell index leaves the window as it is.
+        let kept = m.map().clone();
+        m.recentre(1e300, 0.0);
+        assert_eq!(m.map(), &kept);
         // Rolling: a sensor out of the middle half moves the window under it.
         let p = MapperParams {
             rolling: true,

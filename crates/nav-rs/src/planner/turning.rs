@@ -430,6 +430,11 @@ pub fn plan_turning(
     opts: &PlanOpts,
     t: &Turns,
 ) -> Result<Vec<(f64, f64)>, PlanError> {
+    // Every check below steps in cells: a grid with no cell size, or a start on no cell, has
+    // none to step through.
+    if !(cost.res > 0.0 && cost.cell_of(start.0, start.1).is_some()) {
+        return Err(PlanError::StartOffGrid);
+    }
     let fp = opts.footprint;
     if fp.is_circle() {
         return plan(cost, start, goal, opts).map(|p| simplify(&p, cost, &fp));
@@ -652,6 +657,12 @@ mod tests {
                 &turns(std::f64::consts::PI, std::f64::consts::PI)
             )
             .is_ok()
+        );
+        // A grid with no cell size has no cell for the start.
+        let flat = Grid::new(0.0, 0.0, 0.0, 20, 20, 0u8);
+        assert_eq!(
+            plan_turning(&flat, (0.5, 0.5), (0.8, 0.5), &box_opts(), &turns(0.0, 0.0)),
+            Err(PlanError::StartOffGrid)
         );
     }
 
