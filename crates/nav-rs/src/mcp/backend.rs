@@ -235,6 +235,9 @@ pub const MAX_CELLS: usize = 25_000_000;
 pub const MAX_KEEPOUT_R_M: f64 = 500.0;
 /// The farthest a keep-out's centre may be from the origin, metres.
 pub const MAX_KEEPOUT_COORD_M: f64 = 1e5;
+/// The most keep-out discs a session holds, as many as [`crate::zones::MAX_ZONES`]: painting each
+/// disc is a pass over its cells while the backend is held.
+pub const MAX_KEEPOUTS: usize = 32;
 
 /// The finest and the coarsest map cell a session takes, metres.
 pub const MIN_RES_M: f64 = 0.005;
@@ -299,6 +302,12 @@ impl NavBackend for SimBackend {
     }
 
     fn set_keepouts(&mut self, circles: &[Circle]) -> Result<(), String> {
+        if circles.len() > MAX_KEEPOUTS {
+            return Err(format!(
+                "{} keep-outs: a session holds at most {MAX_KEEPOUTS}",
+                circles.len()
+            ));
+        }
         // Painting works in whole cells: a centre or radius far past any map saturates that
         // arithmetic.
         let ok = |c: &&Circle| {
@@ -540,7 +549,11 @@ mod tests {
         ] {
             assert!(b.set_keepouts(&[bad]).is_err(), "{bad:?}");
         }
+        let err = b.set_keepouts(&[fine; MAX_KEEPOUTS + 1]).unwrap_err();
+        assert!(err.contains(&MAX_KEEPOUTS.to_string()), "{err}");
         assert_eq!(b.keepouts(), [fine]);
+        b.set_keepouts(&[fine; MAX_KEEPOUTS]).unwrap();
+        assert_eq!(b.keepouts().len(), MAX_KEEPOUTS);
     }
 
     /// A keep-out is a rule the stack keeps, not a thing in the room: the stack's map holds it as

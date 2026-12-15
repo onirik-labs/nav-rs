@@ -52,7 +52,7 @@ From a checkout, the command is `cargo` with the arguments `["run", "--release",
 | `is_route_clear` | optional `x`, `y`, `yaw_deg` | whether a route is free for the base's outline: to the given goal, or the path being followed |
 | `frontiers` | optional `min_cells` (default 5) | observed free floor beside unseen space, nearest first, each with a reachable goal and its nearest cell |
 | `nearest_free` | `x`, `y`, optional `reach_m` (up to 8, default 1.5) | the nearest point observed free with the base's clearance round it, or null |
-| `set_keepouts` | `circles`, each `x`, `y`, `r` | the number of keep-out discs set; an empty list clears them |
+| `set_keepouts` | `circles` (at most 32), each `x`, `y`, `r` | the number of keep-out discs set; an empty list clears them; a longer list is refused |
 | `speed_zones_set` | `zones`, each `polygon` (`[[x, y], ...]`) and `v_max` (m/s) | the number of zones and their revision; the guard holds every command to the limit; an empty list clears them |
 | `nav_goto_pose` | `x`, `y`, optional `yaw_deg` | the goal accepted and the state, or a refusal; a new goal preempts the one held and ends a mission, and so does a refused one |
 | `nav_goto_place` | `name` | as `nav_goto_pose`, to a named place |

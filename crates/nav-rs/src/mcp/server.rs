@@ -39,7 +39,9 @@ const MAX_REACH_M: f64 = 8.0;
 #[derive(Deserialize, schemars::JsonSchema)]
 pub struct LoadMapParams {
     /// `empty`, `wall` (a wall across the room, no way round) or `doorway` (the wall with a
-    /// 1.4 m gap): 8 m square rooms at 5 cm cells, the base at (-2, 0) facing +x. Or the file
+    /// 1.4 m gap): 8 m square rooms at 5 cm cells, the base at (-2, 0) facing +x. Or `rooms`: two
+    /// rooms joined by a doorway with walls all round, the base at (-2.5, -2) facing +y, the one
+    /// synthetic map a scan can be localised in. Or the file
     /// name, in the server's data directory, of a `.pgm` image (dark occupied, light free, grey unknown; the first row is the top) or
     /// a `.json` occupancy grid `{width, height, resolution, origin: [x, y], data}`, row-major
     /// from the lower-left cell, -1 unknown, above 50 occupied.

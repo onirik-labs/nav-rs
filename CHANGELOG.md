@@ -8,9 +8,15 @@ The three crates share one version; `nav-rs` is the one published to crates.io.
 
 ## [Unreleased]
 
+### Breaking
+
+- The MCP tool `set_keepouts` takes at most 32 discs (`mcp::backend::MAX_KEEPOUTS`); a longer
+  list is refused.
+
 ### Added
 
 - `Circle::is_valid`: a finite centre and a finite, positive radius.
+- `mcp::backend::MAX_KEEPOUTS`.
 
 ### Fixed
 
