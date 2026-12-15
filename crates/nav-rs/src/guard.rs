@@ -7,8 +7,8 @@
 //! all of it), or, where it stops is known ([`Aimed`]), the outline swept over that arc alone.
 //! A circle footprint is judged on the crop's inscribed cells alone.
 //!
-//! A twist, a pose or a turn target that is not finite, and a sweep too long to sample, stop the
-//! base.
+//! A twist, a pose, a turn target or a keep-out that is not finite, and a sweep too long to
+//! sample (acceleration limits that are not positive give no stop time), stop the base.
 
 use crate::costmap::{
     Circle, INSCRIBED, MAX_NON_INSCRIBED, UnknownPolicy, centre_blocked, nearest_lethal_m,
@@ -106,9 +106,10 @@ pub enum StopReason {
     TurnBlocked,
     /// The sweep takes the centre into, or deeper into, a person's keep-out.
     Keepout,
-    /// The command cannot be swept: the twist or the pose is not finite, the sweep is too long
-    /// to sample (a stop time or a sample period that is not a real one), or the parameters are
-    /// a set [`GuardParams::validate`] refuses.
+    /// The command cannot be swept: the twist, the pose or a keep-out is not finite, the sweep
+    /// is too long to sample (a stop time or a sample period that is not a real one: an
+    /// acceleration limit that is not positive gives no stop time), or the parameters are a set
+    /// [`GuardParams::validate`] refuses.
     Unsweepable,
 }
 
@@ -141,8 +142,8 @@ pub struct Aimed {
 
 /// Admit, slow or stop `cmd` from `pose`. A stop is [`DiffTwist::ZERO`]. `keepouts` are checked on
 /// every sample before cost: the crop they are painted into can be a publish old. A command that
-/// could not be swept (it or the pose is not finite, its sweep is too long to sample, or `p` is a
-/// set [`GuardParams::validate`] refuses) is a [`StopReason::Unsweepable`] stop.
+/// could not be swept (it, the pose or a keep-out is not finite, its sweep is too long to sample,
+/// or `p` is a set [`GuardParams::validate`] refuses) is a [`StopReason::Unsweepable`] stop.
 pub fn guard(
     cmd: DiffTwist,
     pose: Pose2,
@@ -209,6 +210,13 @@ pub fn guard_zoned(
     // nothing would show it blocked.
     let finite = |q: Pose2| q.x_m.is_finite() && q.y_m.is_finite() && q.theta_rad.is_finite();
     if !(cmd.v.is_finite() && cmd.w.is_finite() && finite(pose)) {
+        return stop(StopReason::Unsweepable);
+    }
+    // Nor a keep-out that is not finite: it contains no point, so it would be ignored.
+    if keepouts
+        .iter()
+        .any(|c| !(c.x.is_finite() && c.y.is_finite() && c.r.is_finite()))
+    {
         return stop(StopReason::Unsweepable);
     }
     // Nor can a set `validate` refuses: a sample period that is not positive samples once, or
@@ -1621,31 +1629,47 @@ mod tests {
         assert!((1..1000).contains(&b.steps.get()), "{}", b.steps.get());
     }
 
+    /// A keep-out with a NaN or infinite field contains no point, so it would be ignored.
     #[test]
-    fn a_pose_that_is_not_finite_is_stopped_and_a_zero_twist_still_passes() {
+    fn a_pose_or_keepout_that_is_not_finite_is_stopped_and_a_zero_twist_still_passes() {
         let crop = free_crop();
         let p = GuardParams::default();
-        let poses = [
-            Pose2 {
-                x_m: f64::NAN,
-                ..Pose2::default()
-            },
-            Pose2 {
-                theta_rad: f64::NAN,
-                ..Pose2::default()
-            },
-            Pose2 {
-                x_m: f64::INFINITY,
-                ..Pose2::default()
-            },
+        let disc = |x, r| Circle { x, y: 0.0, r };
+        let cases = [
+            (
+                Pose2 {
+                    x_m: f64::NAN,
+                    ..Pose2::default()
+                },
+                None,
+            ),
+            (
+                Pose2 {
+                    theta_rad: f64::NAN,
+                    ..Pose2::default()
+                },
+                None,
+            ),
+            (
+                Pose2 {
+                    x_m: f64::INFINITY,
+                    ..Pose2::default()
+                },
+                None,
+            ),
+            (Pose2::default(), Some(disc(f64::NAN, 0.5))),
+            (Pose2::default(), Some(disc(0.0, f64::NAN))),
+            (Pose2::default(), Some(disc(f64::INFINITY, 0.5))),
         ];
-        for pose in poses {
+        for (pose, keepout) in cases {
+            let keepouts: Vec<Circle> = keepout.into_iter().collect();
             let b = Bounded::new(None);
             let cmd = DiffTwist { v: 0.2, w: 0.0 };
-            let out = guard(cmd, pose, Some(&crop), 0, &[], &b, &p);
-            assert_eq!(out, STOPPED, "{pose:?}");
-            let out = guard(DiffTwist::ZERO, pose, Some(&crop), 0, &[], &b, &p);
-            assert_eq!(out, (DiffTwist::ZERO, Verdict::Admit), "{pose:?}");
+            let out = guard(cmd, pose, Some(&crop), 0, &keepouts, &b, &p);
+            assert_eq!(out, STOPPED, "{pose:?} {keepouts:?}");
+            let out = guard(DiffTwist::ZERO, pose, Some(&crop), 0, &keepouts, &b, &p);
+            let zero = (DiffTwist::ZERO, Verdict::Admit);
+            assert_eq!(out, zero, "{pose:?} {keepouts:?}");
         }
     }
 
@@ -1680,6 +1704,26 @@ mod tests {
         for p in params {
             let b = Bounded::new(None);
             assert_eq!(at(&b, &p), STOPPED, "{p:?}");
+        }
+        // A negative or NaN acceleration gives a term `max` drops: the sweep would cover the
+        // extra horizon alone (0.09 m at 0.3 m/s), short of the ring 0.13 m ahead.
+        let wall = crop_with_wall_at(0.55);
+        let limits = |a_lin, a_ang| Limits {
+            a_lin,
+            a_ang,
+            ..Limits::default()
+        };
+        let (fwd, spin) = (DiffTwist { v: 0.3, w: 0.0 }, DiffTwist { v: 0.0, w: 0.5 });
+        let cases = [
+            (limits(-0.8, 3.0), fwd),
+            (limits(f64::NAN, 3.0), fwd),
+            (limits(0.8, -3.0), spin),
+        ];
+        for (limits, cmd) in cases {
+            let b = DiffDriveBase { limits };
+            let p = GuardParams::default();
+            let out = guard(cmd, Pose2::default(), Some(&wall), 0, &[], &b, &p);
+            assert_eq!(out, STOPPED, "{limits:?} {cmd:?}");
         }
     }
 

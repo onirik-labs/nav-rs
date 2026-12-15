@@ -13,6 +13,8 @@ The three crates share one version; `nav-rs` is the one published to crates.io.
 - A goal resumed after an operator or the estop held the base, and a goal that follows ticks at
   rest, start from rest: the navigator and the simulator's plain loop tell the controller the base
   stopped.
+- The guard stops a command (`Unsweepable`) when the base's acceleration limits are not positive
+  numbers or a keep-out disc is not finite.
 
 ## [0.2.0] - 2026-12-15
 

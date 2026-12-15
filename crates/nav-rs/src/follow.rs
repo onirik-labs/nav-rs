@@ -63,7 +63,9 @@ pub trait Base {
     fn limits(&self) -> Limits;
     /// The pose after holding `cmd` for `dt` from `pose`.
     fn step(&self, pose: Pose2, cmd: DiffTwist, dt: f64) -> Pose2;
-    /// Seconds to brake from `cmd` to rest at the limits.
+    /// Seconds to brake from `cmd` to rest at the limits. NaN when there is no such time
+    /// (an acceleration limit that is not a positive number): the guard stops a command it
+    /// cannot sweep that far ([`StopReason::Unsweepable`](crate::guard::StopReason::Unsweepable)).
     fn stop_time(&self, cmd: DiffTwist) -> f64;
 }
 
@@ -101,7 +103,12 @@ impl Base for DiffDriveBase {
     }
 
     fn stop_time(&self, cmd: DiffTwist) -> f64 {
-        (cmd.v.abs() / self.limits.a_lin).max(cmd.w.abs() / self.limits.a_ang)
+        let Limits { a_lin, a_ang, .. } = self.limits;
+        // `max` drops a negative or NaN term: limits that brake nothing give no stop time.
+        if !(a_lin > 0.0 && a_ang > 0.0) {
+            return f64::NAN;
+        }
+        (cmd.v.abs() / a_lin).max(cmd.w.abs() / a_ang)
     }
 }
 
