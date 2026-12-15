@@ -222,7 +222,8 @@ them too.
 | [`nav-mcp`](crates/nav-mcp/README.md) | MCP server over stdio, backed by the simulator | `nav-rs` (with `serde`), `rmcp`, `tokio`, `serde`, `serde_json` |
 
 `nav-rs` is the crate published to crates.io; `nav-odometry` and `nav-mcp` are not (use a git
-dependency), and `nav-py` ships to PyPI as `pynav-rs`.
+dependency, with `nav-rs` from the same git source so the two share one `Pose2`), and `nav-py`
+ships to PyPI as `pynav-rs`.
 [`tools/media`](tools/media/README.md) (`nav-media`, not published) renders the pictures above.
 
 Features of `nav-rs`: `parallel` (default; MPPI scores rollouts on helper threads, with the same

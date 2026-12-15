@@ -20,12 +20,16 @@ both sides of that line:
 
 ## Install
 
-Use a git dependency:
+Use a git dependency, and take `nav-rs` from the same git source:
 
 ```toml
 [dependencies]
 nav-odometry = { git = "https://github.com/onirik-labs/nav-rs" }
+nav-rs = { git = "https://github.com/onirik-labs/nav-rs" }
 ```
+
+A crates.io `nav-rs` beside it is a different crate to Cargo: its `Pose2` is not
+`nav_odometry::Pose2`, and passing one where the other is expected does not compile.
 
 ## Example
 
