@@ -1,5 +1,5 @@
 name: release
-# Runs only when a version tag is pushed. Builds the Python wheels (Linux x86_64 and aarch64 for
+# Runs when a version tag is pushed (by hand it builds and stops before PyPI). Builds the Python wheels (Linux x86_64 and aarch64 for
 # ARM boards, macOS, Windows) and the sdist, then publishes `pynav-rs` to PyPI with trusted
 # publishing. The one crate, nav-rs, goes to crates.io by hand. Every wheel carries the MCP server
 # (nav-py's default `mcp` feature, the `nav-mcp` script).
@@ -49,10 +49,13 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      # Git on Windows may check the crate's LICENSE and NOTICE symlinks out as text files that
-      # hold only the link target; the wheel must carry the real texts.
+      # Git on Windows checks the crate's LICENSE and NOTICE symlinks out either as real links or
+      # as text files that hold only the link target; the wheel must carry the real texts. Remove
+      # whichever it is first: cp refuses to copy a file onto a link to itself.
       - shell: bash
-        run: cp LICENSE NOTICE crates/nav-py/
+        run: |
+          rm -f crates/nav-py/LICENSE crates/nav-py/NOTICE
+          cp LICENSE NOTICE crates/nav-py/
       - uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1
         with:
           args: --release --out dist -m crates/nav-py/Cargo.toml
