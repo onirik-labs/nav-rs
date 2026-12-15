@@ -399,11 +399,22 @@ def main(argv: Optional[list[str]] = None) -> int:  # pragma: no cover - GPU hos
     tb = Toolbox(s, camera=cam)
     w = world_mod.load(latest_world(a.scene))
     bad = events.bad_goal(w.labels, w.spec, w.start)
-    out = run_script(tb, tuple(s.nav.est), bad, a.seconds, camera=cam is not None)
-    s.end_record()
-    s.log.close()
-    print(json.dumps(out.__dict__, indent=1))
+    # A health abort ends the take; the log still gets its end record and is closed, and the
+    # check reports the abort.
+    try:
+        out = run_script(tb, tuple(s.nav.est), bad, a.seconds, camera=cam is not None)
+    except HealthAbort as e:
+        aborted: Optional[HealthAbort] = e
+    else:
+        aborted = None
+    finally:
+        s.end_record()
+        s.log.close()
     print(run)
+    if aborted is not None:
+        print("FAIL", f"health abort: {aborted}")
+        return 1
+    print(json.dumps(out.__dict__, indent=1))
     if a.check:
         from . import log as logmod
 
