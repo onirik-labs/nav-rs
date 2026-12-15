@@ -38,7 +38,7 @@ The three crates share one version; `nav-rs` is the one published to crates.io.
 - `plan_turning` on a grid with no positive cell size returns `PlanError::StartOffGrid` instead of
   overflowing.
 - `explore::nearest_free` takes a query off the grid (the free cells within reach count), and its
-  search box never grows past `width + height` cells each way.
+  search visits only cells on the grid.
 - A progress window that expires while the host may still answer another request (owed under the
   plan timeout) does not spend the goal's one progress replan.
 
