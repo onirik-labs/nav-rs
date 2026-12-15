@@ -1,7 +1,7 @@
 //! The text map an agent reads: one character per block of floor round the base.
 
-use nav_rs::cells::{GRID_UNKNOWN, is_occupied};
-use nav_rs::{Grid, Pose2};
+use crate::cells::{GRID_UNKNOWN, is_occupied};
+use crate::{Grid, Pose2};
 
 /// Metres of floor per character.
 pub const BLOCK_M: f64 = 0.25;
@@ -95,7 +95,7 @@ pub fn summary(g: &Grid<i8>, ov: &Overlay, radius: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nav_rs::sim::room;
+    use crate::sim::room;
 
     #[test]
     fn a_wall_goal_path_and_robot_are_drawn_north_up() {

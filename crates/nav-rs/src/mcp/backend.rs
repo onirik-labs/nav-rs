@@ -8,16 +8,16 @@
 //! out parks in [`NavState::Blocked`] with a [`BlockedReport`] for the caller to answer
 //! ([`NavBackend::resolve`]), instead of the base standing against what blocks it.
 
-use nav_rs::costmap::{Circle, costmap, paint_keepouts};
-use nav_rs::goals::{self, Evidence, GoalCheck, GoalRefusal, Mission, MissionCmd, MissionPhase};
-use nav_rs::guard::{StopReason, Verdict};
-use nav_rs::localize::{LocalizeParams, LocalizeStatus, Localizer, Reference, SearchWindow};
-use nav_rs::navigator::{BlockCause, BlockedReport, NavigatorParams, OnBlock, ResolveError};
-use nav_rs::planner::{PlanError, Planner, TurningAStar, first_blocked};
-use nav_rs::sim::{Sim, SimParams, Slip, WALL_LOGIT};
-use nav_rs::state::{Choice, NavState};
-use nav_rs::zones::SpeedZones;
-use nav_rs::{Grid, Pose2};
+use crate::costmap::{Circle, costmap, paint_keepouts};
+use crate::goals::{self, Evidence, GoalCheck, GoalRefusal, Mission, MissionCmd, MissionPhase};
+use crate::guard::{StopReason, Verdict};
+use crate::localize::{LocalizeParams, LocalizeStatus, Localizer, Reference, SearchWindow};
+use crate::navigator::{BlockCause, BlockedReport, NavigatorParams, OnBlock, ResolveError};
+use crate::planner::{PlanError, Planner, TurningAStar, first_blocked};
+use crate::sim::{Sim, SimParams, Slip, WALL_LOGIT};
+use crate::state::{Choice, NavState};
+use crate::zones::SpeedZones;
+use crate::{Grid, Pose2};
 
 /// Where the base is and what it is doing about its goal.
 #[derive(Clone, Debug, PartialEq)]
@@ -487,7 +487,7 @@ impl NavBackend for SimBackend {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nav_rs::sim::room;
+    use crate::sim::room;
 
     fn at(x_m: f64, y_m: f64) -> Pose2 {
         Pose2 {

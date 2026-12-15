@@ -21,7 +21,8 @@
 //!
 //! Features: `parallel` (default) lets MPPI score rollouts on helper threads; without it every
 //! solve runs on the caller's thread and decides the same. `serde` derives `Serialize` and
-//! `Deserialize` on the parameter types and on `Pose2`, `Twist2` and `Grid`.
+//! `Deserialize` on the parameter types and on `Pose2`, `Twist2` and `Grid`. `mcp` adds the
+//! [`mcp`] module and the `nav-mcp` binary: an MCP server on stdio over the simulator.
 
 pub mod behaviors;
 pub mod blocked;
@@ -36,6 +37,8 @@ pub mod goals;
 pub mod guard;
 pub mod localize;
 pub mod mapping;
+#[cfg(feature = "mcp")]
+pub mod mcp;
 pub mod mppi;
 pub mod mux;
 pub mod navigator;

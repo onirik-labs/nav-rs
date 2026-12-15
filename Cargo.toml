@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/nav-rs", "crates/nav-odometry", "crates/nav-py", "crates/nav-mcp", "tools/media"]
+members = ["crates/nav-rs", "crates/nav-odometry", "crates/nav-py", "tools/media"]
 
 [workspace.package]
 version = "0.2.0"

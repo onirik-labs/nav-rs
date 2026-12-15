@@ -1,13 +1,13 @@
 //! The maps a session can load: four synthetic rooms by name, a PGM image, or a JSON grid.
 //!
-//! Every loader ends in [`nav_rs::explore::decode`], so a loaded map has the three cell classes
+//! Every loader ends in [`crate::explore::decode`], so a loaded map has the three cell classes
 //! the costmap reads: unknown, occupied, observed free.
 
 use std::path::Path;
 
-use nav_rs::explore::decode;
-use nav_rs::sim::room;
-use nav_rs::{Grid, Pose2};
+use crate::explore::decode;
+use crate::sim::room;
+use crate::{Grid, Pose2};
 use serde::Deserialize;
 
 /// The names [`synthetic`] knows.
@@ -138,11 +138,11 @@ fn from_pgm(bytes: &[u8], placement: Placement) -> Result<Grid<i8>, String> {
     let (w, h, maxval) = (number("width")?, number("height")?, number("maxval")?);
     // Checked before anything is allocated: the header is the file's word, not the raster's.
     if w.checked_mul(h)
-        .is_none_or(|n| n > crate::backend::MAX_CELLS)
+        .is_none_or(|n| n > crate::mcp::backend::MAX_CELLS)
     {
         return Err(format!(
             "PGM {w}x{h}: a map has at most {} cells",
-            crate::backend::MAX_CELLS
+            crate::mcp::backend::MAX_CELLS
         ));
     }
     if !(1..=255).contains(&maxval) {
@@ -191,8 +191,8 @@ fn from_pgm(bytes: &[u8], placement: Placement) -> Result<Grid<i8>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nav_rs::cells::GRID_UNKNOWN;
-    use nav_rs::explore::{FREE_CELL as FREE, OCCUPIED_CELL as OCCUPIED};
+    use crate::cells::GRID_UNKNOWN;
+    use crate::explore::{FREE_CELL as FREE, OCCUPIED_CELL as OCCUPIED};
 
     const PLACE: Placement = Placement {
         resolution_m: 0.5,
@@ -206,13 +206,13 @@ mod tests {
         }
         assert!(synthetic("nowhere").is_none());
         let (wall, start) = synthetic("wall").unwrap();
-        assert_eq!(wall.at_xy(0.0, 0.0), Some(nav_rs::sim::WALL_LOGIT));
+        assert_eq!(wall.at_xy(0.0, 0.0), Some(crate::sim::WALL_LOGIT));
         assert_eq!(
             wall.at_xy(start.x_m, start.y_m),
-            Some(nav_rs::sim::FLOOR_LOGIT)
+            Some(crate::sim::FLOOR_LOGIT)
         );
         let (door, _) = synthetic("doorway").unwrap();
-        assert_eq!(door.at_xy(0.0, 0.0), Some(nav_rs::sim::FLOOR_LOGIT));
+        assert_eq!(door.at_xy(0.0, 0.0), Some(crate::sim::FLOOR_LOGIT));
     }
 
     #[test]
@@ -239,7 +239,7 @@ mod tests {
         let json = br#"{"width":1,"height":1,"resolution":0.005,"origin":[0,0],"data":[0]}"#;
         for g in [pgm, from_json(json).unwrap()] {
             assert_eq!(g.res, 0.005);
-            assert!(g.res >= crate::backend::MIN_RES_M);
+            assert!(g.res >= crate::mcp::backend::MIN_RES_M);
         }
     }
 

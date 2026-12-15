@@ -398,17 +398,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "nav-mcp"
-version = "0.2.0"
-dependencies = [
- "nav-rs",
- "rmcp",
- "serde",
- "serde_json",
- "tokio",
-]
-
-[[package]]
 name = "nav-media"
 version = "0.2.0"
 dependencies = [
@@ -442,8 +431,10 @@ name = "nav-rs"
 version = "0.2.0"
 dependencies = [
  "glam",
+ "rmcp",
  "serde",
  "serde_json",
+ "tokio",
 ]
 
 [[package]]

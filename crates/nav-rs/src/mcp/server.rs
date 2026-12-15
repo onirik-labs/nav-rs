@@ -1,30 +1,30 @@
 //! The tools an agent sees. There is no velocity command and no way to switch the guard off: a
 //! base moves only toward a pose goal the stack plans, and every twist it is given on the way
-//! passes [`nav_rs::guard`] (see [`crate::backend`]).
+//! passes [`crate::guard`] (see [`crate::mcp::backend`]).
 
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use nav_rs::Pose2;
-use nav_rs::costmap::Circle;
-use nav_rs::explore;
-use nav_rs::goals::{
+use crate::Pose2;
+use crate::costmap::Circle;
+use crate::explore;
+use crate::goals::{
     GoalRefusal, Leg, LegEnd, Mission, MissionParams, MissionPhase, OnFailure, Place, Places,
     RefusalReason,
 };
-use nav_rs::navigator::{BlockCause, BlockedReport, choice_from_name, choice_name};
-use nav_rs::planner::{PlanError, path_length};
-use nav_rs::sim::Slip;
-use nav_rs::state::NavState;
-use nav_rs::zones::{SpeedZone, SpeedZones};
+use crate::navigator::{BlockCause, BlockedReport, choice_from_name, choice_name};
+use crate::planner::{PlanError, path_length};
+use crate::sim::Slip;
+use crate::state::NavState;
+use crate::zones::{SpeedZone, SpeedZones};
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::{schemars, tool, tool_handler, tool_router};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::backend::{NavBackend, Status};
-use crate::maps::{self, Placement, SYNTHETIC};
-use crate::view::{self, Overlay};
+use crate::mcp::backend::{NavBackend, Status};
+use crate::mcp::maps::{self, Placement, SYNTHETIC};
+use crate::mcp::view::{self, Overlay};
 
 /// Most waypoints a path is described by; the rest are dropped evenly.
 const MAX_WAYPOINTS: usize = 24;
@@ -1084,7 +1084,6 @@ fn phase_parts(p: MissionPhase) -> (&'static str, Option<usize>) {
         MissionPhase::Done => ("done", None),
         MissionPhase::Failed { leg } => ("failed", Some(leg)),
         MissionPhase::Canceled => ("canceled", None),
-        _ => ("unknown", None),
     }
 }
 
@@ -1095,7 +1094,6 @@ fn leg_end_parts(e: LegEnd) -> (&'static str, Option<String>) {
         LegEnd::Aborted(r) => ("aborted", Some(format!("{r:?}"))),
         LegEnd::TimedOut => ("timed_out", None),
         LegEnd::Canceled => ("canceled", None),
-        _ => ("unknown", None),
     }
 }
 
@@ -1146,7 +1144,6 @@ fn plan_why(e: PlanError) -> &'static str {
         PlanError::GoalInKeepout => "the goal is inside a keep-out",
         PlanError::StartInKeepout => "the base stands inside a keep-out",
         PlanError::RouteBlockedByKeepout => "a keep-out blocks the only route",
-        _ => "the planner refused the goal",
     }
 }
 

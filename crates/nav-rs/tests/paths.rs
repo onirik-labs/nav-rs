@@ -51,6 +51,14 @@ use nav_rs::localize::{
     MatchRefused, Quality, Reference, SearchWindow,
 };
 use nav_rs::mapping::{Mapper, MapperParams, RangeScan};
+#[cfg(feature = "mcp")]
+use nav_rs::mcp::{
+    backend::{Localization, NavBackend, SimBackend, Status, StepReport},
+    maps::{Placement, SYNTHETIC, from_file, synthetic},
+    serve_stdio,
+    server::Server,
+    view::{BLOCK_M, Overlay, summary},
+};
 use nav_rs::mppi::{
     BoxRules, Mppi, MppiFollower, MppiParams, MppiWeights, Solution, Target, WindowPoint,
     path_window,

@@ -27,13 +27,33 @@ parallel = []
 # `Serialize` / `Deserialize` on the parameter types, `Pose2`, `Twist2` and `Grid`. Additive: no
 # type or field changes with it.
 serde = ["dep:serde"]
+# The MCP server (stdio) over the simulator: the module `mcp` and the binary `nav-mcp`. The one
+# feature with an async runtime and file I/O; it turns `serde` on.
+mcp = ["serde", "dep:rmcp", "dep:tokio", "dep:serde_json"]
 
 [dependencies]
 glam = { workspace = true }
 serde = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
+rmcp = { workspace = true, optional = true }
+tokio = { workspace = true, optional = true, features = ["rt"] }
 
 [dev-dependencies]
 serde_json = { workspace = true }
+# tests/mcp_stdio.rs drives the `nav-mcp` binary as a child process through an rmcp client.
+rmcp = { workspace = true, features = ["client", "transport-child-process"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "process"] }
+
+[[bin]]
+name = "nav-mcp"
+path = "src/bin/nav-mcp.rs"
+required-features = ["mcp"]
+test = false
+doc = false
+
+[[test]]
+name = "mcp_stdio"
+required-features = ["mcp"]
 
 # Each example carries a `smoke` test: `cargo test -p nav-rs --examples` runs it. `mppi_bench` is a
 # benchmark and has none.
