@@ -9,7 +9,6 @@ edition = "2024"
 license = "Apache-2.0"
 authors = ["Onirik Labs"]
 repository = "https://github.com/onirik-labs/nav-rs"
-homepage = "https://github.com/onirik-labs/nav-rs"
 
 [workspace.dependencies]
 nav-rs = { path = "crates/nav-rs", version = "0.2.0" }

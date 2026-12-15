@@ -7,7 +7,6 @@ authors.workspace = true
 rust-version.workspace = true
 publish = false  # ships to PyPI with maturin, not to crates.io
 repository.workspace = true
-homepage.workspace = true
 description = "Python bindings for nav-rs (module nav_rs), built with maturin"
 readme = "README.md"
 keywords = ["robotics", "navigation", "python", "pyo3", "numpy"]

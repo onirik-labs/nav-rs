@@ -67,9 +67,8 @@ fn noise_table() -> &'static [f64; NOISE_TABLE] {
     TABLE.get_or_init(|| {
         let mut rng = XorShift::new(0x6e01_5e7a_b1e5);
         let mut t = Box::new([0.0; NOISE_TABLE]);
-        for pair in t.chunks_exact_mut(2) {
-            let (a, b) = rng.gauss2();
-            (pair[0], pair[1]) = (a, b);
+        for [a, b] in t.as_chunks_mut::<2>().0 {
+            (*a, *b) = rng.gauss2();
         }
         t
     })

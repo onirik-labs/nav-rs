@@ -6,7 +6,6 @@ license.workspace = true
 authors.workspace = true
 rust-version.workspace = true
 repository.workspace = true
-homepage.workspace = true
 documentation = "https://docs.rs/nav-rs"
 description = "Navigation stack: costmap, A*, regulated pure pursuit, MPPI, safety guard, goal state machine, command mux, behaviors, frontiers and a kinematic simulator"
 readme = "README.md"
