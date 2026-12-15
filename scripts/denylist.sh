@@ -64,40 +64,34 @@ fi
 
 fail=0
 
-# A release heading in CHANGELOG.md, `## [X.Y.Z] - YYYY-MM-DD`, is the one date the tree carries.
-release_heading='(^\./|:)CHANGELOG\.md:[0-9]+:## \[[0-9]+\.[0-9]+\.[0-9]+\] - 20[0-9]{2}-[01][0-9]-[0-3][0-9]$'
-
-# exempt <class> <status> <hits>: prints "<status> <hits>" with the release headings dropped
-# from the dated note class.
-exempt() {
-  local class="$1" status="$2" hits="$3"
-  if [ "$class" = "dated note" ] && [ "$status" -eq 0 ]; then
-    hits="$(printf '%s\n' "$hits" | grep -vE "$release_heading")" || true
-    [ -n "$hits" ] || status=1
-  fi
-  printf '%s %s' "$status" "$hits"
-}
+# Hits a class allows, by class name: a release heading in CHANGELOG.md,
+# `## [X.Y.Z] - YYYY-MM-DD`, is the one date the tree carries.
+declare -A allow=(
+  ["dated note"]='(^\./|:)CHANGELOG\.md:[0-9]+:## \[[0-9]+\.[0-9]+\.[0-9]+\] - 20[0-9]{2}-[01][0-9]-[0-3][0-9]$'
+)
 
 # scan <class> <regex> <self: 0 excludes this script, 1 includes it>
 scan() {
-  local class="$1" regex="$2" self="$3" status=0 hits out
+  local class="$1" regex="$2" self="$3" status=0 hits
   local excl=(--exclude-dir=target --exclude-dir=.git --exclude-dir=.venv)
   [ "$self" -eq 1 ] || excl+=(--exclude=denylist.sh)
   hits="$(grep -rnIiE "$regex" . "${excl[@]}")" || status=$?
-  out="$(exempt "$class" "$status" "$hits")"
-  report "$class" "${out%% *}" "${out#* }"
+  report "$class" "$status" "$hits" "${allow[$class]:-}"
   if [ "$history" -eq 1 ]; then
     status=0
     # shellcheck disable=SC2046
     hits="$(git grep -nIiE "$regex" $(git rev-list --all) -- . ':!target' \
       $([ "$self" -eq 1 ] || echo ':!scripts/denylist.sh'))" || status=$?
-    out="$(exempt "$class" "$status" "$hits")"
-    report "$class (history)" "${out%% *}" "${out#* }"
+    report "$class (history)" "$status" "$hits" "${allow[$class]:-}"
   fi
 }
 
+# report <class> <grep status> <hits> <allowed hits regex, may be empty>
 report() {
-  local class="$1" status="$2" hits="$3"
+  local class="$1" status="$2" hits="$3" allowed="$4"
+  if [ "$status" -eq 0 ] && [ -n "$allowed" ]; then
+    hits="$(printf '%s\n' "$hits" | grep -vE "$allowed")" || status=1
+  fi
   if [ "$status" -eq 0 ]; then
     echo "denylist: $class"
     echo "$hits" | sed 's/^/  /'

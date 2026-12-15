@@ -20,7 +20,8 @@ publish or push a tag without being asked.
 ## 2. Prepare, in one pull request
 
 1. Bump `version` in `[workspace.package]` and the `version` of each internal dependency in
-   `[workspace.dependencies]` (crates.io needs a version on every path dependency).
+   `[workspace.dependencies]` (crates.io needs one on `nav-rs`; `nav-odometry` keeps one too,
+   since `cargo deny` refuses a path dependency without a version as a wildcard).
 2. `CHANGELOG.md`: rename the top section to `## [X.Y.Z] - YYYY-MM-DD`, keep Breaking first, and
    add the compare link at the bottom. Every public change since the last tag must be there.
 3. Remove "not on crates.io yet" / "not on PyPI yet" wording only in the release that publishes
