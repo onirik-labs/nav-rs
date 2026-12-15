@@ -5,10 +5,11 @@
 //! A box footprint is checked at every sample pose, heading included, and between samples
 //! wherever an occupied cell is in reach, so no point of its outline moves more than a quarter cell
 //! between two checked poses; where that would take more than 32 poses a sample, 32 are checked
-//! with the outline grown by the rest of the step. The occupied cells in reach are read once a
-//! command. A turn in place must also find its circumscribed circle free of occupied cells
-//! (Nav2's rule: a corner swings through all of it), or, where it stops is known ([`Aimed`]), the
-//! outline swept over that arc alone.
+//! with the outline grown by the rest of the step, and a cell already under the box is followed a
+//! quarter cell at a time until it leaves. The occupied cells in reach are read once a command.
+//! A turn in place must also find its circumscribed circle free of occupied cells (Nav2's rule: a
+//! corner swings through all of it), or, where it stops is known ([`Aimed`]), the outline swept
+//! over that arc alone.
 //! A circle footprint is judged on the crop's inscribed cells alone.
 //!
 //! A command that cannot be swept stops the base: see [`StopReason::Unsweepable`].
@@ -289,13 +290,38 @@ pub fn guard_zoned(
     let Some((parts, grow)) = sweep_parts(cmd, fp, crop.res, p) else {
         return stop(StopReason::Unsweepable);
     };
-    let grown = |near: &[Cell], q: Pose2| fp.holds_any(near, q.x_m, q.y_m, q.theta_rad, grow);
+    // Past the pose cap a cell already under the box is followed at the quarter-cell poses
+    // (`fine` a period) while it stays under. It leaves within the box's diagonal (at most 2 r)
+    // plus a period's travel, so a real sweep needs at most `fine_most` of them a sample, never
+    // more than the samples a sweep may have: past that the input is not a physical one.
+    let (travel, step) = sweep_step(cmd, fp, crop.res, p);
+    let fine = (travel / step).ceil();
+    let fine_most = ((2.0 * fp.circumscribed_m() + travel) / step)
+        .ceil()
+        .min(MAX_SWEEP_SAMPLES);
+    let grown = |cells: &[Cell], q: Pose2| fp.holds_any(cells, q.x_m, q.y_m, q.theta_rad, grow);
     // In collision at the sample `q`: the centre in the inscribed ring, or the outline on an
     // occupied cell of the crop, or, past the pose cap, the grown outline on a cell near it.
-    let hit = |near: &[Cell], q: Pose2, c: u8| {
+    let hit = |under: &[Cell], near: &[Cell], q: Pose2, c: u8| {
         c >= INSCRIBED
             || (boxed && fp.first_hit(crop, q.x_m, q.y_m, q.theta_rad).is_some())
-            || (grow > 0.0 && grown(near, q))
+            || (grow > 0.0 && (grown(under, q) || grown(near, q)))
+    };
+    // A pose between samples, judged on the cells near the outline at the period's start. Off
+    // everything, no cell may come under the (grown) outline. On something, a cell already under
+    // it (`under`) may stay as long as it goes no deeper ([`Footprint::keeps_off`]'s depth rule,
+    // exact at the pose). Past the pose cap a new cell may not come under the grown outline: the
+    // growth covers the travel between capped poses, which the depth rule cannot see.
+    let crosses = |under: &[Cell], near: &[Cell], left: bool, m: Pose2| {
+        let deeper =
+            |cells: &[Cell]| !fp.keeps_off_among(&pressed, cells, m.x_m, m.y_m, m.theta_rad);
+        if left {
+            grown(under, m) || grown(near, m)
+        } else if grow > 0.0 {
+            deeper(under) || grown(near, m)
+        } else {
+            deeper(under) || deeper(near)
+        }
     };
     let e = near_reach(cmd, fp, grow, p);
     // A reach that is not finite picks no cell near the outline (a NaN one matches none), so
@@ -311,6 +337,8 @@ pub fn guard_zoned(
     } else {
         Vec::new()
     };
+    let mut under: Vec<Cell> = Vec::new();
+    let mut still: Vec<Cell> = Vec::new();
     let mut near: Vec<Cell> = Vec::new();
     let mut worst = 0u8;
     let mut q = pose;
@@ -318,29 +346,45 @@ pub fn guard_zoned(
     let to = |c: &Circle, q: Pose2| (q.x_m - c.x).hypot(q.y_m - c.y);
     for _ in 0..n {
         let from = q;
+        under.clear();
         near.clear();
-        near.extend(
-            fp.held(&cells, from.x_m, from.y_m, from.theta_rad, e)
-                .map(|(i, _, _)| {
-                    let (px, py) = crop.center(i % crop.width, i / crop.width);
-                    (i, px, py)
-                }),
-        );
+        for (i, lx, ly) in fp.held(&cells, from.x_m, from.y_m, from.theta_rad, e) {
+            let (px, py) = crop.center(i % crop.width, i / crop.width);
+            let into = if fp.contains_local(lx, ly) {
+                &mut under
+            } else {
+                &mut near
+            };
+            into.push((i, px, py));
+        }
+        // Between two capped poses a cell under the box can deepen past a side and leave again
+        // unseen, so past the cap the cells under it are judged by the depth rule at the
+        // quarter-cell poses until the last has left. One that has left and comes back is
+        // judged again at the capped poses below and, as a new cell, from the next sample.
+        if grow > 0.0 && !left_ring && !under.is_empty() {
+            still.clear();
+            still.extend_from_slice(&under);
+            let mut j = 1usize;
+            while !still.is_empty() && (j as f64) < fine {
+                if j as f64 > fine_most {
+                    return stop(StopReason::Unsweepable);
+                }
+                let m = base.step(from, cmd, p.sample_s * j as f64 / fine);
+                if !fp.keeps_off_among(&pressed, &still, m.x_m, m.y_m, m.theta_rad) {
+                    return stop(StopReason::Collision);
+                }
+                still.retain(|c| {
+                    fp.holds_any(std::slice::from_ref(c), m.x_m, m.y_m, m.theta_rad, 0.0)
+                });
+                j += 1;
+            }
+        }
         // Between samples only the outline is judged, and only near an occupied cell; whether
         // the base has left what it starts on is read at the samples.
-        if !near.is_empty() {
-            // On something and too fast to judge a quarter cell apart: not shown to be leaving.
-            if !left_ring && grow > 0.0 {
-                return stop(StopReason::Collision);
-            }
+        if !(under.is_empty() && near.is_empty()) {
             for j in 1..parts {
                 let m = base.step(from, cmd, p.sample_s * j as f64 / parts as f64);
-                let bad = if left_ring {
-                    grown(&near, m)
-                } else {
-                    !fp.keeps_off_among(&pressed, &near, m.x_m, m.y_m, m.theta_rad)
-                };
-                if bad {
+                if crosses(&under, &near, left_ring, m) {
                     return stop(StopReason::Collision);
                 }
             }
@@ -360,12 +404,14 @@ pub fn guard_zoned(
         }
         let c = cost_at(q);
         let blocked = if left_ring {
-            hit(&near, q, c)
-        } else if !hit(&near, q, c) {
+            hit(&under, &near, q, c)
+        } else if !hit(&under, &near, q, c) {
             left_ring = true;
             false
         } else if boxed {
-            centre_blocked(c) || !fp.keeps_off(&pressed, crop, q.x_m, q.y_m, q.theta_rad)
+            centre_blocked(c)
+                || !fp.keeps_off(&pressed, crop, q.x_m, q.y_m, q.theta_rad)
+                || (grow > 0.0 && grown(&near, q))
         } else {
             centre_blocked(c) || nearest_lethal_m(crop, q.x_m, q.y_m, d0 + 0.1) < d0 - SHRINK_EPS_M
         };
@@ -423,9 +469,7 @@ fn sweep_parts(cmd: DiffTwist, fp: &Footprint, res: f64, p: &GuardParams) -> Opt
     if fp.is_circle() {
         return Some((1, 0.0));
     }
-    // A point r from the turn centre moves at most |v| + |w| r: the corner is the farthest.
-    let travel = (cmd.v.abs() + cmd.w.abs() * fp.circumscribed_m()) * p.sample_s;
-    let step = SWEEP_STEP_CELLS * res;
+    let (travel, step) = sweep_step(cmd, fp, res, p);
     // NaN before `max`, which would take 1 over it.
     let wanted = (travel / step).ceil();
     if wanted.is_nan() {
@@ -440,6 +484,14 @@ fn sweep_parts(cmd: DiffTwist, fp: &Footprint, res: f64, p: &GuardParams) -> Opt
     // takes, at a top speed) grows it past any cell: no real growth.
     let grow = travel / MAX_SWEEP_PARTS as f64 - step;
     grow.is_finite().then_some((MAX_SWEEP_PARTS, grow))
+}
+
+/// How far the outline's farthest point moves in a sample period, and the step it is judged at
+/// ([`SWEEP_STEP_CELLS`] of a `res` cell).
+fn sweep_step(cmd: DiffTwist, fp: &Footprint, res: f64, p: &GuardParams) -> (f64, f64) {
+    // A point r from the turn centre moves at most |v| + |w| r: the corner is the farthest.
+    let travel = (cmd.v.abs() + cmd.w.abs() * fp.circumscribed_m()) * p.sample_s;
+    (travel, SWEEP_STEP_CELLS * res)
 }
 
 /// How far an occupied cell may be from the outline (grown by `grow`) at a sample and still come
@@ -1965,6 +2017,22 @@ mod tests {
                         judge(&capped)
                     ));
                 }
+            }
+        }
+        // On a 5 mm crop a quarter cell at 1 m/s takes 40 poses a sample: past the cap. A cell
+        // under the rear corner at the start may be driven off, never deeper.
+        let mut g = Grid::new(-1.0, -1.0, 0.005, 400, 400, -10i8);
+        let (jx, jy) = g.cell_of(-0.1, -0.3).unwrap();
+        g.data[jy * 400 + jx] = 54;
+        let crop = costmap(&g, &cp);
+        for (v, stops, what) in [
+            (1.0, false, "driving off it"),
+            (-1.0, true, "backing onto it"),
+        ] {
+            let cmd = DiffTwist { v, w: 0.0 };
+            let out = guard(cmd, Pose2::default(), Some(&crop), 0, &[], &b, &coarse).1;
+            if collides(out) != stops {
+                wrong.push(format!("5 mm, under the rear corner, {what}: {out:?}"));
             }
         }
         assert!(wrong.is_empty(), "{wrong:#?}");
