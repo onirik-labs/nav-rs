@@ -347,25 +347,28 @@ def test_a_goal_reached_only_through_unscanned_cells_is_refused(nav_rs):
     assert link.refusal(goal) is None and len(link.plan_path(goal)) >= 2
 
 
-def test_the_guard_stops_a_twist_that_would_sweep_into_unscanned_cells(nav_rs):
-    d, floor, unknown = _room("floor")
-    d[:, 66:76] = unknown  # 0.3 m ahead of the base, across the room
-    link = _drawn_link(nav_rs, d)
-    assert link._guard((0.35, 0.0), None).verdict == "stopped"
-    assert link._guard((-0.2, 0.0), None).verdict == "admit"
-    assert link._guard((0.0, 0.8), None).verdict == "admit"
-    d[:, 66:76] = floor  # the same twist over scanned floor
-    assert _drawn_link(nav_rs, d)._guard((0.35, 0.0), None).verdict == "admit"
-
-
-def test_the_guard_stops_a_sweep_that_leaves_its_crop(nav_rs):
-    """Past the crop's edge the guard knows nothing: with a 0.5 m crop, a forward sweep leaves it
-    and is stopped, a turn in place stays inside and is admitted; a 4 m crop admits both."""
-    d, _, _ = _room("floor")
-    small = _drawn_link(nav_rs, d, crop_cells=10)
-    assert small._guard((0.35, 0.0), None).verdict == "stopped"
-    assert small._guard((0.0, 0.8), None).verdict == "admit"
-    assert _drawn_link(nav_rs, d)._guard((0.35, 0.0), None).verdict == "admit"
+def test_the_guard_stops_a_sweep_into_unscanned_cells_or_out_of_its_crop(nav_rs):
+    """An unscanned band 0.3 m ahead, across the room, stops a forward sweep into it; backing
+    away and a turn in place are admitted. Past the crop's edge the guard knows nothing: with a
+    0.5 m crop, a forward sweep leaves it and is stopped, a turn in place stays inside and is
+    admitted. Over scanned floor in a 4 m crop the forward twist is admitted."""
+    d, _, unknown = _room("floor")
+    band = d.copy()
+    band[:, 66:76] = unknown
+    links = {"band": _drawn_link(nav_rs, band), "small crop": _drawn_link(nav_rs, d, crop_cells=10),
+             "scanned floor": _drawn_link(nav_rs, d)}
+    # What, twist, verdict.
+    rows = [
+        ("band", (0.35, 0.0), "stopped"),
+        ("band", (-0.2, 0.0), "admit"),
+        ("band", (0.0, 0.8), "admit"),
+        ("small crop", (0.35, 0.0), "stopped"),
+        ("small crop", (0.0, 0.8), "admit"),
+        ("scanned floor", (0.35, 0.0), "admit"),
+    ]
+    for what, twist, verdict in rows:
+        got = links[what]._guard(twist, None).verdict
+        assert got == verdict, (what, twist, got)
 
 
 def _watch_drop(s, link, drop):
