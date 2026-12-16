@@ -38,15 +38,14 @@ def test_the_dtype_is_strict():
         nav_rs.CostGrid(np.zeros((2, 2), dtype=np.int8), 0.1)
 
 
-@pytest.mark.parametrize("res", [0.0, -1.0, float("nan")])
-def test_a_bad_resolution_is_refused(res):
+@pytest.mark.parametrize(
+    "shape, res",
+    [((2, 2), 0.0), ((2, 2), -1.0), ((2, 2), float("nan")), ((0, 3), 0.1)],
+    ids=["res-zero", "res-negative", "res-nan", "empty"],
+)
+def test_a_bad_resolution_or_an_empty_grid_is_refused(shape, res):
     with pytest.raises(ValueError):
-        nav_rs.LogitGrid(np.zeros((2, 2), dtype=np.int8), res)
-
-
-def test_an_empty_grid_is_refused():
-    with pytest.raises(ValueError):
-        nav_rs.LogitGrid(np.zeros((0, 3), dtype=np.int8), 0.1)
+        nav_rs.LogitGrid(np.zeros(shape, dtype=np.int8), res)
 
 
 def test_grid_data_is_a_copy():

@@ -98,41 +98,35 @@ fn with_no_zone_in_reach_the_guard_judges_as_guard_aimed() {
     }
 }
 
-/// Pins that the limit scales `v` and `w` together, so the arc the command drives is kept.
+/// Pins that the limit scales `v` and `w` together, so the arc the command drives is kept; a
+/// command under the limit and a turn in place pass untouched.
 #[test]
-fn a_limited_command_keeps_its_curvature() {
+fn a_command_in_a_zone_is_limited_on_its_arc_or_passes_untouched() {
     let z = zones(&[(square(-1.0, -1.0, 1.0, 1.0), 0.1)]);
     let crop = free_crop();
-    for cmd in [
-        DiffTwist { v: 0.3, w: 0.2 },
-        DiffTwist { v: 0.25, w: -0.6 },
-        DiffTwist { v: -0.3, w: 0.4 },
-    ] {
+    let twist = |v, w| DiffTwist { v, w };
+    // What, command, whether it is limited.
+    let rows = [
+        ("forward left", twist(0.3, 0.2), true),
+        ("forward right", twist(0.25, -0.6), true),
+        ("backward", twist(-0.3, 0.4), true),
+        ("under the limit", twist(0.08, 0.3), false),
+        ("a turn in place", twist(0.0, 0.8), false),
+    ];
+    for (what, cmd, limited) in rows {
         let (out, v) = zoned(cmd, Pose2::default(), &crop, Some(&z));
-        assert_eq!(v, Verdict::Limited, "{cmd:?}");
-        assert_eq!(out.v.abs(), 0.1, "{cmd:?}: exactly the limit");
-        assert_eq!(out.v.signum(), cmd.v.signum());
+        if !limited {
+            assert_eq!((out, v), (cmd, Verdict::Admit), "{what}: untouched");
+            continue;
+        }
+        assert_eq!(v, Verdict::Limited, "{what} {cmd:?}");
+        assert_eq!(out.v.abs(), 0.1, "{what} {cmd:?}: exactly the limit");
+        assert_eq!(out.v.signum(), cmd.v.signum(), "{what}: the sign kept");
         assert!(
             (out.w / out.v - cmd.w / cmd.v).abs() < 1e-12,
-            "{cmd:?} -> {out:?}: the arc bent"
+            "{what} {cmd:?} -> {out:?}: the arc bent"
         );
     }
-}
-
-#[test]
-fn a_command_under_the_limit_and_a_turn_in_place_pass_untouched() {
-    let z = zones(&[(square(-1.0, -1.0, 1.0, 1.0), 0.1)]);
-    let crop = free_crop();
-    let slow = DiffTwist { v: 0.08, w: 0.3 };
-    assert_eq!(
-        zoned(slow, Pose2::default(), &crop, Some(&z)),
-        (slow, Verdict::Admit)
-    );
-    let spin = DiffTwist { v: 0.0, w: 0.8 };
-    assert_eq!(
-        zoned(spin, Pose2::default(), &crop, Some(&z)),
-        (spin, Verdict::Admit)
-    );
 }
 
 #[test]

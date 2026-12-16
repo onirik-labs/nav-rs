@@ -1002,17 +1002,28 @@ mod tests {
         (cmds, longest)
     }
 
-    /// Helpers change no command: a sample's draw and cost are its own whoever scores it. A
-    /// helper that stalls holds nothing up: the caller scores what it took and did not finish.
+    /// Helpers change no command: a sample's draw and cost are its own whoever scores it, a
+    /// stalled helper's included.
     #[cfg(feature = "parallel")]
     #[test]
-    fn helper_threads_change_no_command_and_a_stalled_one_is_not_waited_on() {
+    fn helper_threads_change_no_command() {
         let (one, _) = drive_threads(1, Duration::ZERO);
         assert!(one.iter().any(|c| c.v > 0.05), "it drives");
         assert_eq!(drive_threads(3, Duration::ZERO).0, one);
-        let (late, longest) = drive_threads(2, Duration::from_millis(200));
-        assert_eq!(late, one);
-        assert!(longest < Duration::from_millis(100), "{longest:?}");
+        assert_eq!(drive_threads(2, Duration::from_millis(200)).0, one);
+    }
+
+    /// A helper that stalls holds nothing up: the caller scores what it took and did not finish.
+    /// The helper claims a chunk as a solve starts and sleeps `delay` before scoring it, so a
+    /// caller that waited on it, in that solve or the next, would take most of `delay`. The
+    /// delay is 1 s and the bound half of it: a debug solve on a loaded machine, seen at 114 ms
+    /// with no wait, stays well under it.
+    #[cfg(feature = "parallel")]
+    #[test]
+    fn a_stalled_helper_is_not_waited_on() {
+        let delay = Duration::from_secs(1);
+        let (_, longest) = drive_threads(2, delay);
+        assert!(longest < delay / 2, "{longest:?}");
     }
 
     /// Cut by the budget with a helper, a solve still scores a whole first run of chunks.

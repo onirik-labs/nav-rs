@@ -86,15 +86,6 @@ def test_a_path_with_a_non_finite_point_is_refused(cost):
         nav_rs.path_length(np.array([[0.0, 0.0], [NAN, 1.0]]))
 
 
-def test_a_path_point_far_past_any_map_is_refused(cost):
-    # The path checks walk a segment cell by cell: a point at 1e300 m would never return.
-    far = np.array([[0.0, 0.0], [1e300, 0.0]])
-    with pytest.raises(ValueError, match="within"):
-        nav_rs.first_blocked(far, cost, BOX)
-    with pytest.raises(ValueError, match="within"):
-        nav_rs.unknown_m(nav_rs.room(6.0, 0.05), far)
-
-
 def test_a_crop_is_bounded_and_centred_on_a_finite_point(world):
     with pytest.raises(ValueError, match="cells"):
         nav_rs.crop_costmap(world, 0.0, 0.0, 10**9)
@@ -147,16 +138,24 @@ def test_a_parameter_set_or_grid_the_bindings_refuse_raises(open_crop, cost, cal
         call(open_crop, cost)
 
 
-def test_a_pose_or_point_far_past_any_map_is_refused(world):
-    with pytest.raises(ValueError, match="within"):
-        nav_rs.crop_costmap(world, -1e300, 0.0, 40)
-    with pytest.raises(ValueError, match="within"):
-        nav_rs.Sim(world, (-1e300, 0.0, 0.0))
+def test_a_pose_point_or_path_point_far_past_any_map_is_refused(world, cost):
+    # The path checks walk a segment cell by cell: a point at 1e300 m would never return.
+    far = np.array([[0.0, 0.0], [1e300, 0.0]])
     sim = nav_rs.Sim(world, (-2.0, 0.0, 0.0))
-    with pytest.raises(ValueError, match="within"):
-        sim.set_goal((1e300, 0.0, 0.0))
-    with pytest.raises(ValueError, match="within"):
-        nav_rs.nearest_free(world, 1e300, 0.0, 0.3, 1.0)
+    for what, call in [
+        ("crop centre", lambda: nav_rs.crop_costmap(world, -1e300, 0.0, 40)),
+        ("sim start", lambda: nav_rs.Sim(world, (-1e300, 0.0, 0.0))),
+        ("sim goal", lambda: sim.set_goal((1e300, 0.0, 0.0))),
+        ("nearest_free point", lambda: nav_rs.nearest_free(world, 1e300, 0.0, 0.3, 1.0)),
+        ("first_blocked path", lambda: nav_rs.first_blocked(far, cost, BOX)),
+        ("unknown_m path", lambda: nav_rs.unknown_m(nav_rs.room(6.0, 0.05), far)),
+    ]:
+        try:
+            call()
+        except ValueError as e:
+            assert "within" in str(e), f"{what}: {e}"
+        else:
+            pytest.fail(f"{what}: not refused")
 
 
 def test_a_sweep_the_guard_cannot_sample_is_unsweepable_not_a_collision(open_crop):
