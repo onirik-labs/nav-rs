@@ -86,10 +86,17 @@ jobs:
 
   # The oldest Python the abi3 wheel declares (requires-python >=3.9) and a current one.
   python:
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os }}
     strategy:
+      fail-fast: false
+      # The oldest Python the abi3 wheel supports and the newest. setup-python has no 3.9 for the
+      # newest Ubuntu image, so that leg runs on the older one.
       matrix:
-        python: ["3.9", "3.13"]
+        include:
+          - python: "3.9"
+            os: ubuntu-24.04
+          - python: "3.13"
+            os: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
