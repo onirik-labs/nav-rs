@@ -31,6 +31,24 @@ impl Default for CovParams {
     }
 }
 
+impl CovParams {
+    /// Refuse densities the covariance cannot grow by.
+    pub fn validate(&self) -> Result<(), String> {
+        let nonneg = [
+            ("long_m2_per_m", self.long_m2_per_m),
+            ("lat_m2_per_m", self.lat_m2_per_m),
+            ("yaw_rad2_per_m", self.yaw_rad2_per_m),
+            ("yaw_rad2_per_rad", self.yaw_rad2_per_rad),
+        ];
+        for (name, v) in nonneg {
+            if !(v.is_finite() && v >= 0.0) {
+                return Err(format!("{name} {v} must be finite and >= 0"));
+            }
+        }
+        Ok(())
+    }
+}
+
 /// Integrator configuration: encoder resolution + covariance growth parameters.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct OdomConfig {
@@ -57,6 +75,16 @@ impl Default for OdomConfig {
             cov: CovParams::default(),
             moving_min_ticks: 1,
         }
+    }
+}
+
+impl OdomConfig {
+    /// Refuse a configuration the integrator cannot run.
+    pub fn validate(&self) -> Result<(), String> {
+        if self.ticks_per_rev == 0 {
+            return Err("ticks_per_rev must be >= 1".into());
+        }
+        self.cov.validate()
     }
 }
 
@@ -216,7 +244,8 @@ pub struct TickIntegrator<K: Kinematics<N> = Kiwi3Kinematics, const N: usize = 3
 }
 
 impl<K: Kinematics<N>, const N: usize> TickIntegrator<K, N> {
-    /// Fresh integrator at the odom-frame origin.
+    /// Fresh integrator at the odom-frame origin. `cfg` is not checked: see
+    /// [`OdomConfig::validate`].
     pub fn new(kin: K, cfg: OdomConfig) -> Self {
         Self {
             kin,
@@ -481,7 +510,8 @@ pub enum Model {
 }
 
 impl AnyIntegrator {
-    /// Wraps a resolved model in its integrator.
+    /// Wraps a resolved model in its integrator. `cfg` is not checked: see
+    /// [`OdomConfig::validate`].
     pub fn new(model: Model, cfg: OdomConfig) -> Self {
         match model {
             Model::Kiwi3(k) => Self::Kiwi3(TickIntegrator::new(k, cfg)),
@@ -554,6 +584,76 @@ mod tests {
                 ..OdomConfig::default()
             },
         )
+    }
+
+    #[test]
+    fn validate_passes_the_defaults_and_refuses_each_bad_value() {
+        use crate::{GravityYawConfig, GyroFuseConfig};
+        assert_eq!(CovParams::default().validate(), Ok(()));
+        assert_eq!(OdomConfig::default().validate(), Ok(()));
+        assert_eq!(GravityYawConfig::default().validate(), Ok(()));
+        assert_eq!(GyroFuseConfig::default().validate(), Ok(()));
+
+        let cov = |f: fn(&mut CovParams)| {
+            let mut c = CovParams::default();
+            f(&mut c);
+            c
+        };
+        let odom = |f: fn(&mut OdomConfig)| {
+            let mut c = OdomConfig::default();
+            f(&mut c);
+            c.validate()
+        };
+        let gravity = |f: fn(&mut GravityYawConfig)| {
+            let mut c = GravityYawConfig::default();
+            f(&mut c);
+            c.validate()
+        };
+        let fuse = |f: fn(&mut GyroFuseConfig)| {
+            let mut c = GyroFuseConfig::default();
+            f(&mut c);
+            c.validate()
+        };
+        let refused = [
+            ("long_m2_per_m", cov(|c| c.long_m2_per_m = -1e-4).validate()),
+            (
+                "lat_m2_per_m",
+                cov(|c| c.lat_m2_per_m = f64::NAN).validate(),
+            ),
+            (
+                "yaw_rad2_per_m",
+                cov(|c| c.yaw_rad2_per_m = f64::INFINITY).validate(),
+            ),
+            (
+                "yaw_rad2_per_rad",
+                cov(|c| c.yaw_rad2_per_rad = -1.0).validate(),
+            ),
+            ("ticks_per_rev", odom(|c| c.ticks_per_rev = 0)),
+            ("lat_m2_per_m", odom(|c| c.cov.lat_m2_per_m = -1.0)),
+            ("accel_tau_s", gravity(|c| c.accel_tau_s = 0.0)),
+            ("accel_tau_s", gravity(|c| c.accel_tau_s = f64::NAN)),
+            ("bias_tau_s", fuse(|c| c.bias_tau_s = 0.0)),
+            ("bias_window_s", fuse(|c| c.bias_window_s = -5.0)),
+            ("bias_max_rad_s", fuse(|c| c.bias_max_rad_s = -0.02)),
+            (
+                "bias_spread_rad_s",
+                fuse(|c| c.bias_spread_rad_s = f64::NAN),
+            ),
+            ("max_rate_rad_s", fuse(|c| c.max_rate_rad_s = f64::INFINITY)),
+            (
+                "rate_noise_rad2_per_s",
+                fuse(|c| c.rate_noise_rad2_per_s = -1e-6),
+            ),
+            ("bias_sd_rad_s", fuse(|c| c.bias_sd_rad_s = -1e-3)),
+            ("yaw_rad2_per_rad", fuse(|c| c.cov.yaw_rad2_per_rad = -1.0)),
+        ];
+        for (field, got) in refused {
+            let e = got.expect_err(field);
+            assert!(e.starts_with(field), "{field}: {e}");
+        }
+        // Zero is a density and a limit the fuser can run with.
+        assert_eq!(cov(|c| c.lat_m2_per_m = 0.0).validate(), Ok(()));
+        assert_eq!(fuse(|c| c.bias_max_rad_s = 0.0), Ok(()));
     }
 
     #[test]

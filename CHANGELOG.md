@@ -19,6 +19,10 @@ The three crates share one version; `nav-rs` is the one published to crates.io.
 - `sim::SimParams::validate` checks `limits`, the follower's and the planner's parameters;
   `localize::Reference::locate` refuses (`NoOverlap`) a parameter set or window `validate`
   refuses.
+- Python `Follower`, `Mppi`, `guard`, `plan`, `Integrator.diff_drive` and `Integrator.kiwi3`
+  raise `ValueError` for limits, follower or planner parameters, or an encoder resolution that
+  `Limits::validate`, `FollowParams::validate`, `PlanOpts::validate` or `OdomConfig::validate`
+  refuses.
 
 ### Added
 
@@ -26,6 +30,8 @@ The three crates share one version; `nav-rs` is the one published to crates.io.
 - `mcp::backend::MAX_KEEPOUTS`.
 - `follow::Limits::validate`, `follow::FollowParams::validate`, `planner::PlanOpts::validate` and
   `localize::SearchWindow::validate`.
+- `nav_odometry`: `OdomConfig::validate`, `CovParams::validate`, `GravityYawConfig::validate` and
+  `GyroFuseConfig::validate`. The constructors that take them do not check them.
 
 ### Fixed
 

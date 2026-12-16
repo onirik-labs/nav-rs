@@ -74,10 +74,13 @@ pub fn plan<'py>(
     zones: Option<PyRef<'py, ZoneLayer>>,
 ) -> PyResult<Bound<'py, PyArray2<f64>>> {
     let opts: PlanOpts = convert::params(py, plan, None)?;
+    opts.validate().map_err(value_error)?;
+    let follow: FollowParams = convert::params(py, follow, None)?;
+    follow.validate().map_err(value_error)?;
     let [v_max] = convert::finite("v_max", [v_max])?;
     let turning_planner = TurningAStar {
         opts,
-        follow: convert::params::<FollowParams>(py, follow, None)?,
+        follow,
         v_max,
     };
     let (start, goal) = (pose2("start", start)?, pose2("goal", goal)?);

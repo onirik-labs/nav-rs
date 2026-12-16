@@ -66,12 +66,14 @@ pub struct Integrator {
     inner: AnyIntegrator,
 }
 
-fn config(ticks_per_rev: u32, moving_min_ticks: u32) -> OdomConfig {
-    OdomConfig {
+fn config(ticks_per_rev: u32, moving_min_ticks: u32) -> PyResult<OdomConfig> {
+    let cfg = OdomConfig {
         ticks_per_rev,
         moving_min_ticks,
         ..OdomConfig::default()
-    }
+    };
+    cfg.validate().map_err(value_error)?;
+    Ok(cfg)
 }
 
 #[pymethods]
@@ -92,7 +94,7 @@ impl Integrator {
         Ok(Self {
             inner: AnyIntegrator::new(
                 Model::DiffDrive(kin),
-                config(ticks_per_rev, moving_min_ticks),
+                config(ticks_per_rev, moving_min_ticks)?,
             ),
         })
     }
@@ -114,7 +116,7 @@ impl Integrator {
         })
         .map_err(value_error)?;
         Ok(Self {
-            inner: AnyIntegrator::new(Model::Kiwi3(kin), config(ticks_per_rev, moving_min_ticks)),
+            inner: AnyIntegrator::new(Model::Kiwi3(kin), config(ticks_per_rev, moving_min_ticks)?),
         })
     }
 

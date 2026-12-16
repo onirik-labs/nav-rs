@@ -115,6 +115,29 @@ def test_a_footprint_the_checks_cannot_use_is_refused(cost):
         nav_rs.ZoneLayer([[(0, 0), (1, 0), (0, 1)]]).distance_m(bad, 0.0, 0.0, 0.0)
 
 
+CROSSED = {"lookahead_min_m": 1.0, "lookahead_max_m": 0.5}
+START, GOAL = (-2.0, 0.0, 0.0), (2.0, 0.0, 0.0)
+KIWI_ANGLES = [0.0, 2.0944, 4.18879]
+
+
+@pytest.mark.parametrize(
+    "call, field",
+    [
+        (lambda crop, cost: nav_rs.Follower(params=CROSSED), "lookahead_min_m"),
+        (lambda crop, cost: nav_rs.Follower(limits={"a_lin": -1.0}), "a_lin"),
+        (lambda crop, cost: nav_rs.Mppi(follow=CROSSED), "lookahead_min_m"),
+        (lambda crop, cost: nav_rs.guard((0.3, 0.0), (0, 0, 0), crop, limits={"a_lin": -0.8}), "a_lin"),
+        (lambda crop, cost: nav_rs.plan(cost, START, GOAL, plan={"cost_weight": -1.0}), "cost_weight"),
+        (lambda crop, cost: nav_rs.plan(cost, START, GOAL, follow=CROSSED), "lookahead_min_m"),
+        (lambda crop, cost: nav_rs.Integrator.diff_drive(0.05, 0.3, ticks_per_rev=0), "ticks_per_rev"),
+        (lambda crop, cost: nav_rs.Integrator.kiwi3(0.03, 0.1, KIWI_ANGLES, ticks_per_rev=0), "ticks_per_rev"),
+    ],
+)
+def test_a_parameter_set_its_validate_refuses_raises(open_crop, cost, call, field):
+    with pytest.raises(ValueError, match=field):
+        call(open_crop, cost)
+
+
 def test_a_pose_or_point_far_past_any_map_is_refused(world):
     with pytest.raises(ValueError, match="within"):
         nav_rs.crop_costmap(world, -1e300, 0.0, 40)

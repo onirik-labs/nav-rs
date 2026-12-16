@@ -176,6 +176,7 @@ pub fn guard(
     let base = DiffDriveBase {
         limits: convert::params(py, limits, None)?,
     };
+    base.limits.validate().map_err(value_error)?;
     let aimed = Aimed {
         cmd: twist(cmd)?,
         turn_to: turn_to
@@ -236,11 +237,11 @@ impl Controller {
         if !(dt > 0.0 && dt.is_finite()) {
             return Err(value_error(format!("dt {dt} must be > 0")));
         }
+        let limits: Limits = convert::params(py, limits, None)?;
+        limits.validate().map_err(value_error)?;
         Ok(Self {
             inner: LocalController::new(spec),
-            base: DiffDriveBase {
-                limits: convert::params::<Limits>(py, limits, None)?,
-            },
+            base: DiffDriveBase { limits },
             footprint,
             dt,
         })
@@ -356,6 +357,7 @@ impl Follower {
         dt: f64,
     ) -> PyResult<PyClassInitializer<Self>> {
         let follow: FollowParams = convert::params(py, params, None)?;
+        follow.validate().map_err(value_error)?;
         Ok(PyClassInitializer::from(Controller::build(
             py,
             ControllerSpec::Rpp(follow),
@@ -391,6 +393,7 @@ impl Mppi {
         let mppi: MppiParams = convert::params(py, params, None)?;
         mppi.validate().map_err(value_error)?;
         let follow: FollowParams = convert::params(py, follow, None)?;
+        follow.validate().map_err(value_error)?;
         Ok(PyClassInitializer::from(Controller::build(
             py,
             ControllerSpec::Mppi { follow, mppi },

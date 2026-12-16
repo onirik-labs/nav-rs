@@ -35,6 +35,17 @@ impl Default for GravityYawConfig {
     }
 }
 
+impl GravityYawConfig {
+    /// Refuse settings the low-pass cannot run.
+    pub fn validate(&self) -> Result<(), String> {
+        let v = self.accel_tau_s;
+        if !(v.is_finite() && v > 0.0) {
+            return Err(format!("accel_tau_s {v} must be finite and > 0"));
+        }
+        Ok(())
+    }
+}
+
 /// The cumulative rotation of an IMU about gravity, radians, CCW about UP positive.
 ///
 /// Up is the low-passed accel direction (specific force points up at rest), so the chip's mounting
@@ -64,7 +75,7 @@ pub struct GravityYaw {
 }
 
 impl GravityYaw {
-    /// No sample yet, segment 0.
+    /// No sample yet, segment 0. `cfg` is not checked: see [`GravityYawConfig::validate`].
     pub fn new(cfg: GravityYawConfig) -> Self {
         Self {
             cfg,
@@ -192,6 +203,34 @@ impl Default for GyroFuseConfig {
             bias_sd_rad_s: 1e-3,
             cov: CovParams::default(),
         }
+    }
+}
+
+impl GyroFuseConfig {
+    /// Refuse settings the fuser cannot run.
+    pub fn validate(&self) -> Result<(), String> {
+        let positive = [
+            ("bias_tau_s", self.bias_tau_s),
+            ("bias_window_s", self.bias_window_s),
+        ];
+        for (name, v) in positive {
+            if !(v.is_finite() && v > 0.0) {
+                return Err(format!("{name} {v} must be finite and > 0"));
+            }
+        }
+        let nonneg = [
+            ("bias_max_rad_s", self.bias_max_rad_s),
+            ("bias_spread_rad_s", self.bias_spread_rad_s),
+            ("max_rate_rad_s", self.max_rate_rad_s),
+            ("rate_noise_rad2_per_s", self.rate_noise_rad2_per_s),
+            ("bias_sd_rad_s", self.bias_sd_rad_s),
+        ];
+        for (name, v) in nonneg {
+            if !(v.is_finite() && v >= 0.0) {
+                return Err(format!("{name} {v} must be finite and >= 0"));
+            }
+        }
+        self.cov.validate()
     }
 }
 
@@ -342,7 +381,8 @@ pub struct GyroYawFuser {
 }
 
 impl GyroYawFuser {
-    /// Fresh fuser; the first wheel reading seeds the pose.
+    /// Fresh fuser; the first wheel reading seeds the pose. `cfg` is not checked: see
+    /// [`GyroFuseConfig::validate`].
     pub fn new(cfg: GyroFuseConfig) -> Self {
         Self {
             cfg,
