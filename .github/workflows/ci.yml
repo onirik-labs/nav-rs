@@ -107,9 +107,8 @@ jobs:
           .venv/bin/python crates/nav-py/examples/plot_plan.py
           .venv/bin/python crates/nav-py/examples/agentic_loop.py
 
-  # The agentic demo's pure-Python tests, as `just demo-test` runs them: numpy, pytest and the
-  # nav_rs extension, no GPU, MuJoCo or assets. The versions are the demo's pins
-  # (demos/agentic-sim/pyproject.toml); the extension is built in release as `just demo-setup` does.
+  # The agentic demo's tests that need no GPU, as `just demo-test` runs them, with the nav_rs
+  # extension built in release as `just demo-setup` does.
   demo:
     runs-on: ubuntu-latest
     steps:
@@ -120,7 +119,11 @@ jobs:
           python-version: "3.12"
       - run: |
           python -m venv .venv
-          .venv/bin/pip install "maturin>=1.9.4,<2" numpy==2.5.5 pytest==9.2.0
+          # The demo's own pins, read from its pyproject so a Dependabot bump there is what runs:
+          # the base dependencies and the test and sim extras (the render and agent extras need a
+          # GPU or an API key and run nowhere in CI).
+          .venv/bin/python -c "import tomllib; p = tomllib.load(open('demos/agentic-sim/pyproject.toml', 'rb'))['project']; x = p['optional-dependencies']; print('\n'.join(p['dependencies'] + x['test'] + x['sim']))" > demo-requirements.txt
+          .venv/bin/pip install "maturin>=1.9.4,<2" -r demo-requirements.txt
           VIRTUAL_ENV="$PWD/.venv" PATH="$PWD/.venv/bin:$PATH" maturin develop --release -m crates/nav-py/Cargo.toml
           # The suite skips its nav_rs tests when the extension does not load; fail here instead.
           .venv/bin/python -c "import nav_rs; nav_rs.Navigator"
