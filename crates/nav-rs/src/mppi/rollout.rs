@@ -1,7 +1,7 @@
 //! Drawing the controls and rolling them out: the seeded noise, the sample around the mean or the
 //! warm start, and the lanes that step eight rollouts at once.
 
-use crate::follow::{DiffTwist, Limits};
+use crate::follow::{DiffTwist, Limits, ramp};
 use crate::{Grid, Pose2, wrap};
 
 use super::{MppiParams, Target};
@@ -101,14 +101,6 @@ impl<'a> Draw<'a> {
 /// Sample `i` of solve `solve`'s stream: a pure function of the seed, the solve and the sample.
 fn stream(p: &MppiParams, solve: u64, i: usize) -> XorShift {
     XorShift::new(p.seed ^ splitmix64(solve) ^ (i as u64).wrapping_mul(0xD1B5_4A32_D192_ED03))
-}
-
-/// `want`, inside the speed limits and one `dt_s` ramp (`d`: m/s and rad/s) from `prev`.
-fn ramp(prev: DiffTwist, want: DiffTwist, d: (f64, f64), lim: &Limits) -> DiffTwist {
-    DiffTwist {
-        v: (prev.v + (want.v - prev.v).clamp(-d.0, d.0)).clamp(-lim.v_max, lim.v_max),
-        w: (prev.w + (want.w - prev.w).clamp(-d.1, d.1)).clamp(-lim.w_max, lim.w_max),
-    }
 }
 
 /// Sample `i` of solve `solve` into `seq`, as `draw` says, inside the speed limits and one `dt_s`

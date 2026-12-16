@@ -76,6 +76,15 @@ impl Limits {
     }
 }
 
+/// `want`, inside the speed limits and one `dt_s` ramp (`d`: m/s and rad/s) from `prev`: the
+/// follower's step and every MPPI rollout step.
+pub(crate) fn ramp(prev: DiffTwist, want: DiffTwist, d: (f64, f64), lim: &Limits) -> DiffTwist {
+    DiffTwist {
+        v: (prev.v + (want.v - prev.v).clamp(-d.0, d.0)).clamp(-lim.v_max, lim.v_max),
+        w: (prev.w + (want.w - prev.w).clamp(-d.1, d.1)).clamp(-lim.w_max, lim.w_max),
+    }
+}
+
 /// What the follower and the guard need to know about the body that moves. Its footprint is
 /// not here: it is the cost model's (`CostParams::footprint`), which the guard is handed too.
 pub trait Base {
@@ -437,11 +446,9 @@ impl Follower {
     ) -> DiffTwist {
         let (want, aim) = self.aimed(pose, path, goal_yaw, cost_here, limits);
         // Acceleration limits, both ways, so the command is one the base can follow.
-        let (dv, dw) = (limits.a_lin * dt, limits.a_ang * dt);
-        let (vm, wm) = (limits.v_max, limits.w_max);
-        let v = (self.prev.v + (want.v - self.prev.v).clamp(-dv, dv)).clamp(-vm, vm);
-        let w = (self.prev.w + (want.w - self.prev.w).clamp(-dw, dw)).clamp(-wm, wm);
-        self.prev = DiffTwist { v, w };
+        let d = (limits.a_lin * dt, limits.a_ang * dt);
+        self.prev = ramp(self.prev, want, d, limits);
+        let DiffTwist { v, w } = self.prev;
         // A target only for a twist the guard judges as a turn in place, and always ahead of its
         // turn: one behind is swept the long way round. Winding down (to rest, or reversing), or
         // faster than the target allows, the turn runs on as far as this tick and braking take it.
