@@ -29,7 +29,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use std::time::Instant;
 
-use crate::follow::{Base, DiffTwist};
+use crate::follow::{Base, DiffTwist, Limits};
 use crate::{Grid, Pose2};
 use pool::Claims;
 #[cfg(feature = "parallel")]
@@ -144,6 +144,59 @@ impl Mppi {
             self.mean.resize(h, DiffTwist::ZERO);
         }
         let lim = base.limits();
+        let evaluated = self.score_all(lim, pose, current, target, crop);
+        self.scored = evaluated;
+        let costs = &self.costs[..evaluated];
+        let (best_i, min_cost) =
+            costs
+                .iter()
+                .copied()
+                .enumerate()
+                .fold(
+                    (0, f64::INFINITY),
+                    |b, (i, c)| if c < b.1 { (i, c) } else { b },
+                );
+        let free = costs.iter().filter(|c| c.is_finite()).count();
+        if free == 0 {
+            self.best.clear();
+            self.shift(control_dt);
+            return Solution {
+                cmd: None,
+                evaluated,
+                free,
+                min_cost,
+            };
+        }
+        self.weigh(evaluated, min_cost);
+        self.best.clear();
+        let mut q = pose;
+        for u in &self.controls[best_i * h..(best_i + 1) * h] {
+            q = base.step(q, *u, p.dt_s);
+            self.best.push(q);
+        }
+        let cmd = self.first_command(lim, current, control_dt);
+        self.shift(control_dt);
+        Solution {
+            cmd: Some(cmd),
+            evaluated,
+            free,
+            min_cost,
+        }
+    }
+
+    /// Score the rollouts, chunk by chunk, until all are scored or `params.budget` runs out, with
+    /// the helpers when `params.threads` asks for them. Returns how many scored from the first,
+    /// never zero. `samples` and `steps` are both non-zero and `mean` is `steps` long.
+    fn score_all(
+        &mut self,
+        lim: Limits,
+        pose: Pose2,
+        current: DiffTwist,
+        target: &Target,
+        crop: Option<&Grid<u8>>,
+    ) -> usize {
+        let p = self.params;
+        let (k, h) = (p.samples, p.steps);
         self.controls.resize(k * h, DiffTwist::ZERO);
         self.costs.resize(k, 0.0);
         let solve = self.solves;
@@ -239,29 +292,14 @@ impl Mppi {
             }
             scored = i1;
         }
-        let evaluated = scored;
-        self.scored = evaluated;
-        let costs = &self.costs[..evaluated];
-        let (best_i, min_cost) =
-            costs
-                .iter()
-                .copied()
-                .enumerate()
-                .fold(
-                    (0, f64::INFINITY),
-                    |b, (i, c)| if c < b.1 { (i, c) } else { b },
-                );
-        let free = costs.iter().filter(|c| c.is_finite()).count();
-        if free == 0 {
-            self.best.clear();
-            self.shift(control_dt);
-            return Solution {
-                cmd: None,
-                evaluated,
-                free,
-                min_cost,
-            };
-        }
+        scored
+    }
+
+    /// The new mean: the first `evaluated` sequences averaged with softmin weights on their cost
+    /// above `min_cost`, the lowest one, which is finite.
+    fn weigh(&mut self, evaluated: usize, min_cost: f64) {
+        let p = self.params;
+        let h = p.steps;
         let mut norm = 0.0;
         let mut acc = vec![(0.0, 0.0); h];
         for i in 0..evaluated {
@@ -283,24 +321,17 @@ impl Mppi {
                 w: a.1 / norm,
             };
         }
-        self.best.clear();
-        let mut q = pose;
-        for u in &self.controls[best_i * h..(best_i + 1) * h] {
-            q = base.step(q, *u, p.dt_s);
-            self.best.push(q);
-        }
+    }
+
+    /// The command: the new mean's first control, filtered by `params.cmd_filter` and ramped from
+    /// `current` by one control period inside the limits.
+    fn first_command(&self, lim: Limits, current: DiffTwist, control_dt: f64) -> DiffTwist {
+        let p = self.params;
         let (dv, dw) = (lim.a_lin * control_dt, lim.a_ang * control_dt);
         let (m0, a) = (self.mean[0], p.cmd_filter);
-        let cmd = DiffTwist {
+        DiffTwist {
             v: (current.v + (a * (m0.v - current.v)).clamp(-dv, dv)).clamp(-lim.v_max, lim.v_max),
             w: (current.w + (a * (m0.w - current.w)).clamp(-dw, dw)).clamp(-lim.w_max, lim.w_max),
-        };
-        self.shift(control_dt);
-        Solution {
-            cmd: Some(cmd),
-            evaluated,
-            free,
-            min_cost,
         }
     }
 
