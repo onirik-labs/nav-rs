@@ -720,6 +720,7 @@ impl<C: Controller> Navigator<C> {
     }
 
     /// One control tick: the twist to guard. Rest ([`Proposal::REST`]) unless following.
+    #[must_use]
     pub fn tick<B: Base>(&mut self, base: &B, view: &View) -> Proposal {
         let now = view.now_ns;
         self.pose = view.pose;

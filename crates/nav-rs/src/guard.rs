@@ -142,6 +142,7 @@ pub struct Aimed {
 /// Admit, slow or stop `cmd` from `pose`. A stop is [`DiffTwist::ZERO`]. `keepouts` are checked on
 /// every sample before cost: the crop they are painted into can be a publish old. A command that
 /// cannot be swept is a [`StopReason::Unsweepable`] stop.
+#[must_use]
 pub fn guard(
     cmd: DiffTwist,
     pose: Pose2,
@@ -160,6 +161,7 @@ pub fn guard(
 /// covers no occupied cell. A trim of a few degrees in a doorway (a controller may arrive
 /// several degrees off) sweeps little of the circle. As in [`guard`], a command it cannot sweep
 /// is a [`StopReason::Unsweepable`] stop.
+#[must_use]
 pub fn guard_aimed(
     aimed: Aimed,
     pose: Pose2,
@@ -183,6 +185,7 @@ pub fn guard_aimed(
 /// The collision sweep and the cost slow-down then run on the limited command. Verdicts rank
 /// `Stopped` over `Slowed` over [`Verdict::Limited`] over `Admit`. With no zone in reach the
 /// command and the verdict are [`guard_aimed`]'s.
+#[must_use]
 pub fn guard_zoned(
     aimed: Aimed,
     pose: Pose2,

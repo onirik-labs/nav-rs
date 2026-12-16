@@ -57,6 +57,7 @@ pub trait Controller {
     fn done(&self) -> bool;
     /// The path still ahead of the robot's projection onto it.
     fn remaining(&self, pose: Pose2, path: &[(f64, f64)]) -> Vec<(f64, f64)>;
+    #[must_use]
     fn step<B: Base>(&mut self, base: &B, input: &ControlInput) -> ControlStep;
     /// Where the last step's twist stops when it is a turn in place and that is known: the
     /// guard's [`Aimed::turn_to`](crate::guard::Aimed). `None` by default, and for any other twist.

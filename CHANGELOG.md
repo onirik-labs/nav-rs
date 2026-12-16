@@ -33,6 +33,11 @@ The three crates share one version; `nav-rs` is the one published to crates.io.
 - `nav_odometry`: `OdomConfig::validate`, `CovParams::validate`, `GravityYawConfig::validate` and
   `GyroFuseConfig::validate`. The constructors that take them do not check them.
 
+### Changed
+
+- `guard`, `guard_aimed`, `guard_zoned`, `Mux::tick`, `Follower::step`, `Controller::step` and
+  `Navigator::tick` are `#[must_use]`: a dropped command or verdict is a warning.
+
 ### Fixed
 
 - A goal resumed after an operator or the estop held the base, and a goal that follows ticks at

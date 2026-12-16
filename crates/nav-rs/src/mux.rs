@@ -86,6 +86,7 @@ impl Mux {
     }
 
     /// One tick at `now_ns`: what (if anything) to send, given what arrived. `T` is the twist type.
+    #[must_use]
     pub fn tick<T: Copy + Default>(
         &mut self,
         now_ns: u64,

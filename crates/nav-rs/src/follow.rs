@@ -422,6 +422,7 @@ impl Follower {
     }
 
     /// One control step. `cost_here` is the cost under the robot (0 unknown to the caller).
+    #[must_use]
     pub fn step(
         &mut self,
         pose: Pose2,
@@ -717,10 +718,12 @@ mod tests {
         assert_eq!(f.turning_to(), None);
         // A stop, or a new path, before the next step leaves no target either.
         let mut g = Follower::new(FollowParams::default());
-        g.step(Pose2::default(), &path, FRAC_PI_2, 0, &b.limits, 0.05);
+        let cmd = g.step(Pose2::default(), &path, FRAC_PI_2, 0, &b.limits, 0.05);
+        assert!(cmd.v == 0.0 && cmd.w > 0.0, "{cmd:?}");
         g.note_stopped();
         assert_eq!(g.turning_to(), None);
-        g.step(Pose2::default(), &path, FRAC_PI_2, 0, &b.limits, 0.05);
+        let cmd = g.step(Pose2::default(), &path, FRAC_PI_2, 0, &b.limits, 0.05);
+        assert!(cmd.v == 0.0 && cmd.w > 0.0, "{cmd:?}");
         g.reset();
         assert_eq!(g.turning_to(), None);
     }
@@ -842,7 +845,8 @@ mod tests {
         let mut f = Follower::new(FollowParams::default());
         let at = pose(1.7, 0.0, 0.0);
         for _ in 0..2 {
-            f.step(at, &long, 0.0, 0, &b.limits, 0.05);
+            let cmd = f.step(at, &long, 0.0, 0, &b.limits, 0.05);
+            assert!(cmd.v.is_finite(), "{cmd:?}");
         }
         // A replan from where the base stands, with corners: its first leg is ahead, not the
         // last one, so no corner is cut to the goal.
