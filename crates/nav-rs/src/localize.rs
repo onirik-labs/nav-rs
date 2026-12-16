@@ -21,7 +21,6 @@ use std::f64::consts::PI;
 
 use crate::cells::GRID_UNKNOWN;
 use crate::check::{non_negative, positive};
-
 use crate::{Grid, Pose2, wrap};
 
 /// How the matcher searches, gates and agrees. See the [module](self).
