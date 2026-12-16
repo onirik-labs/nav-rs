@@ -33,6 +33,7 @@
 use std::fmt;
 
 use crate::cells::is_occupied;
+use crate::check::{non_negative, positive};
 
 use crate::blocked::options::{RerouteOpt, to_path};
 use crate::controller::{ControlInput, ControlStep, Controller, LocalController, Mover};
@@ -191,7 +192,7 @@ impl Default for NavigatorParams {
 impl NavigatorParams {
     /// Refuse a set the navigator cannot run.
     pub fn validate(&self) -> Result<(), String> {
-        let nonneg = [
+        non_negative(&[
             ("block_window_s", self.block_window_s),
             ("near_block_m", self.near_block_m),
             ("detour_extra_m", self.detour_extra_m),
@@ -212,23 +213,13 @@ impl NavigatorParams {
             ("clear_confirm_s", self.clear_confirm_s),
             ("wait_s", self.wait_s),
             ("blocked_budget_s", self.blocked_budget_s),
-        ];
-        for (name, v) in nonneg {
-            if !(v.is_finite() && v >= 0.0) {
-                return Err(format!("{name} {v} must be finite and >= 0"));
-            }
-        }
-        let positive = [
+        ])?;
+        positive(&[
             ("replan_period_s", self.replan_period_s),
             ("plan_timeout_s", self.plan_timeout_s),
             ("guard_held_s", self.guard_held_s),
             ("progress_window_s", self.progress_window_s),
-        ];
-        for (name, v) in positive {
-            if !(v.is_finite() && v > 0.0) {
-                return Err(format!("{name} {v} must be finite and > 0"));
-            }
-        }
+        ])?;
         if !(1 <= self.block_hits
             && self.block_hits <= self.block_window
             && self.block_window <= 16)

@@ -2,6 +2,7 @@
 //! diff-drive one, with a turn in place toward the path at the start and onto the goal's heading
 //! at the end. A legged base implements [`Base`] and keeps the rest.
 
+use crate::check::{non_negative, positive};
 use crate::costmap::INSCRIBED;
 use crate::guard::SPIN_V_EPS;
 use crate::{Pose2, wrap};
@@ -61,18 +62,21 @@ impl Default for Limits {
 impl Limits {
     /// Refuse limits the follower and the guard cannot use.
     pub fn validate(&self) -> Result<(), String> {
-        let positive = [
+        positive(&[
             ("v_max", self.v_max),
             ("w_max", self.w_max),
             ("a_lin", self.a_lin),
             ("a_ang", self.a_ang),
-        ];
-        for (name, v) in positive {
-            if !(v.is_finite() && v > 0.0) {
-                return Err(format!("{name} {v} must be finite and > 0"));
-            }
-        }
-        Ok(())
+        ])
+    }
+}
+
+/// `want`, inside the speed limits and one `dt_s` ramp (`d`: m/s and rad/s) from `prev`: the
+/// follower's step and every MPPI rollout step.
+pub(crate) fn ramp(prev: DiffTwist, want: DiffTwist, d: (f64, f64), lim: &Limits) -> DiffTwist {
+    DiffTwist {
+        v: (prev.v + (want.v - prev.v).clamp(-d.0, d.0)).clamp(-lim.v_max, lim.v_max),
+        w: (prev.w + (want.w - prev.w).clamp(-d.1, d.1)).clamp(-lim.w_max, lim.w_max),
     }
 }
 
@@ -187,28 +191,18 @@ impl Default for FollowParams {
 impl FollowParams {
     /// Refuse a set the follower cannot run.
     pub fn validate(&self) -> Result<(), String> {
-        let nonneg = [
+        non_negative(&[
             ("v_min", self.v_min),
             ("w_min_rot", self.w_min_rot),
             ("lookahead_time_s", self.lookahead_time_s),
             ("min_turn_radius_m", self.min_turn_radius_m),
             ("approach_dist_m", self.approach_dist_m),
-        ];
-        for (name, v) in nonneg {
-            if !(v.is_finite() && v >= 0.0) {
-                return Err(format!("{name} {v} must be finite and >= 0"));
-            }
-        }
-        let positive = [
+        ])?;
+        positive(&[
             ("k_rot", self.k_rot),
             ("xy_tol_m", self.xy_tol_m),
             ("yaw_tol_rad", self.yaw_tol_rad),
-        ];
-        for (name, v) in positive {
-            if !(v.is_finite() && v > 0.0) {
-                return Err(format!("{name} {v} must be finite and > 0"));
-            }
-        }
+        ])?;
         let (lo, hi) = (self.lookahead_min_m, self.lookahead_max_m);
         if !(0.0 < lo && lo <= hi && hi.is_finite()) {
             return Err(format!(
@@ -437,11 +431,9 @@ impl Follower {
     ) -> DiffTwist {
         let (want, aim) = self.aimed(pose, path, goal_yaw, cost_here, limits);
         // Acceleration limits, both ways, so the command is one the base can follow.
-        let (dv, dw) = (limits.a_lin * dt, limits.a_ang * dt);
-        let (vm, wm) = (limits.v_max, limits.w_max);
-        let v = (self.prev.v + (want.v - self.prev.v).clamp(-dv, dv)).clamp(-vm, vm);
-        let w = (self.prev.w + (want.w - self.prev.w).clamp(-dw, dw)).clamp(-wm, wm);
-        self.prev = DiffTwist { v, w };
+        let d = (limits.a_lin * dt, limits.a_ang * dt);
+        self.prev = ramp(self.prev, want, d, limits);
+        let DiffTwist { v, w } = self.prev;
         // A target only for a twist the guard judges as a turn in place, and always ahead of its
         // turn: one behind is swept the long way round. Winding down (to rest, or reversing), or
         // faster than the target allows, the turn runs on as far as this tick and braking take it.

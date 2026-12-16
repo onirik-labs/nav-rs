@@ -19,6 +19,7 @@
 //! except under MPPI with a finite [`MppiParams::budget`](crate::mppi::MppiParams::budget),
 //! which reads the clock.
 
+use crate::check::non_negative;
 use crate::controller::{ControlInput, ControlStep, Controller, ControllerSpec, LocalController};
 use crate::costmap::{Circle, CostParams, costmap, crop_costmap, paint_keepouts};
 use crate::explore::unknown_m;
@@ -135,9 +136,7 @@ impl RangeSensor {
                 self.max_range_m
             ));
         }
-        if !(self.noise_m.is_finite() && self.noise_m >= 0.0) {
-            return Err(format!("noise_m {} must be finite and >= 0", self.noise_m));
-        }
+        non_negative(&[("noise_m", self.noise_m)])?;
         if !(0.0..=1.0).contains(&self.dropout) {
             return Err(format!("dropout {} must be in 0..=1", self.dropout));
         }

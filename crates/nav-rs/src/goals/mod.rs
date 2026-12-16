@@ -6,6 +6,7 @@
 
 use std::fmt;
 
+use crate::check::{non_negative, positive};
 use crate::costmap::Circle;
 use crate::explore::{known_free, occupied_within};
 use crate::footprint::Footprint;
@@ -47,24 +48,13 @@ impl Default for GoalCheck {
 impl GoalCheck {
     /// Refuse a set the check cannot use.
     pub fn validate(&self) -> Result<(), String> {
-        if let Some(m) = self.max_goal_m
-            && !(m.is_finite() && m > 0.0)
-        {
-            return Err(format!("max_goal_m {m} must be finite and > 0"));
+        if let Some(m) = self.max_goal_m {
+            positive(&[("max_goal_m", m)])?;
         }
-        if !(self.hint_reach_m.is_finite() && self.hint_reach_m >= 0.0) {
-            return Err(format!(
-                "hint_reach_m {} must be finite and >= 0",
-                self.hint_reach_m
-            ));
-        }
-        if !(self.max_age_s.is_finite() && self.max_age_s >= 0.0) {
-            return Err(format!(
-                "max_age_s {} must be finite and >= 0",
-                self.max_age_s
-            ));
-        }
-        Ok(())
+        non_negative(&[
+            ("hint_reach_m", self.hint_reach_m),
+            ("max_age_s", self.max_age_s),
+        ])
     }
 }
 
@@ -133,22 +123,8 @@ impl RefusalReason {
             Self::InKeepout => "in_keepout".into(),
             Self::InZone { .. } => "in_zone".into(),
             Self::TooFar { .. } => "too_far".into(),
-            Self::Plan(e) => format!("plan_{}", plan_error_name(*e)),
+            Self::Plan(e) => format!("plan_{}", e.name()),
         }
-    }
-}
-
-fn plan_error_name(e: PlanError) -> &'static str {
-    match e {
-        PlanError::StartOffGrid => "start_off_grid",
-        PlanError::GoalOffGrid => "goal_off_grid",
-        PlanError::StartInLethal => "start_in_lethal",
-        PlanError::GoalInLethal => "goal_in_lethal",
-        PlanError::NoPath => "no_path",
-        PlanError::TurnBlocked => "turn_blocked",
-        PlanError::GoalInKeepout => "goal_in_keepout",
-        PlanError::StartInKeepout => "start_in_keepout",
-        PlanError::RouteBlockedByKeepout => "route_blocked_by_keepout",
     }
 }
 
@@ -183,7 +159,7 @@ impl fmt::Display for GoalRefusal {
             RefusalReason::TooFar { distance_m } => {
                 write!(f, "the goal is too far: {distance_m:.2} m from the base")?
             }
-            RefusalReason::Plan(e) => write!(f, "the planner refused it: {}", plan_error_name(e))?,
+            RefusalReason::Plan(e) => write!(f, "the planner refused it: {}", e.name())?,
         }
         if let Some((x, y)) = self.nearest_free {
             write!(f, "; nearest free spot ({x:.2}, {y:.2})")?;

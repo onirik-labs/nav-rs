@@ -37,6 +37,7 @@ The three crates share one version; `nav-rs` is the one published to crates.io.
   `localize::SearchWindow::validate`.
 - `nav_odometry`: `OdomConfig::validate`, `CovParams::validate`, `GravityYawConfig::validate` and
   `GyroFuseConfig::validate`. The constructors that take them do not check them.
+- `planner::PlanError::name`: the snake_case name goal refusals and the Python bindings use.
 
 ### Changed
 

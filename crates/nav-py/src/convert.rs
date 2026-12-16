@@ -31,7 +31,7 @@ pyo3::create_exception!(
 
 /// `PlanError` carrying the library's stable wire code and variant name.
 pub fn plan_error(py: Python<'_>, e: nav_rs::planner::PlanError) -> PyErr {
-    let err = PlanError::new_err(snake(&format!("{e:?}")));
+    let err = PlanError::new_err(e.name());
     let value = err.value(py);
     // Setting an attribute on a fresh exception instance cannot fail.
     let _ = value.setattr("code", e as u8);
@@ -52,7 +52,7 @@ pub fn plan_error_of(obj: &Bound<'_, PyAny>) -> PyResult<nav_rs::planner::PlanEr
     if let Ok(name) = obj.extract::<String>() {
         return (1..=u8::MAX)
             .filter_map(E::from_code)
-            .find(|e| snake(&format!("{e:?}")) == name)
+            .find(|e| e.name() == name)
             .ok_or_else(|| value_error(format!("no plan error is named {name:?}")));
     }
     Err(value_error(
