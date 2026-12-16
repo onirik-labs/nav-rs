@@ -21,6 +21,7 @@ pub use check::{first_blocked, path_length, plan_valid};
 pub use turning::{Turns, plan_turning};
 pub use zones::plan_with_zones;
 
+use crate::check::non_negative;
 use crate::costmap::{CostParams, INSCRIBED};
 use crate::follow::FollowParams;
 use crate::footprint::Footprint;
@@ -152,15 +153,10 @@ impl Default for PlanOpts {
 impl PlanOpts {
     /// Refuse a set the planner cannot run.
     pub fn validate(&self) -> Result<(), String> {
-        let nonneg = [
+        non_negative(&[
             ("goal_tolerance_m", self.goal_tolerance_m),
             ("cost_weight", self.cost_weight),
-        ];
-        for (name, v) in nonneg {
-            if !(v.is_finite() && v >= 0.0) {
-                return Err(format!("{name} {v} must be finite and >= 0"));
-            }
-        }
+        ])?;
         if self.max_expansions == 0 {
             return Err("max_expansions must be >= 1".into());
         }

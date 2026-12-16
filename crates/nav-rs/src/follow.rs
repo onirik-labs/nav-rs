@@ -2,6 +2,7 @@
 //! diff-drive one, with a turn in place toward the path at the start and onto the goal's heading
 //! at the end. A legged base implements [`Base`] and keeps the rest.
 
+use crate::check::{non_negative, positive};
 use crate::costmap::INSCRIBED;
 use crate::guard::SPIN_V_EPS;
 use crate::{Pose2, wrap};
@@ -61,18 +62,12 @@ impl Default for Limits {
 impl Limits {
     /// Refuse limits the follower and the guard cannot use.
     pub fn validate(&self) -> Result<(), String> {
-        let positive = [
+        positive(&[
             ("v_max", self.v_max),
             ("w_max", self.w_max),
             ("a_lin", self.a_lin),
             ("a_ang", self.a_ang),
-        ];
-        for (name, v) in positive {
-            if !(v.is_finite() && v > 0.0) {
-                return Err(format!("{name} {v} must be finite and > 0"));
-            }
-        }
-        Ok(())
+        ])
     }
 }
 
@@ -196,28 +191,18 @@ impl Default for FollowParams {
 impl FollowParams {
     /// Refuse a set the follower cannot run.
     pub fn validate(&self) -> Result<(), String> {
-        let nonneg = [
+        non_negative(&[
             ("v_min", self.v_min),
             ("w_min_rot", self.w_min_rot),
             ("lookahead_time_s", self.lookahead_time_s),
             ("min_turn_radius_m", self.min_turn_radius_m),
             ("approach_dist_m", self.approach_dist_m),
-        ];
-        for (name, v) in nonneg {
-            if !(v.is_finite() && v >= 0.0) {
-                return Err(format!("{name} {v} must be finite and >= 0"));
-            }
-        }
-        let positive = [
+        ])?;
+        positive(&[
             ("k_rot", self.k_rot),
             ("xy_tol_m", self.xy_tol_m),
             ("yaw_tol_rad", self.yaw_tol_rad),
-        ];
-        for (name, v) in positive {
-            if !(v.is_finite() && v > 0.0) {
-                return Err(format!("{name} {v} must be finite and > 0"));
-            }
-        }
+        ])?;
         let (lo, hi) = (self.lookahead_min_m, self.lookahead_max_m);
         if !(0.0 < lo && lo <= hi && hi.is_finite()) {
             return Err(format!(

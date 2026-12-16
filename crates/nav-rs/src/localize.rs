@@ -20,6 +20,7 @@ use std::collections::BTreeMap;
 use std::f64::consts::PI;
 
 use crate::cells::GRID_UNKNOWN;
+use crate::check::{non_negative, positive};
 
 use crate::{Grid, Pose2, wrap};
 
@@ -157,19 +158,14 @@ impl Default for LocalizeParams {
 impl LocalizeParams {
     /// Refuse a set the matcher cannot run with.
     pub fn validate(&self) -> Result<(), String> {
-        let positive = [
+        positive(&[
             ("tangent_radius_m", self.tangent_radius_m),
             ("direction_bin_rad", self.direction_bin_rad),
             ("tol_m", self.tol_m),
             ("coarse_xy_m", self.coarse_xy_m),
             ("coarse_yaw_rad", self.coarse_yaw_rad),
-        ];
-        for (name, v) in positive {
-            if !(v.is_finite() && v > 0.0) {
-                return Err(format!("{name} {v} must be finite and > 0"));
-            }
-        }
-        let non_negative = [
+        ])?;
+        non_negative(&[
             ("min_direction_gap_rad", self.min_direction_gap_rad),
             ("on_wall_bonus", self.on_wall_bonus),
             ("min_score", self.min_score),
@@ -183,12 +179,7 @@ impl LocalizeParams {
             ("agree_rad", self.agree_rad),
             ("agree_min_motion_m", self.agree_min_motion_m),
             ("agree_min_motion_rad", self.agree_min_motion_rad),
-        ];
-        for (name, v) in non_negative {
-            if !(v.is_finite() && v >= 0.0) {
-                return Err(format!("{name} {v} must be finite and >= 0"));
-            }
-        }
+        ])?;
         if self.direction_bin_rad > PI {
             return Err(format!(
                 "direction_bin_rad {} must be at most pi",
@@ -268,11 +259,7 @@ impl SearchWindow {
     /// [`LocalizeParams::edge_margin_m`], or a match off the prior's position is refused as at
     /// the window's edge.
     pub fn validate(&self) -> Result<(), String> {
-        for (name, v) in [("xy_m", self.xy_m), ("yaw_rad", self.yaw_rad)] {
-            if !(v.is_finite() && v > 0.0) {
-                return Err(format!("{name} {v} must be finite and > 0"));
-            }
-        }
+        positive(&[("xy_m", self.xy_m), ("yaw_rad", self.yaw_rad)])?;
         if self.yaw_rad > PI {
             return Err(format!("yaw_rad {} must be at most pi", self.yaw_rad));
         }
