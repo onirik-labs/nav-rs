@@ -4,6 +4,9 @@ on:
     branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+
 env:
   CARGO_TERM_COLOR: always
   RUSTDOCFLAGS: -D warnings
@@ -20,6 +23,7 @@ jobs:
       - run: cargo fmt --all -- --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo clippy -p nav-rs --all-targets --no-default-features -- -D warnings
+      - run: cargo clippy -p nav-rs --all-targets --features serde -- -D warnings
       - run: cargo clippy -p nav-py --no-default-features -- -D warnings
       - run: cargo test --workspace
       - run: cargo test -p nav-rs --no-default-features
@@ -32,6 +36,9 @@ jobs:
           cargo run --release -p nav-rs --example custom_controller
           cargo run --release -p nav-rs --example keepout_zones
           cargo run --release -p nav-rs --example explore
+          cargo run --release -p nav-rs --example navigator_recovery
+          cargo run --release -p nav-rs --example mission
+          cargo run --release -p nav-rs --example localize_slip
           cargo run --release -p nav-odometry --example wheel_odometry
       # Optional extra patterns come from a secret. Without it (forks), the script runs its
       # generic classes only and says so.
@@ -77,14 +84,18 @@ jobs:
         with:
           baseline-rev: ${{ steps.base.outputs.tag }}
 
+  # The oldest Python the abi3 wheel declares (requires-python >=3.9) and a current one.
   python:
     runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python: ["3.9", "3.13"]
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: actions/setup-python@v7
         with:
-          python-version: "3.11"
+          python-version: ${{ matrix.python }}
       # The same steps as `just py`.
       - run: |
           python -m venv .venv
@@ -94,3 +105,23 @@ jobs:
           .venv/bin/python crates/nav-py/examples/python_controller.py
           .venv/bin/python crates/nav-py/examples/quickstart.py
           .venv/bin/python crates/nav-py/examples/plot_plan.py
+          .venv/bin/python crates/nav-py/examples/agentic_loop.py
+
+  # The agentic demo's pure-Python tests, as `just demo-test` runs them: numpy, pytest and the
+  # nav_rs extension, no GPU, MuJoCo or assets. The versions are the demo's pins
+  # (demos/agentic-sim/pyproject.toml); the extension is built in release as `just demo-setup` does.
+  demo:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - run: |
+          python -m venv .venv
+          .venv/bin/pip install "maturin>=1.9.4,<2" numpy==2.5.5 pytest==9.2.0
+          VIRTUAL_ENV="$PWD/.venv" PATH="$PWD/.venv/bin:$PATH" maturin develop --release -m crates/nav-py/Cargo.toml
+          # The suite skips its nav_rs tests when the extension does not load; fail here instead.
+          .venv/bin/python -c "import nav_rs; nav_rs.Navigator"
+          cd demos/agentic-sim && PYTHONDONTWRITEBYTECODE=1 ../../.venv/bin/python -B -m pytest -p no:cacheprovider tests -m "not gpu"

@@ -8,6 +8,22 @@ updates:
       cargo:
         patterns: ["*"]
         update-types: [minor, patch]
+  - package-ecosystem: pip
+    directory: /crates/nav-py
+    schedule:
+      interval: weekly
+    groups:
+      nav-py:
+        patterns: ["*"]
+        update-types: [minor, patch]
+  - package-ecosystem: pip
+    directory: /demos/agentic-sim
+    schedule:
+      interval: weekly
+    groups:
+      agentic-sim:
+        patterns: ["*"]
+        update-types: [minor, patch]
   - package-ecosystem: github-actions
     directory: /
     schedule:
