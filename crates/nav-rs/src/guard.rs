@@ -1908,7 +1908,8 @@ mod tests {
                 scale,
                 ..Bounded::new(Some(stop_s))
             };
-            guard(cmd, Pose2::default(), Some(crop), 0, &[], &circle, &p);
+            // Run only to count the circle's base steps; its verdict is not this row's question.
+            let _ = guard(cmd, Pose2::default(), Some(crop), 0, &[], &circle, &p);
             let n = circle.steps.get();
             let b = Bounded {
                 scale,
