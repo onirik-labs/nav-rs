@@ -309,8 +309,8 @@ fn two_legs_with_a_dwell_end_done() {
         MissionCmd::Goto(at(1.0, 0.0))
     );
     assert_eq!(m.tick(NavState::Planning, t0 + 4 * S), MissionCmd::None);
-    m.tick(NavState::Succeeded, t0 + 5 * S);
-    m.tick(NavState::Succeeded, t0 + 6 * S);
+    assert_eq!(m.tick(NavState::Succeeded, t0 + 5 * S), MissionCmd::None);
+    assert_eq!(m.tick(NavState::Succeeded, t0 + 6 * S), MissionCmd::None);
     assert_eq!(m.phase(), MissionPhase::Done);
     let ends: Vec<_> = m.records().iter().map(|r| r.end).collect();
     assert_eq!(ends, [LegEnd::Reached, LegEnd::Reached]);
@@ -327,13 +327,13 @@ fn an_abort_is_tried_again_then_stops_or_skips() {
         };
         let mut m = Mission::new(legs(2, 0.0), p).unwrap();
         m.start(0);
-        m.tick(NavState::Following, S);
+        assert_eq!(m.tick(NavState::Following, S), MissionCmd::None);
         assert_eq!(
             m.tick(aborted, 2 * S),
             MissionCmd::Goto(at(0.0, 0.0)),
             "retry"
         );
-        m.tick(NavState::Planning, 3 * S);
+        assert_eq!(m.tick(NavState::Planning, 3 * S), MissionCmd::None);
         let cmd = m.tick(aborted, 4 * S);
         assert_eq!(
             m.records(),
@@ -368,7 +368,7 @@ fn a_leg_given_up_is_not_tried_again() {
         };
         let mut m = Mission::new(legs(2, 0.0), p).unwrap();
         m.start(0);
-        m.tick(NavState::Following, S);
+        assert_eq!(m.tick(NavState::Following, S), MissionCmd::None);
         let cmd = m.tick(given_up, 2 * S);
         assert_eq!(
             m.records(),
@@ -449,8 +449,8 @@ fn a_leg_past_its_timeout_is_canceled_then_counted_timed_out() {
 fn an_outside_cancel_ends_the_mission() {
     let mut m = Mission::new(legs(2, 0.0), MissionParams::default()).unwrap();
     m.start(0);
-    m.tick(NavState::Following, S);
-    m.tick(NavState::Canceled, 2 * S);
+    assert_eq!(m.tick(NavState::Following, S), MissionCmd::None);
+    assert_eq!(m.tick(NavState::Canceled, 2 * S), MissionCmd::None);
     assert_eq!(m.phase(), MissionPhase::Canceled);
     assert_eq!(m.records()[0].end, LegEnd::Canceled);
     assert_eq!(m.tick(NavState::Following, 3 * S), MissionCmd::None);

@@ -87,8 +87,9 @@ media:
 media-check:
     cargo run --release -p nav-media --bin render -- --out docs/media --check
 
-# Everything a change must pass. `cargo semver-checks --baseline-rev $(git describe --tags --abbrev=0)` is run on its own:
-# it needs the tool installed. `media-check` is not here: the rendered bytes are only promised on
+# Everything a change must pass.
+# `cargo semver-checks --baseline-rev $(git describe --tags --abbrev=0)` is run on its own: it
+# needs the tool installed. `media-check` is not here: the rendered bytes are only promised on
 # one platform (see tools/media/README.md). The denylist runs first, before `py` leaves build
 # artifacts in the tree.
 gates: denylist lint test examples doc deny deps wasm py

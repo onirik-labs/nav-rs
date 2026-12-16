@@ -690,8 +690,8 @@ impl Lanes {
     }
 }
 
-/// The nearest window point to `(x, y)` and its squared distance, by a walk from `from`, the previous state's: a rollout moves a few centimetres a
-/// step along a window resampled every 5 cm, so its nearest point moves a few indices, not the
+/// The nearest window point to `(x, y)` and its squared distance, by a walk from `from`, the
+/// previous state's: a rollout moves a few centimetres a step along a window resampled every 5 cm, so its nearest point moves a few indices, not the
 /// whole window (the scan was most of a solve). A path doubling back inside the
 /// window can stop the walk at a local nearest; the window is the path ahead, so that is rare.
 #[inline]

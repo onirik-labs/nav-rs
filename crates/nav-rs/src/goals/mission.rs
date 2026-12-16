@@ -201,6 +201,7 @@ impl Mission {
     }
 
     /// One step. `state` is the navigation state AFTER the host applied the last command.
+    #[must_use]
     pub fn tick(&mut self, state: NavState, now_ns: u64) -> MissionCmd {
         let cmd = self.advance(state, now_ns);
         self.sent_on = matches!(cmd, MissionCmd::Goto(_)).then_some(state);

@@ -35,8 +35,9 @@ The three crates share one version; `nav-rs` is the one published to crates.io.
 
 ### Changed
 
-- `guard`, `guard_aimed`, `guard_zoned`, `Mux::tick`, `Follower::step`, `Controller::step` and
-  `Navigator::tick` are `#[must_use]`: a dropped command or verdict is a warning.
+- `guard`, `guard_aimed`, `guard_zoned`, `Mux::tick`, `Follower::step`, `Controller::step`,
+  `Navigator::tick` and `Mission::tick` are `#[must_use]`: a dropped command or verdict is a
+  warning.
 
 ### Fixed
 
