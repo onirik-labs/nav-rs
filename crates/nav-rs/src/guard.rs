@@ -6,8 +6,10 @@
 //! wherever an occupied cell is in reach, so no point of its outline moves more than a quarter cell
 //! between two checked poses. Where that would take more than 32 poses a sample, a box in contact
 //! with a cell (one under it, or within the rest of the step of it) is slowed on the same arc
-//! until 32 do; any other box is checked at 32 with the outline grown by the rest of the step. A
-//! cell already under the box is then followed a quarter cell at a time until it leaves. The
+//! until 32 do, then checked at each of them, and the verdict is [`Verdict::Slowed`]: the grown
+//! outline would hold it on a cell it may slide along or leave, and a check every quarter cell
+//! costs too much. Any other box is checked at 32 with the outline grown by the rest of the step.
+//! A cell already under the box is then followed a quarter cell at a time until it leaves. The
 //! occupied cells in reach are read once a command.
 //! A turn in place must also find its circumscribed circle free of occupied cells (Nav2's rule: a
 //! corner swings through all of it), or, where it stops is known ([`Aimed`]), the outline swept
@@ -39,8 +41,7 @@ pub(crate) const TRIM_MARGIN_RAD: f64 = 3.0 * std::f64::consts::PI / 180.0;
 /// A sweep longer than this many samples is not one: its stop time or sample period is not
 /// a real one (an infinite twist, a zero period). Far past any base: 500 s at the default period.
 const MAX_SWEEP_SAMPLES: f64 = 10_000.0;
-/// A box is judged at most at this many poses a sample period; past it a box in contact is
-/// slowed until it fits, any other has its outline grown by the rest of each step.
+/// A box is judged at most at this many poses a sample period: see the module doc.
 const MAX_SWEEP_PARTS: usize = 32;
 /// Rounding room on the reach that picks the cells judged between samples.
 const NEAR_SLACK_M: f64 = 1e-6;
@@ -58,11 +59,7 @@ pub struct GuardParams {
     /// margin.
     pub extra_horizon_s: f64,
     /// Sweep sample period: keep-outs, the crop's edge and the cost slow-down are read at each
-    /// sample. A box is also checked between samples wherever an occupied cell is in reach, close
-    /// enough that no point of its outline moves more than a quarter cell between two checked
-    /// poses, at most 32 poses a sample: past that a box in contact with a cell is slowed until
-    /// 32 do, and any other has its outline grown by the rest of the step. The occupied cells in
-    /// reach are read once a command.
+    /// sample. A box is also checked between samples: see the [module doc](crate::guard).
     pub sample_s: f64,
     /// Above this cost anywhere on the sweep the speed scales down...
     pub slow_cost_start: u8,
@@ -136,9 +133,8 @@ pub enum StopReason {
 #[non_exhaustive]
 pub enum Verdict {
     Admit,
-    /// Cost on the sweep scaled the command down, or a box in contact with an occupied cell was
-    /// slowed until its sweep needs at most 32 poses a sample (a speed zone may have limited it
-    /// too).
+    /// Cost on the sweep scaled the command down, or a box in contact past the pose cap was
+    /// slowed to fit it ([module doc](crate::guard)); a speed zone may have limited it too.
     Slowed,
     /// A speed zone on the sweep held the command to its limit, and nothing else scaled it.
     Limited,
@@ -292,41 +288,24 @@ pub fn guard_zoned(
     } else {
         0.0
     };
-    let Some((mut parts, mut grow)) = sweep_parts(cmd, fp, crop.res, p) else {
+    let Some(fit) = sweep_parts(cmd, fp, crop.res, p) else {
         return stop(StopReason::Unsweepable);
     };
-    // A box in contact with a cell (one under it, or within `grow` of it) whose sweep would need
-    // more than 32 poses a sample is slowed on the same arc until it needs 32 at most, then judged
-    // exactly at every pose, as below the cap: the grown outline would hold it on a cell it may
-    // slide along or leave, and judging every quarter-cell pose instead costs too much.
-    let mut fitted = false;
-    if grow > 0.0 && in_contact(fp, crop, pose, &pressed, grow) {
-        // A sample period's travel scales with the twist; the ceiling may want a second pass.
-        for _ in 0..2 {
-            let (travel, step) = sweep_step(cmd, fp, crop.res, p);
-            let k = MAX_SWEEP_PARTS as f64 / (travel / step - PARTS_EPS).ceil();
-            cmd = DiffTwist {
-                v: cmd.v * k,
-                w: cmd.w * k,
-            };
-            let Some(fit) = sweep_parts(cmd, fp, crop.res, p) else {
-                return stop(StopReason::Unsweepable);
-            };
-            (parts, grow) = fit;
-            if grow == 0.0 {
-                break;
-            }
-        }
-        if grow > 0.0 {
+    // A box in contact past the cap is slowed until it fits: see the module doc.
+    let fitted = fit.1 > 0.0 && in_contact(fp, crop, pose, &pressed, fit.1);
+    let (parts, grow) = if fitted {
+        let Some((slowed, fit)) = fit_contact(cmd, fp, crop.res, p) else {
             return stop(StopReason::Unsweepable);
-        }
-        fitted = true;
-    }
+        };
+        cmd = slowed;
+        fit
+    } else {
+        fit
+    };
     // The stop time is the slowed command's.
     let Some(n) = sweep_samples(cmd, base, p) else {
         return stop(StopReason::Unsweepable);
     };
-    let grown = |cells: &[Cell], q: Pose2| fp.holds_any(cells, q.x_m, q.y_m, q.theta_rad, grow);
     // In collision at the sample `q`: the centre in the inscribed ring, or the outline on an
     // occupied cell of the crop. Exact, so a box has left what it starts on as soon as nothing is
     // under it, whatever is still within `grow` of it.
@@ -357,33 +336,24 @@ pub fn guard_zoned(
         let from = q;
         under.clear();
         near.clear();
-        for (i, lx, ly) in fp.held(&cells, from.x_m, from.y_m, from.theta_rad, e) {
-            let (px, py) = crop.center(i % crop.width, i / crop.width);
+        for (cell, lx, ly) in fp.held(&cells, from.x_m, from.y_m, from.theta_rad, e) {
             let into = if fp.contains_local(lx, ly) {
                 &mut under
             } else {
                 &mut near
             };
-            into.push((i, px, py));
+            into.push(cell);
         }
         // Between samples only the outline is judged, and only near an occupied cell; whether
         // the base has left what it starts on is read at the samples.
         if !(under.is_empty() && near.is_empty()) {
-            for j in 1..parts {
-                let m = base.step(from, cmd, p.sample_s * j as f64 / parts as f64);
-                // Off everything, or past the cap (a box not in contact where it starts), the
-                // outline grown by the rest of the step: it only adds stops.
-                let crosses = if left_ring || grow > 0.0 {
-                    grown(&under, m) || grown(&near, m)
-                } else {
-                    let deeper = |cells: &[Cell]| {
-                        !fp.keeps_off_among(&pressed, cells, m.x_m, m.y_m, m.theta_rad)
-                    };
-                    deeper(&under) || deeper(&near)
-                };
-                if crosses {
-                    return stop(StopReason::Collision);
-                }
+            let poses =
+                (1..parts).map(|j| base.step(from, cmd, p.sample_s * j as f64 / parts as f64));
+            // Off everything, or past the cap (a box not in contact where it starts), the outline
+            // grown by the rest of the step: it only adds stops.
+            let grown_by = (left_ring || grow > 0.0).then_some(grow);
+            if crosses_between(fp, &pressed, poses, grown_by, &under, &near) {
+                return stop(StopReason::Collision);
             }
         }
         // The sample itself is judged against the crop, as the cells near it assume `base`
@@ -401,7 +371,7 @@ pub fn guard_zoned(
         }
         let c = cost_at(q);
         // Past the cap the last capped step ends here.
-        let grown_q = grow > 0.0 && grown(&near, q);
+        let grown_q = grow > 0.0 && fp.holds_any(&near, q.x_m, q.y_m, q.theta_rad, grow);
         let blocked = if left_ring {
             hit(q, c) || grown_q
         } else if !hit(q, c) {
@@ -453,6 +423,55 @@ fn in_contact(fp: &Footprint, crop: &Grid<u8>, pose: Pose2, pressed: &Pressed, g
     !pressed.is_empty() || fp.holds_any(&around, x, y, pose.theta_rad, grow)
 }
 
+/// A box in contact past the cap, slowed on the same arc until a sample period needs at most
+/// [`MAX_SWEEP_PARTS`] poses: the slowed command with its [`sweep_parts`]. `None` when it does not
+/// fit.
+fn fit_contact(
+    mut cmd: DiffTwist,
+    fp: &Footprint,
+    res: f64,
+    p: &GuardParams,
+) -> Option<(DiffTwist, (usize, f64))> {
+    // A sample period's travel scales with the twist; the ceiling may want a second pass.
+    for _ in 0..2 {
+        let k =
+            MAX_SWEEP_PARTS as f64 / wanted_parts(sweep_travel(cmd, fp, p), SWEEP_STEP_CELLS * res);
+        cmd = DiffTwist {
+            v: cmd.v * k,
+            w: cmd.w * k,
+        };
+        let fit = sweep_parts(cmd, fp, res, p)?;
+        if fit.1 == 0.0 {
+            return Some((cmd, fit));
+        }
+    }
+    None
+}
+
+/// Whether the outline crosses one of `under` or `near` at one of `poses`: the outline grown by
+/// `grown_by` when it is given, else a cell `pressed` does not allow
+/// ([`Footprint::keeps_off_among`]).
+fn crosses_between(
+    fp: &Footprint,
+    pressed: &Pressed,
+    mut poses: impl Iterator<Item = Pose2>,
+    grown_by: Option<f64>,
+    under: &[Cell],
+    near: &[Cell],
+) -> bool {
+    poses.any(|m| match grown_by {
+        Some(grow) => {
+            let grown = |cells: &[Cell]| fp.holds_any(cells, m.x_m, m.y_m, m.theta_rad, grow);
+            grown(under) || grown(near)
+        }
+        None => {
+            let deeper =
+                |cells: &[Cell]| !fp.keeps_off_among(pressed, cells, m.x_m, m.y_m, m.theta_rad);
+            deeper(under) || deeper(near)
+        }
+    })
+}
+
 /// How many samples sweep `cmd` to where it stops, `None` when that is no real count.
 fn sweep_samples(cmd: DiffTwist, base: &impl Base, p: &GuardParams) -> Option<usize> {
     // A stop time that is negative or NaN (a base that brakes nothing) would cut the sweep short.
@@ -477,9 +496,10 @@ fn sweep_parts(cmd: DiffTwist, fp: &Footprint, res: f64, p: &GuardParams) -> Opt
     if fp.is_circle() {
         return Some((1, 0.0));
     }
-    let (travel, step) = sweep_step(cmd, fp, res, p);
+    let travel = sweep_travel(cmd, fp, p);
+    let step = SWEEP_STEP_CELLS * res;
     // NaN before `max`, which would take 1 over it.
-    let wanted = (travel / step - PARTS_EPS).ceil();
+    let wanted = wanted_parts(travel, step);
     if wanted.is_nan() {
         return None;
     }
@@ -494,12 +514,15 @@ fn sweep_parts(cmd: DiffTwist, fp: &Footprint, res: f64, p: &GuardParams) -> Opt
     grow.is_finite().then_some((MAX_SWEEP_PARTS, grow))
 }
 
-/// How far the outline's farthest point moves in a sample period, and the step it is judged at
-/// ([`SWEEP_STEP_CELLS`] of a `res` cell).
-fn sweep_step(cmd: DiffTwist, fp: &Footprint, res: f64, p: &GuardParams) -> (f64, f64) {
+/// How far the outline's farthest point moves in a sample period.
+fn sweep_travel(cmd: DiffTwist, fp: &Footprint, p: &GuardParams) -> f64 {
     // A point r from the turn centre moves at most |v| + |w| r: the corner is the farthest.
-    let travel = (cmd.v.abs() + cmd.w.abs() * fp.circumscribed_m()) * p.sample_s;
-    (travel, SWEEP_STEP_CELLS * res)
+    (cmd.v.abs() + cmd.w.abs() * fp.circumscribed_m()) * p.sample_s
+}
+
+/// How many steps of `step` a period's `travel` takes, rounded up.
+fn wanted_parts(travel: f64, step: f64) -> f64 {
+    (travel / step - PARTS_EPS).ceil()
 }
 
 /// How far an occupied cell may be from the outline (grown by `grow`) at a sample and still come
@@ -1937,16 +1960,26 @@ mod tests {
 
     /// A cell the outline passes over between two samples stops the command as surely as one a
     /// sample lands on: the default sweep finds what a 1 ms one finds.
+    /// A base at 1.5 m/s braking at 0.5 m/s²: a long sweep, past the pose cap on fine crops.
+    fn fast_limits() -> Limits {
+        Limits {
+            v_max: 1.5,
+            w_max: 0.8,
+            a_lin: 0.5,
+            a_ang: 3.0,
+        }
+    }
+
+    /// Free logits, 2 m square at 5 mm cells, from (-1, -1).
+    fn free_5mm() -> Grid<i8> {
+        Grid::new(-1.0, -1.0, 0.005, 400, 400, -10i8)
+    }
+
     #[test]
     fn a_box_sweep_finds_what_a_1_ms_sweep_finds() {
         let footprint = crate::footprint::REFERENCE_BOX;
         let b = DiffDriveBase {
-            limits: Limits {
-                v_max: 1.5,
-                w_max: 0.8,
-                a_lin: 0.5,
-                a_ang: 3.0,
-            },
+            limits: fast_limits(),
         };
         let coarse = GuardParams {
             footprint,
@@ -2030,7 +2063,7 @@ mod tests {
         }
         // On a 5 mm crop a quarter cell at 1 m/s takes 40 poses a sample: past the cap. A cell
         // under the rear corner at the start may be driven off, never deeper.
-        let mut g = Grid::new(-1.0, -1.0, 0.005, 400, 400, -10i8);
+        let mut g = free_5mm();
         let (jx, jy) = g.cell_of(-0.1, -0.3).unwrap();
         g.data[jy * 400 + jx] = 54;
         let crop = costmap(&g, &cp);
@@ -2048,7 +2081,7 @@ mod tests {
         // along it is the band rule's; an arc into it is not. A cell 0.05 mm under the left side
         // leaves it almost tangentially on an arc away, and is still within the grown outline
         // a period later; the other arc closes the side on it.
-        let mut wall = Grid::new(-1.0, -1.0, 0.005, 400, 400, -10i8);
+        let mut wall = free_5mm();
         for iy in 0..400 {
             if (0.305..0.45).contains(&wall.center(0, iy).1) {
                 wall.data[iy * 400..(iy + 1) * 400].fill(54);
@@ -2195,12 +2228,7 @@ mod tests {
         }
         let (n, grow) = sweep_parts(twist(1.5, 0.8), &fp, 0.005, &boxed()).unwrap();
         assert!(n == 32 && (grow - 0.001683).abs() < 1e-6, "{n} {grow}");
-        let fast = Limits {
-            v_max: 1.5,
-            w_max: 0.8,
-            a_lin: 0.5,
-            a_ang: 3.0,
-        };
+        let fast = fast_limits();
         let scans = [
             (Limits::default(), (0.3, 0.8), 0.05, 700),
             (Limits::default(), (0.3, 0.8), 0.02, 4_000),
@@ -2235,12 +2263,7 @@ mod tests {
             footprint,
             ..GuardParams::default()
         };
-        let fast = Limits {
-            v_max: 1.5,
-            w_max: 0.8,
-            a_lin: 0.5,
-            a_ang: 3.0,
-        };
+        let fast = fast_limits();
         let free: fn(f64, f64) -> bool = |_, _| false;
         let tunnel: fn(f64, f64) -> bool = |_, y| 0.36 <= y.abs() && y.abs() <= 0.42;
         // Pressed into a wall along the left side: past the cap on 5 mm, every quarter-cell pose.

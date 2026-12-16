@@ -1152,10 +1152,6 @@ mod tests {
         (false, stops, hold, on_wall)
     }
 
-    /// Guard stops of the 0.6 m/s corridor drive with the guard judging the box at its samples
-    /// alone (no poses between them): the between-sample check may add none.
-    const SAMPLE_ONLY_STOPS: usize = 0;
-
     /// Scored as its inscribed circle, a box's noise swung its sides onto a corridor's walls and
     /// the guard had to stop it. Scored by the
     /// guard's box rules it drives the corridor with no stop.
@@ -1172,7 +1168,7 @@ mod tests {
         };
         let (arrived, stops, hold, on_wall) = drive_box(true, limits);
         assert!(
-            arrived && on_wall.is_none() && hold <= 20 && stops == SAMPLE_ONLY_STOPS,
+            arrived && on_wall.is_none() && hold <= 20 && stops == 0,
             "v_max 0.6: {stops} stops, hold {hold}, {on_wall:?}"
         );
     }

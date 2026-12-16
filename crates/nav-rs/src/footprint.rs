@@ -147,7 +147,7 @@ impl Footprint {
     }
 
     /// The `cells` whose centre is inside the outline at `(x, y, theta)` grown by `grow`, as
-    /// `(index, base-frame x, base-frame y)`.
+    /// `(cell, base-frame x, base-frame y)`.
     pub(crate) fn held<'a>(
         &'a self,
         cells: &'a [Cell],
@@ -155,12 +155,12 @@ impl Footprint {
         y: f64,
         theta: f64,
         grow: f64,
-    ) -> impl Iterator<Item = (usize, f64, f64)> + 'a {
+    ) -> impl Iterator<Item = (Cell, f64, f64)> + 'a {
         let (s, c) = theta.sin_cos();
-        cells.iter().filter_map(move |&(i, px, py)| {
-            let (dx, dy) = (px - x, py - y);
+        cells.iter().filter_map(move |&cell| {
+            let (dx, dy) = (cell.1 - x, cell.2 - y);
             let (lx, ly) = (c * dx + s * dy, -s * dx + c * dy);
-            self.contains_grown(lx, ly, grow).then_some((i, lx, ly))
+            self.contains_grown(lx, ly, grow).then_some((cell, lx, ly))
         })
     }
 
@@ -347,7 +347,7 @@ impl Footprint {
         theta: f64,
     ) -> bool {
         let sliding = crate::wrap(theta - pressed.theta).abs() < SLIDE_YAW_EPS_RAD;
-        self.held(cells, x, y, theta, 0.0).all(|(i, lx, ly)| {
+        self.held(cells, x, y, theta, 0.0).all(|((i, ..), lx, ly)| {
             let d = self.depth_local(lx, ly).unwrap_or(0.0);
             self.allows(pressed, sliding, (i, d, self.side_depths(lx, ly)))
         })
