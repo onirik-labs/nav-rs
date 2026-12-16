@@ -3,9 +3,8 @@
 
 use nav_rs::Pose2;
 use nav_rs::controller::{
-    ControlInput, ControlStep, Controller as _, ControllerSpec, LocalController, Mover,
+    ControlInput, ControlStep, Controller as _, ControllerSpec, LocalController,
 };
-use nav_rs::costmap::Circle;
 use nav_rs::follow::{DiffDriveBase, DiffTwist, FollowParams, Limits};
 use nav_rs::footprint::Footprint;
 use nav_rs::guard::{Aimed, Areas, GuardParams, StopReason, Verdict, guard_zoned};
@@ -14,7 +13,7 @@ use numpy::{AllowTypeChange, PyArray2, PyArrayLike2};
 use pyo3::PyClassInitializer;
 use pyo3::prelude::*;
 
-use crate::convert::{self, finite, path_out, snake, value_error};
+use crate::convert::{self, finite, points_out, snake, value_error};
 use crate::grid::CostGrid;
 use crate::planning::SpeedZones;
 
@@ -187,14 +186,7 @@ pub fn guard(
             .transpose()?
             .map(|[t]| t),
     };
-    let keepouts = keepouts
-        .unwrap_or_default()
-        .into_iter()
-        .map(|c| {
-            let [x, y, r] = finite("a keep-out", c)?;
-            Ok(Circle { x, y, r })
-        })
-        .collect::<PyResult<Vec<Circle>>>()?;
+    let keepouts = convert::keepouts(keepouts)?;
     let areas = Areas {
         keepouts: &keepouts,
         speed: speed_zones.as_ref().map(|z| &z.zones),
@@ -294,7 +286,7 @@ impl Controller {
         path: PyArrayLike2<'py, f64, AllowTypeChange>,
     ) -> PyResult<Bound<'py, PyArray2<f64>>> {
         let p = convert::path(&path, 0)?;
-        Ok(path_out(
+        Ok(points_out(
             py,
             &self.inner.remaining(pose2("pose", pose)?, &p),
         ))
@@ -315,14 +307,7 @@ impl Controller {
     ) -> PyResult<Step> {
         let path = convert::path(&path, 2)?;
         let [goal_yaw] = finite("goal_yaw", [goal_yaw])?;
-        let movers = movers
-            .unwrap_or_default()
-            .into_iter()
-            .map(|m| {
-                let [x, y, vx, vy, r] = finite("a mover", m)?;
-                Ok(Mover { x, y, vx, vy, r })
-            })
-            .collect::<PyResult<Vec<Mover>>>()?;
+        let movers = convert::movers(movers)?;
         let crop = crop.as_ref().map(|c| &c.g);
         let input = ControlInput {
             pose: pose2("pose", pose)?,

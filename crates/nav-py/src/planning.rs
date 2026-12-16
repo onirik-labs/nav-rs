@@ -13,7 +13,7 @@ use numpy::{AllowTypeChange, PyArray2, PyArrayLike2};
 use pyo3::prelude::*;
 
 use crate::control::pose2;
-use crate::convert::{self, path_out, plan_error, query_radius, value_error};
+use crate::convert::{self, plan_error, points_out, query_radius, value_error};
 use crate::grid::{CostGrid, LogitGrid};
 
 /// The costmap of `logits`: occupied cells lethal, an inflation gradient round them, unknown
@@ -119,7 +119,7 @@ pub fn plan<'py>(
         ));
     };
     planned
-        .map(|p| path_out(py, &p))
+        .map(|p| points_out(py, &p))
         .map_err(|e| plan_error(py, e))
 }
 
@@ -302,7 +302,7 @@ impl From<explore::Frontier> for Frontier {
             x: f.x,
             y: f.y,
             cells: f.cells,
-            goal: (f.goal.x_m, f.goal.y_m, f.goal.theta_rad),
+            goal: convert::pose_out(f.goal),
             distance_m: f.distance_m,
             nearest: f.nearest,
         }
@@ -371,7 +371,7 @@ pub fn approach_goal(
     let g = &grid.g;
     let clearance = query_radius(g, "clearance", clearance)?;
     convert::point("frontier.nearest", [frontier.nearest.0, frontier.nearest.1])?;
-    Ok(explore::approach_goal(g, &frontier.rs(), clearance).map(|p| (p.x_m, p.y_m, p.theta_rad)))
+    Ok(explore::approach_goal(g, &frontier.rs(), clearance).map(convert::pose_out))
 }
 
 /// Goals worth setting from `pose`, nearest frontier first: each frontier's own goal, or the
@@ -402,7 +402,7 @@ pub fn next_goals(
     Ok(py
         .detach(|| explore::next_goals(g, pose, clearance, min_cells, reached_m, &skip))
         .into_iter()
-        .map(|p| (p.x_m, p.y_m, p.theta_rad))
+        .map(convert::pose_out)
         .collect())
 }
 

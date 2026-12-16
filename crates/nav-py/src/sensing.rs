@@ -35,13 +35,6 @@ pub const MAX_RAYS: usize = 100_000;
 /// the default steps. The coarse candidates are held whole while the search runs.
 pub const MAX_SEARCH_POSES: f64 = 4e6;
 
-fn points_out<'py>(py: Python<'py>, pts: &[[f64; 2]]) -> Bound<'py, PyArray2<f64>> {
-    let flat: Vec<f64> = pts.iter().flat_map(|p| *p).collect();
-    let arr =
-        numpy::ndarray::Array2::from_shape_vec((pts.len(), 2), flat).expect("two values per point");
-    PyArray2::from_owned_array(py, arr)
-}
-
 /// Ranges from one point, counter-clockwise from `angle_min`, one every `angle_step` radians. A
 /// range of `inf`, or at or past `max_range`, is a ray that hit nothing; NaN or a negative range
 /// is an invalid reading, which a `Mapper` neither marks nor clears (REP 117).
@@ -106,7 +99,7 @@ impl RangeScan {
 
     /// The returns as `(N, 2)` points in the sensor's frame.
     fn points<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray2<f64>> {
-        points_out(py, &self.scan.points())
+        convert::points_out(py, &self.scan.points())
     }
 
     /// The returns through `frame`, the sensor's pose `(x, y, theta)` in the frame wanted.
@@ -115,7 +108,10 @@ impl RangeScan {
         py: Python<'py>,
         frame: [f64; 3],
     ) -> PyResult<Bound<'py, PyArray2<f64>>> {
-        Ok(points_out(py, &self.scan.points_in(pose2("frame", frame)?)))
+        Ok(convert::points_out(
+            py,
+            &self.scan.points_in(pose2("frame", frame)?),
+        ))
     }
 
     fn __len__(&self) -> usize {
@@ -225,8 +221,7 @@ impl Mapper {
 fn status_dict<'py>(py: Python<'py>, s: &LocalizeStatus) -> PyResult<Bound<'py, PyDict>> {
     let d = PyDict::new(py);
     d.set_item("quality", s.quality.name())?;
-    let c = s.correction;
-    d.set_item("correction", (c.x_m, c.y_m, c.theta_rad))?;
+    d.set_item("correction", convert::pose_out(s.correction))?;
     let (score, refusal) = match s.last {
         Some(Ok(score)) => (Some(score), None),
         Some(Err(why)) => (None, Some(why.name())),
@@ -331,14 +326,13 @@ impl Localizer {
     /// `map <- odom`, `(x, y, theta)`.
     #[getter]
     fn correction(&self) -> (f64, f64, f64) {
-        let c = self.inner.correction();
-        (c.x_m, c.y_m, c.theta_rad)
+        convert::pose_out(self.inner.correction())
     }
 
     /// The base in the map for an odometry pose.
     fn pose(&self, base_odom: [f64; 3]) -> PyResult<(f64, f64, f64)> {
         let p = self.inner.pose(pose2("base_odom", base_odom)?);
-        Ok((p.x_m, p.y_m, p.theta_rad))
+        Ok(convert::pose_out(p))
     }
 
     /// `{"quality", "correction", "last_score", "last_refusal", "agreeing", "updates",

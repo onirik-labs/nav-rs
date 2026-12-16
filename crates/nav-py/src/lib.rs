@@ -64,21 +64,21 @@ fn default_params<'py>(py: Python<'py>, name: &str) -> PyResult<Bound<'py, PyAny
 #[pyfunction]
 fn compose(a: [f64; 3], b: [f64; 3]) -> PyResult<(f64, f64, f64)> {
     let p = pose2("a", a)?.compose(pose2("b", b)?);
-    Ok((p.x_m, p.y_m, p.theta_rad))
+    Ok(convert::pose_out(p))
 }
 
 /// The pose that undoes `a`: `compose(a, inverse(a))` is the identity.
 #[pyfunction]
 fn inverse(a: [f64; 3]) -> PyResult<(f64, f64, f64)> {
     let p = pose2("a", a)?.inverse();
-    Ok((p.x_m, p.y_m, p.theta_rad))
+    Ok(convert::pose_out(p))
 }
 
 /// `b` seen from `a`: `compose(a, between(a, b))` is `b`.
 #[pyfunction]
 fn between(a: [f64; 3], b: [f64; 3]) -> PyResult<(f64, f64, f64)> {
     let p = pose2("a", a)?.between(pose2("b", b)?);
-    Ok((p.x_m, p.y_m, p.theta_rad))
+    Ok(convert::pose_out(p))
 }
 
 /// A reference two-wheel base's padded outline, as a footprint dict.

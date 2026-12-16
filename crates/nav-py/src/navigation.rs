@@ -5,7 +5,6 @@
 use std::path::PathBuf;
 
 use nav_rs::controller::{ControllerSpec, LocalController, Mover};
-use nav_rs::costmap::Circle;
 use nav_rs::follow::{DiffDriveBase, FollowParams, Limits};
 use nav_rs::footprint::Footprint;
 use nav_rs::goals::{
@@ -25,14 +24,12 @@ use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
 use crate::control::{Step, pose2, stop_reason, verdict_of};
-use crate::convert::{self, GoalRefusal, finite, now_ns, path_out, snake, state_name, value_error};
+use crate::convert::{
+    self, GoalRefusal, finite, now_ns, points_out, pose_out, snake, state_name, value_error,
+};
 use crate::grid::{CostGrid, LogitGrid};
 use crate::planning::ZoneLayer;
 use crate::sim::Sim;
-
-fn pose_out(p: Pose2) -> (f64, f64, f64) {
-    (p.x_m, p.y_m, p.theta_rad)
-}
 
 /// `BlockCause` as Python spells it: `path_blocked`, `guard_held`, `no_progress`, ...
 fn cause_name(c: BlockCause) -> &'static str {
@@ -67,7 +64,7 @@ pub fn report_dict<'py>(py: Python<'py>, r: &BlockedReport) -> PyResult<Bound<'p
         od.set_item("extra_m", re.map(|r| r.extra_m))?;
         od.set_item("extra_s", re.map(|r| r.extra_s))?;
         od.set_item("unknown_m", re.map(|r| r.unknown_m))?;
-        od.set_item("path", re.map(|r| path_out(py, &r.path)))?;
+        od.set_item("path", re.map(|r| points_out(py, &r.path)))?;
         options.push(od);
     }
     d.set_item("options", options)?;
@@ -184,7 +181,7 @@ impl Navigator {
     /// The path being followed, `(N, 2)`; empty with no plan.
     #[getter]
     fn path<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray2<f64>> {
-        path_out(py, self.inner.path())
+        points_out(py, self.inner.path())
     }
 
     /// Grows by one each time a path is adopted.
@@ -299,14 +296,7 @@ impl Navigator {
             ));
         }
         let crop_seq = crop_seq.unwrap_or(0);
-        let movers = movers
-            .unwrap_or_default()
-            .into_iter()
-            .map(|m| {
-                let [x, y, vx, vy, r] = finite("a mover", m)?;
-                Ok(Mover { x, y, vx, vy, r })
-            })
-            .collect::<PyResult<Vec<Mover>>>()?;
+        let movers = convert::movers(movers)?;
         let view = self.view(pose, now_s, crop.as_ref().map(|c| &c.g), crop_seq, &movers)?;
         let (inner, base) = (&mut self.inner, &self.base);
         let p = py.detach(|| inner.tick(base, &view));
@@ -395,14 +385,7 @@ pub fn check_goal(
     p.validate().map_err(value_error)?;
     let footprint: Footprint = convert::params(py, footprint, Some("footprint"))?;
     footprint.validate().map_err(value_error)?;
-    let keepouts = keepouts
-        .unwrap_or_default()
-        .into_iter()
-        .map(|c| {
-            let [x, y, r] = finite("a keep-out", c)?;
-            Ok(Circle { x, y, r })
-        })
-        .collect::<PyResult<Vec<Circle>>>()?;
+    let keepouts = convert::keepouts(keepouts)?;
     // The goal is not checked here: a goal that is not finite is the check's own refusal.
     let goal = Pose2 {
         x_m: goal[0],

@@ -7,7 +7,7 @@ use nav_odometry::{
 use numpy::PyArray2;
 use pyo3::prelude::*;
 
-use crate::convert::value_error;
+use crate::convert::{pose_out, value_error};
 
 /// One integrated reading.
 #[pyclass(frozen, get_all, module = "nav_rs")]
@@ -29,7 +29,7 @@ impl From<WheelOdom> for Odometry {
     fn from(o: WheelOdom) -> Self {
         Self {
             ts_ns: o.ts_ns,
-            pose: (o.pose.x_m, o.pose.y_m, o.pose.theta_rad),
+            pose: pose_out(o.pose),
             twist: (o.twist.vx, o.twist.vy, o.twist.wz),
             distance_m: o.distance_m,
             moving: o.moving,

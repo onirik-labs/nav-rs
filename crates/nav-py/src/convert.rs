@@ -5,6 +5,9 @@
 //! second copy of any parameter struct here. Three shapes are friendlier than serde's own and are
 //! reshaped in both directions: `footprint`, `budget` and `controller`.
 
+use nav_rs::Pose2;
+use nav_rs::controller::Mover;
+use nav_rs::costmap::Circle;
 use numpy::{AllowTypeChange, PyArray2, PyArrayLike2};
 use pyo3::exceptions::{PyException, PyValueError};
 use pyo3::prelude::*;
@@ -325,9 +328,40 @@ pub fn path(a: &PyArrayLike2<'_, f64, AllowTypeChange>, min: usize) -> PyResult<
     Ok(view.rows().into_iter().map(|r| (r[0], r[1])).collect())
 }
 
-pub fn path_out<'py>(py: Python<'py>, p: &[(f64, f64)]) -> Bound<'py, PyArray2<f64>> {
-    let flat: Vec<f64> = p.iter().flat_map(|&(x, y)| [x, y]).collect();
+/// Points as an `(N, 2)` array: a path's `(x, y)` pairs or a scan's `[x, y]` returns.
+pub fn points_out<'py, P: Copy + Into<[f64; 2]>>(
+    py: Python<'py>,
+    pts: &[P],
+) -> Bound<'py, PyArray2<f64>> {
+    let flat: Vec<f64> = pts.iter().flat_map(|&p| p.into()).collect();
     let arr =
-        numpy::ndarray::Array2::from_shape_vec((p.len(), 2), flat).expect("two values per point");
+        numpy::ndarray::Array2::from_shape_vec((pts.len(), 2), flat).expect("two values per point");
     PyArray2::from_owned_array(py, arr)
+}
+
+/// A pose as Python's `(x, y, theta)`.
+pub fn pose_out(p: Pose2) -> (f64, f64, f64) {
+    (p.x_m, p.y_m, p.theta_rad)
+}
+
+/// Moving obstacles from `(x, y, vx, vy, r)` rows, `None` for none; each row finite.
+pub fn movers(rows: Option<Vec<[f64; 5]>>) -> PyResult<Vec<Mover>> {
+    rows.unwrap_or_default()
+        .into_iter()
+        .map(|m| {
+            let [x, y, vx, vy, r] = finite("a mover", m)?;
+            Ok(Mover { x, y, vx, vy, r })
+        })
+        .collect()
+}
+
+/// Keep-out discs from `(x, y, r)` rows, `None` for none; each row finite.
+pub fn keepouts(rows: Option<Vec<[f64; 3]>>) -> PyResult<Vec<Circle>> {
+    rows.unwrap_or_default()
+        .into_iter()
+        .map(|c| {
+            let [x, y, r] = finite("a keep-out", c)?;
+            Ok(Circle { x, y, r })
+        })
+        .collect()
 }

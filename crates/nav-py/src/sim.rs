@@ -6,7 +6,7 @@ use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
 use crate::control::{pose2, twist, verdict_name};
-use crate::convert::{self, path_out, plan_error, snake, state_name, value_error};
+use crate::convert::{self, plan_error, points_out, pose_out, snake, state_name, value_error};
 use crate::grid::{CostGrid, LogitGrid};
 use crate::navigation::{choice_of, report_dict};
 use crate::planning::SpeedZones;
@@ -47,7 +47,7 @@ impl From<RsTick> for Tick {
         let (state, abort_reason) = state_name(t.state);
         Self {
             t_s: t.t_s,
-            pose: (t.pose.x_m, t.pose.y_m, t.pose.theta_rad),
+            pose: pose_out(t.pose),
             asked: (t.asked.v, t.asked.w),
             verdict,
             reason,
@@ -125,8 +125,7 @@ impl Sim {
 
     #[getter]
     fn pose(&self) -> (f64, f64, f64) {
-        let p = self.inner.pose();
-        (p.x_m, p.y_m, p.theta_rad)
+        pose_out(self.inner.pose())
     }
 
     /// `idle`, `planning`, `following`, `succeeded`, `aborted`, `canceled`, `paused_teleop`,
@@ -144,13 +143,13 @@ impl Sim {
 
     #[getter]
     fn goal(&self) -> Option<(f64, f64, f64)> {
-        self.inner.goal().map(|g| (g.x_m, g.y_m, g.theta_rad))
+        self.inner.goal().map(pose_out)
     }
 
     /// The path being followed, `(N, 2)`.
     #[getter]
     fn path<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray2<f64>> {
-        path_out(py, self.inner.path())
+        points_out(py, self.inner.path())
     }
 
     #[getter]
@@ -245,16 +244,14 @@ impl Sim {
     /// The dead-reckoned pose: the start, stepped by the twists the odometry read.
     #[getter]
     fn odom(&self) -> (f64, f64, f64) {
-        let p = self.inner.odom();
-        (p.x_m, p.y_m, p.theta_rad)
+        pose_out(self.inner.odom())
     }
 
     /// The pose the stack believes it is at: `compose(correction, odom)` once a correction is
     /// set, the true pose before.
     #[getter]
     fn believed(&self) -> (f64, f64, f64) {
-        let p = self.inner.believed();
-        (p.x_m, p.y_m, p.theta_rad)
+        pose_out(self.inner.believed())
     }
 
     /// How the odometry misreads the wheels from the next tick on, as a dict (see
