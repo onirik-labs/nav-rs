@@ -92,7 +92,7 @@ Check these against the installed versions:
 | `just demo-setup` | venv, dependencies, the nav_rs wheel (above) |
 | `just demo-fetch` | the default assets through the licence gate (`fetch_assets.py`, sha256 or git blob id per file); the Reachy Mini meshes are not a default asset: the Reachy take also needs `python -B -m agentic_sim.fetch_assets --id reachy-mini` |
 | `just demo-world [SCENE]` | the cached world bundle for a scene: frame, scale, ground-truth grid, collision boxes, start pose |
-| `just demo-smoke` | a 30 s scripted take per robot, headless, no model, no splat, with `--check`: it fails unless every beat happened (cap bound in the zone, the drop answered, a blocked report raised and resolved, the slip corrected, the mission done, the refusal with its hint, home) |
+| `just demo-smoke` | a 30 s scripted take per robot, headless, no model, no splat, with `--check`: it fails unless every beat happened (cap bound in the zone, the drop answered, a blocked report raised and resolved, the slip corrected, the mission done, the refusal with its hint, home); a health abort ends the take with `FAIL health abort: <reason>` and exit code 1 |
 | `just demo-run-go2w`, `just demo-run-reachy` | a live take with the agent; prints the run directory |
 | `just demo-render RUN` | MP4, GIF and the scrubbed transcript into `docs/media`, after the scrub check and a determinism check |
 | `just demo-test` | the pure-Python tests (`-m "not gpu"`); without the demo venv it uses the repo's `.venv`; `just demo-test /path/to/python` picks one |
@@ -128,7 +128,9 @@ python -B -m agentic_sim.server --robot go2w --scene default --seed 7 --print-mc
 
 Every asset is pinned in `assets.toml`: URL, revision, sha256 or git blob id, SPDX licence,
 attribution, and whether its media may be published. `ATTRIBUTION.md` is generated from that
-table, and a test keeps the two in sync.
+table, and a test keeps the two in sync. `fetch_assets` deletes a file that fails its size or
+hash, so the next run downloads it again. The `HF_TOKEN` goes to the asset's own host only,
+never to a host it redirects to.
 
 - **Scene `default`:** a metric scan with a collision mesh (MIT). Its frame is given by the
   scene's own metadata and checked: the RANSAC floor of the splat lies at z = 0, and the splat's
@@ -183,10 +185,12 @@ A run directory (under the cache's `runs/`) holds:
 The frame list is a pure function of the log. Before anything is written under `docs/media`,
 `--scrub-check` runs the repository's disclosure patterns over every string a frame can draw
 (tool calls, narrated lines, cards, place labels, credits) and every line of the committed
-transcript. If it fails, nothing is written. Either redo the take, or pass `--redact map.toml`
-(kept outside the tree) to replace each offending string with a neutral token. The map is
-applied when the log is loaded, so the frames, the GIF captions and the transcript carry the same
-tokens the check saw. The count of replacements goes into the run's `media.json`.
+transcript. If it fails, nothing is written. A pattern Python reads differently from `grep -E`
+raises `ValueError` naming the list and the entry number. Either redo the take, or pass
+`--redact map.toml` (kept outside the tree) to replace each offending string with a neutral
+token. The map is applied when the log is loaded, so the frames, the GIF captions and the
+transcript carry the same tokens the check saw. The count of replacements goes into the run's
+`media.json`.
 
 ### How the committed media were made
 

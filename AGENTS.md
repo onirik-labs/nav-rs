@@ -12,10 +12,13 @@ simulator), with Python bindings and an MCP server. Version 0.2.x; the API is st
   controller, guard, state, navigator, goals, mux, behaviors, blocked, explore, mapping, localize,
   sim, and `mcp` behind the `mcp` feature. `planner/` (`mod.rs`: `PlanError` and the `Planner`
   trait; `astar.rs`, `turning.rs`, `zones.rs`, `check.rs`), `mppi/` (`mod.rs`, `params.rs`, `rollout.rs`, `cost.rs`, `pool.rs`,
-  `follower.rs`), `navigator/` (`mod.rs`, `tests.rs`) and `goals/` (`mod.rs`: `check_goal`;
-  `places.rs`, `mission.rs`) are directories. `tests/` (scenarios, paths, sim_loop, serde_params,
-  navigator, wire_codes). `examples/`: quickstart, bring_your_own_loop, custom_controller,
-  keepout_zones, explore, navigator_recovery, mission, localize_slip, mppi_bench.
+  `follower.rs`), `navigator/` (`mod.rs`, `tests.rs`), `goals/` (`mod.rs`: `check_goal`;
+  `places.rs`, `mission.rs`), `guard/` (the tests of `guard.rs`: `tests.rs`, `speed_tests.rs`) and
+  `zones/` (submodules of `zones.rs`: `geometry.rs`, `raster.rs`, `speed.rs` with `SpeedZones`,
+  `tests.rs`) are directories. `check.rs` (crate-private) holds the checks the parameter
+  `validate` methods share; `planner/check.rs` is the path check. `tests/` (scenarios, paths,
+  sim_loop, serde_params, navigator, wire_codes). `examples/`: quickstart, bring_your_own_loop,
+  custom_controller, keepout_zones, explore, navigator_recovery, mission, localize_slip, mppi_bench.
 - `crates/nav-odometry`: kinematics, tick integrator, gyro yaw; depends on `nav-rs`, not
   published. `tests/paths.rs`, `examples/wheel_odometry.rs`.
 - `crates/nav-py`: Python bindings, `examples/` (quickstart, python_controller, plot_plan,
@@ -63,7 +66,8 @@ just media                       # re-render docs/media; `just media-check` fail
    outside `src/mcp/` uses rmcp, tokio, files or the environment. Time is passed in
    (`now_ns: u64`), and the one clock read is MPPI's solve `budget` (`Duration::MAX` turns it off).
 3. Frozen values: `u8` codes in `state.rs` and `planner/mod.rs`, cost constants in `costmap.rs`, caps in
-   `zones.rs`, cell constants in `nav_rs::cells`. Append only; do not renumber
+   `zones.rs` (the MCP `set_keepouts` cap `MAX_KEEPOUTS` = 32 in `mcp/backend.rs`), cell
+   constants in `nav_rs::cells`. Append only; do not renumber
    (`tests/wire_codes.rs` pins them). `StopReason`, `Verdict`, `PlanError`, `AbortReason` and every
    new public enum are `#[non_exhaustive]`: a `match` on them outside the crate has a wildcard arm.
 4. Seeded MPPI is deterministic; a refactor must keep `mppi_bench`'s decision hash.

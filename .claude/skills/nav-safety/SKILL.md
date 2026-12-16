@@ -17,13 +17,21 @@ occupied cell in the swept area is blocked; a command whose sweep enters a speed
 speed held to the zone's top speed (`w` scaled with it, same curvature) before the sweep is
 judged; a turn in place is not limited.
 
+Between samples a box is judged wherever an occupied cell is in reach, so no point of its outline
+moves more than a quarter cell between two judged poses. Where that takes more than 32 poses a
+sample, a box in contact with a cell (one under it, or within the rest of the step of it) is slowed
+on the same arc until 32 do, and the verdict is `Slowed`. Any other box is judged at 32 poses with
+the outline grown by the rest of the step. A cell already under the box may be left, never pressed
+deeper. A circle is judged at the samples alone.
+
 Non-finite input: a twist, a pose or a turn target (`Aimed::turn_to`) that is not finite, and a
 sweep too long to sample (an absurd twist, an infinite or NaN stop time, a zero or NaN
-`sample_s`), are stopped as `StopReason::Unsweepable`; a non-finite turn target is no target, so
-the turn is judged on the corner circle. A zero twist is admitted whatever the pose: it moves
-nothing. `GuardParams::validate` refuses a set the guard cannot use; the guard calls it on every
-non-zero twist and stops a refused set as `StopReason::Unsweepable`, and `SimParams::validate`
-calls it too.
+`sample_s`), a negative stop time (an acceleration limit that is not positive) and a keep-out
+that is not finite or has no positive radius are stopped as `StopReason::Unsweepable`; a
+non-finite turn target is no target, so the turn is judged on the corner circle. A zero twist is
+admitted whatever the pose: it moves nothing. `GuardParams::validate` refuses a set the guard
+cannot use; the guard calls it on every non-zero twist and stops a refused set as
+`StopReason::Unsweepable`, and `SimParams::validate` calls it too.
 `nav-py` raises `ValueError` before the stack sees a non-finite number, and the MCP server takes
 only goals.
 
@@ -37,6 +45,8 @@ Never:
 
 Check a change with a mutation: alter the stop distance or the lethal check in `guard.rs`,
 `planner/astar.rs` or `planner/check.rs` (for example, make the sweep one step shorter), run
-`cargo test --workspace`, and require a failure.
+`cargo test --workspace`, and require a failure. The between-sample judging lives in
+`sweep_parts`, `in_contact`, `fit_contact`, `near_reach` and `crosses_between` in `guard.rs`; the
+guard's tests are in `guard/tests.rs` and `guard/speed_tests.rs`.
 If every test stays green, add the missing test before you keep the change. Restore the mutation.
 Then run the nav-gates checks and `just bench` (decision hash unchanged).

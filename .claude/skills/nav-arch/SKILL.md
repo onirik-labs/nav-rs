@@ -18,11 +18,14 @@ or through the navigator.
 
 Where things live in `crates/nav-rs/src`: `planner/` (`mod.rs` the `Planner` trait and
 `PlanError`, `astar.rs` A* and its collision checks, `turning.rs`, `zones.rs`, `check.rs` path
-checks), `mppi/` (`params.rs`, `rollout.rs`, `cost.rs`, `pool.rs`, `follower.rs`), `guard.rs`,
-`state.rs` goal lifecycle, `navigator/` goal supervision and recovery, `goals/` (`check_goal`,
-`places.rs`, `mission.rs`), `behaviors.rs` guarded relative move, `blocked/` what blocks a path,
-`explore.rs` frontiers and grid queries, `mapping.rs`, `localize.rs`, `zones.rs` keep-out and
-speed zones, `sim.rs` the closed loop.
+checks), `mppi/` (`params.rs`, `rollout.rs`, `cost.rs`, `pool.rs`, `follower.rs`), `guard.rs`
+(tests in `guard/tests.rs` and `guard/speed_tests.rs`), `check.rs` (crate-private: the checks the
+parameter `validate` methods share; not `planner/check.rs`), `state.rs` goal lifecycle,
+`navigator/` goal supervision and recovery, `goals/` (`check_goal`, `places.rs`, `mission.rs`),
+`behaviors.rs` guarded relative move, `blocked/` what blocks a path, `explore.rs` frontiers and
+grid queries, `mapping.rs`, `localize.rs`, `zones.rs` keep-out and speed zones (`zones/`:
+`geometry.rs` polygon geometry, `raster.rs` rasterising, painting and clipping, `speed.rs`
+`SpeedZones`, `tests.rs`), `sim.rs` the closed loop.
 
 Runnable entry points: `crates/nav-rs/examples/` (`quickstart`, `bring_your_own_loop`,
 `custom_controller`, `keepout_zones`, `explore`, `navigator_recovery`, `mission`, `localize_slip`,

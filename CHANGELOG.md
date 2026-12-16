@@ -76,13 +76,12 @@ The three crates share one version; `nav-rs` is the one published to crates.io.
   towards its centre stops as `Keepout`.
 - The guard judges a box's sweep between samples too: no point of the outline moves more than a
   quarter cell between two judged poses, so a cell a corner passes over inside one sample period
-  stops the command. Where a quarter cell would take more than 32 poses a sample, a box in
-  contact with a cell (one under it, or within the rest of the step of it) is slowed on the same
-  arc until it fits (`Slowed`); any other box is judged at 32 with the outline grown by the rest
-  of the step. A cell already under the box is followed a quarter cell at a time until it leaves:
-  it may be driven off, never deeper. Each sample is
-  judged against the whole crop whatever the base does between samples, and a sample period whose
-  travel is not finite stops a box (`Unsweepable`).
+  stops the command. Where a quarter cell would take more than 32 poses a sample, a box in contact
+  with a cell (one under it, or within the rest of the step of it) is slowed on the same arc until
+  it fits (`Slowed`); any other box is judged at 32 with the outline grown by the rest of the step.
+  A cell already under the box is followed a quarter cell at a time until it leaves: it may be
+  driven off, never deeper. Each sample is judged against the whole crop whatever the base does
+  between samples, and a sample period whose travel is not finite stops a box (`Unsweepable`).
 
 ## [0.2.0] - 2026-12-15
 
