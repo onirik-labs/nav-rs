@@ -42,6 +42,10 @@ impl GravityYawConfig {
         if !(v.is_finite() && v > 0.0) {
             return Err(format!("accel_tau_s {v} must be finite and > 0"));
         }
+        // A zero gap would start a new segment at every sample and never integrate.
+        if self.max_gap_ns == 0 {
+            return Err("max_gap_ns must be >= 1".into());
+        }
         Ok(())
     }
 }
@@ -212,6 +216,8 @@ impl GyroFuseConfig {
         let positive = [
             ("bias_tau_s", self.bias_tau_s),
             ("bias_window_s", self.bias_window_s),
+            // Zero would refuse every turning interval, so the gyro would never carry the heading.
+            ("max_rate_rad_s", self.max_rate_rad_s),
         ];
         for (name, v) in positive {
             if !(v.is_finite() && v > 0.0) {
@@ -221,13 +227,21 @@ impl GyroFuseConfig {
         let nonneg = [
             ("bias_max_rad_s", self.bias_max_rad_s),
             ("bias_spread_rad_s", self.bias_spread_rad_s),
-            ("max_rate_rad_s", self.max_rate_rad_s),
             ("rate_noise_rad2_per_s", self.rate_noise_rad2_per_s),
             ("bias_sd_rad_s", self.bias_sd_rad_s),
         ];
         for (name, v) in nonneg {
             if !(v.is_finite() && v >= 0.0) {
                 return Err(format!("{name} {v} must be finite and >= 0"));
+            }
+        }
+        // Zero would make every gyro sample stale or skewed, so the wheels would always carry it.
+        for (name, v) in [
+            ("stale_ns", self.stale_ns),
+            ("max_skew_ns", self.max_skew_ns),
+        ] {
+            if v == 0 {
+                return Err(format!("{name} must be >= 1"));
             }
         }
         self.cov.validate()

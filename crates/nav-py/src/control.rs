@@ -157,6 +157,9 @@ impl Guarded {
 /// `keepouts` are `(x, y, r)` discs checked on every sample; `age_ms` is the crop's age;
 /// `speed_zones` hold the command to each zone's top speed along its sweep. No crop at all is a
 /// stop.
+///
+/// `ValueError` for a non-finite twist, pose, heading or keep-out, and for `limits` that
+/// `Limits::validate` refuses: no command is judged, so the caller must stop the base itself.
 #[pyfunction]
 #[pyo3(signature = (cmd, pose, crop, params=None, limits=None, age_ms=0, turn_to=None, keepouts=None, speed_zones=None))]
 #[allow(clippy::too_many_arguments)]
