@@ -1104,9 +1104,10 @@ mod tests {
     }
 
     /// MPPI with the box down the corridor, the box guard on every command: `(arrived, guard
-    /// stops, the first pose whose box was on a wall)`. `rules` off scores it as a circle.
-    fn drive_box(rules: bool) -> (bool, usize, Option<Pose2>) {
-        let (b, crop) = (base(), box_corridor());
+    /// stops, the longest run of stopped ticks, the first pose whose box was on a wall)`. `rules`
+    /// off scores it as a circle.
+    fn drive_box(rules: bool, limits: Limits) -> (bool, usize, usize, Option<Pose2>) {
+        let (b, crop) = (DiffDriveBase { limits }, box_corridor());
         let fp = crate::footprint::REFERENCE_BOX;
         let gp = GuardParams {
             footprint: fp,
@@ -1115,6 +1116,7 @@ mod tests {
         let path = [(0.0, 0.0), (6.0, 0.0)];
         let mut f = MppiFollower::new(exact(), FollowParams::default());
         let (mut pose, mut stops, mut on_wall) = (Pose2::default(), 0, None);
+        let (mut run, mut hold) = (0, 0);
         for _ in 0..900 {
             let input = ControlInput {
                 pose,
@@ -1129,7 +1131,11 @@ mod tests {
             let (out, v) = guard(s.cmd, pose, Some(&crop), 0, &[], &b, &gp);
             if matches!(v, Verdict::Stopped(_)) {
                 stops += 1;
+                run += 1;
+                hold = hold.max(run);
                 f.note_stopped();
+            } else {
+                run = 0;
             }
             pose = b.step(pose, out, DT);
             if on_wall.is_none()
@@ -1140,10 +1146,10 @@ mod tests {
                 on_wall = Some(pose);
             }
             if f.done() {
-                return (true, stops, on_wall);
+                return (true, stops, hold, on_wall);
             }
         }
-        (false, stops, on_wall)
+        (false, stops, hold, on_wall)
     }
 
     /// Scored as its inscribed circle, a box's noise swung its sides onto a corridor's walls and
@@ -1151,10 +1157,19 @@ mod tests {
     /// guard's box rules it drives the corridor with no stop.
     #[test]
     fn mppi_scores_the_box_by_the_guards_rules_and_drives_a_tight_corridor() {
-        let (arrived, stops, on_wall) = drive_box(true);
+        let (arrived, stops, _, on_wall) = drive_box(true, Limits::default());
         assert!(
             arrived && stops == 0 && on_wall.is_none(),
             "{stops} stops, {on_wall:?}"
+        );
+        let limits = Limits {
+            v_max: 0.6,
+            ..Limits::default()
+        };
+        let (arrived, stops, hold, on_wall) = drive_box(true, limits);
+        assert!(
+            arrived && on_wall.is_none() && hold <= 20 && stops == 0,
+            "v_max 0.6: {stops} stops, hold {hold}, {on_wall:?}"
         );
     }
 
