@@ -10,7 +10,7 @@ use crate::convert::{self, path_out, plan_error, snake, state_name, value_error}
 use crate::grid::{CostGrid, LogitGrid};
 use crate::navigation::{choice_of, report_dict};
 use crate::planning::SpeedZones;
-use crate::sensing::{MAX_MAP_CELLS, RangeScan};
+use crate::sensing::{RangeScan, check_cells};
 
 /// What one control tick did.
 #[pyclass(frozen, get_all, module = "nav_rs")]
@@ -82,13 +82,9 @@ pub fn room(side_m: f64, res: f64, walls: Vec<[f64; 4]>) -> PyResult<LogitGrid> 
     if !(side_m.is_finite() && res.is_finite() && res > 0.0 && side_m >= res) {
         return Err(value_error("room needs side_m >= res > 0"));
     }
-    // The grid is allocated whole: past the map cap the allocation aborts the interpreter.
-    let side = (side_m / res).ceil();
-    if side * side > MAX_MAP_CELLS as f64 {
-        return Err(value_error(format!(
-            "room of {side}x{side} cells: a map has at most {MAX_MAP_CELLS}"
-        )));
-    }
+    // A side too long for usize saturates and still trips the cap.
+    let side = (side_m / res).ceil() as usize;
+    check_cells(side, side)?;
     convert::point("room's corner", [-side_m / 2.0, -side_m / 2.0])?;
     let walls: Vec<_> = walls.into_iter().map(|[a, b, c, d]| (a, b, c, d)).collect();
     Ok(LogitGrid::wrap(sim::room(side_m, res, &walls)))

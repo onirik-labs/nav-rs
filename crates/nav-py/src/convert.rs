@@ -195,25 +195,23 @@ fn controller_in(v: &mut Value) -> Result<(), String> {
     let Some(map) = v.as_object_mut() else {
         return Ok(());
     };
-    let kind = match map.get("kind").and_then(Value::as_str) {
-        Some(k @ ("rpp" | "mppi")) => k.to_owned(),
+    const KEYS: [&str; 3] = ["kind", "follow", "mppi"];
+    let is_rpp = match map.get("kind").and_then(Value::as_str) {
+        Some(k @ ("rpp" | "mppi")) => k == "rpp",
         // Left as it is: the deserialiser names what is wrong.
         _ => return Ok(()),
     };
-    if let Some(extra) = map
-        .keys()
-        .find(|k| !["kind", "follow", "mppi"].contains(&k.as_str()))
-    {
+    if let Some(extra) = map.keys().find(|k| !KEYS.contains(&k.as_str())) {
         return Err(format!(
-            "unknown controller key {extra:?}: expected `kind`, `follow` or `mppi`"
+            "unknown controller key {extra:?}: expected one of {KEYS:?}"
         ));
     }
-    if kind == "rpp" && map.contains_key("mppi") {
+    if is_rpp && map.contains_key("mppi") {
         return Err("an `mppi` block needs `kind` \"mppi\", not \"rpp\"".into());
     }
     let follow = map.remove("follow").unwrap_or_else(|| json!({}));
     let mppi = map.remove("mppi").unwrap_or_else(|| json!({}));
-    *v = if kind == "rpp" {
+    *v = if is_rpp {
         json!({"Rpp": follow})
     } else {
         json!({"Mppi": {"follow": follow, "mppi": mppi}})

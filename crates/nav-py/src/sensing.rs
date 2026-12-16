@@ -17,6 +17,17 @@ use crate::grid::LogitGrid;
 /// per-cell scratch are allocated whole.
 pub const MAX_MAP_CELLS: usize = 25_000_000;
 
+/// Refuses a `width` x `height` grid past [`MAX_MAP_CELLS`]: a grid is allocated whole, and past
+/// the cap the allocation aborts the interpreter.
+pub(crate) fn check_cells(width: usize, height: usize) -> PyResult<()> {
+    if width.checked_mul(height).is_none_or(|n| n > MAX_MAP_CELLS) {
+        return Err(value_error(format!(
+            "{width}x{height} cells: a map has at most {MAX_MAP_CELLS}"
+        )));
+    }
+    Ok(())
+}
+
 /// The most rays a `RangeScan` may hold.
 pub const MAX_RAYS: usize = 100_000;
 
@@ -143,11 +154,7 @@ impl Mapper {
         origin: (f64, f64),
         params: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Self> {
-        if width.checked_mul(height).is_none_or(|n| n > MAX_MAP_CELLS) {
-            return Err(value_error(format!(
-                "{width}x{height} cells: a map has at most {MAX_MAP_CELLS}"
-            )));
-        }
+        check_cells(width, height)?;
         let [ox, oy] = convert::point("origin", [origin.0, origin.1])?;
         let params: MapperParams = convert::params(py, params, None)?;
         RsMapper::new(ox, oy, res, width, height, params)
