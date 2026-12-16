@@ -8,7 +8,7 @@ use numpy::ndarray::Array2;
 use numpy::{PyArray2, PyReadonlyArray2};
 use pyo3::prelude::*;
 
-use crate::convert::value_error;
+use crate::convert::{self, value_error};
 
 fn checked<T: Copy + numpy::Element>(
     data: PyReadonlyArray2<'_, T>,
@@ -25,9 +25,8 @@ fn checked<T: Copy + numpy::Element>(
             "res {res} must be a positive number of metres"
         )));
     }
-    if !(origin.0.is_finite() && origin.1.is_finite()) {
-        return Err(value_error("origin must be finite"));
-    }
+    // Bounded as a point is: cell arithmetic far past that saturates.
+    convert::point("origin", [origin.0, origin.1])?;
     Ok(Grid {
         origin_x: origin.0,
         origin_y: origin.1,

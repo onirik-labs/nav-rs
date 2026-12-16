@@ -29,18 +29,21 @@ Conventions:
 - Poses are `(x, y, theta)` in metres and radians; twists are `(v, w)`, m/s forward and rad/s
   counter-clockwise; paths are `(N, 2)` arrays.
 - Parameters are dicts through the Rust serde derives: an unknown key raises, a missing key keeps
-  its default (`default_params(name)` shows them).
+  its default (`default_params(name)` shows them). The `controller` block's reshape refuses a key
+  other than `kind`, `follow` and `mppi`, and an `mppi` block under `kind="rpp"`.
 - Non-finite poses, twists, paths, movers and keep-outs raise `ValueError` before reaching the
   stack. Grid query radii are clamped to the grid's diagonal so no scan is unbounded. Path
-  points, pose and query `(x, y)` and crop centres farther than 1e5 m from the origin (a
+  points, pose and query `(x, y)`, crop centres and grid origins farther than 1e5 m from the origin (a
   georeferenced frame must be shifted to a local origin first), crop sides over 4096 cells
-  (`crop_costmap`, a `Sim`'s `crop_cells`) and footprints that fail `validate()` raise
+  (`crop_costmap`, a `Sim`'s `crop_cells`), a `room` or `Mapper` over 25 million cells,
+  `plan(turning=False)` on a `LogitGrid` and footprints that fail `validate()` raise
   `ValueError`.
 - The MCP server: `nav_rs/mcp.py` (`serve()`, `main()`, the `nav-mcp` console script) calls the
   private `_mcp_serve`, built with nav-py's default `mcp` feature; it releases the GIL for the
   whole session. `tests/test_mcp.py` drives it over stdio.
-- `costmap`, `crop_costmap`, `plan`, `first_blocked`, `Controller.step`, `nearest_free`, `frontiers`
-  and the `Sim` steps release the GIL; do not hold Python locks across them.
+- `costmap`, `crop_costmap`, `plan`, `first_blocked`, `Controller.step`, `nearest_free`, `frontiers`,
+  the `Sim` steps and `Sim.set_goal`, `Sim.resume` and `Sim.resolve` release the GIL; do not hold
+  Python locks across them.
 - A Python policy drives the sim through `Sim.step_with((v, w))`, which guards it like any other
   twist. There is no unguarded path to the base model.
 - Times for `Navigator` and `Mission` are float seconds (`now_s`), converted to nanoseconds

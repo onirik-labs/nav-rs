@@ -152,7 +152,7 @@ pub fn snake(camel: &str) -> String {
 }
 
 /// Python spelling -> serde's, in place, everywhere in `v`.
-fn reshape_in(v: &mut Value) {
+fn reshape_in(v: &mut Value) -> Result<(), String> {
     match v {
         Value::Object(map) => {
             for (key, child) in map.iter_mut() {
@@ -164,15 +164,16 @@ fn reshape_in(v: &mut Value) {
                             *child = json!({"secs": s.trunc() as u64, "nanos": (s.fract() * 1e9).round() as u32});
                         }
                     }
-                    "controller" => controller_in(child),
+                    "controller" => controller_in(child)?,
                     _ => {}
                 }
-                reshape_in(child);
+                reshape_in(child)?;
             }
         }
-        Value::Array(a) => a.iter_mut().for_each(reshape_in),
+        Value::Array(a) => a.iter_mut().try_for_each(reshape_in)?,
         _ => {}
     }
+    Ok(())
 }
 
 fn footprint_in(v: &mut Value) {
@@ -187,18 +188,37 @@ fn footprint_in(v: &mut Value) {
     *v = json!({ tag: v.take() });
 }
 
-/// `{"kind": "rpp" | "mppi", "follow": {...}, "mppi": {...}}` -> `ControllerSpec`.
-fn controller_in(v: &mut Value) {
-    let Some(map) = v.as_object_mut() else { return };
-    let kind = map.remove("kind");
+/// `{"kind": "rpp" | "mppi", "follow": {...}, "mppi": {...}}` -> `ControllerSpec`. Any other
+/// key, or an `mppi` block under `"rpp"`, is refused: the reshaped value has no place for it,
+/// so it would be dropped unread.
+fn controller_in(v: &mut Value) -> Result<(), String> {
+    let Some(map) = v.as_object_mut() else {
+        return Ok(());
+    };
+    let kind = match map.get("kind").and_then(Value::as_str) {
+        Some(k @ ("rpp" | "mppi")) => k.to_owned(),
+        // Left as it is: the deserialiser names what is wrong.
+        _ => return Ok(()),
+    };
+    if let Some(extra) = map
+        .keys()
+        .find(|k| !["kind", "follow", "mppi"].contains(&k.as_str()))
+    {
+        return Err(format!(
+            "unknown controller key {extra:?}: expected `kind`, `follow` or `mppi`"
+        ));
+    }
+    if kind == "rpp" && map.contains_key("mppi") {
+        return Err("an `mppi` block needs `kind` \"mppi\", not \"rpp\"".into());
+    }
     let follow = map.remove("follow").unwrap_or_else(|| json!({}));
     let mppi = map.remove("mppi").unwrap_or_else(|| json!({}));
-    *v = match kind.as_ref().and_then(Value::as_str) {
-        Some("rpp") => json!({"Rpp": follow}),
-        Some("mppi") => json!({"Mppi": {"follow": follow, "mppi": mppi}}),
-        // Left as it is: the deserialiser names what is wrong.
-        _ => return,
+    *v = if kind == "rpp" {
+        json!({"Rpp": follow})
+    } else {
+        json!({"Mppi": {"follow": follow, "mppi": mppi}})
     };
+    Ok(())
 }
 
 /// serde's spelling -> Python's, in place, everywhere in `v`.
@@ -262,7 +282,7 @@ pub fn params<T: DeserializeOwned + Default>(
     if let Some(key) = key {
         v = json!({ key: v });
     }
-    reshape_in(&mut v);
+    reshape_in(&mut v).map_err(value_error)?;
     if let Some(key) = key {
         v = v[key].take();
     }

@@ -56,8 +56,9 @@ pub fn crop_costmap(
 ///
 /// On a `CostGrid` it is A* ([`TurningAStar`] unless `turning=False`: plain A*, headings
 /// ignored). On a `LogitGrid` the costmap is built from `cost` with `zones` (a `ZoneLayer`)
-/// painted in first, and a keep-out's refusals are told from an obstacle's. `plan`, `follow` and
-/// `cost` are parameter dicts; `v_max` is the base's top speed. Raises `PlanError`.
+/// painted in first, and a keep-out's refusals are told from an obstacle's; `turning=False` on a
+/// `LogitGrid` raises `ValueError`. `plan`, `follow` and `cost` are parameter dicts; `v_max` is
+/// the base's top speed. Raises `PlanError`.
 #[pyfunction]
 #[pyo3(signature = (grid, start, goal, plan=None, follow=None, v_max=0.3, turning=true, cost=None, zones=None))]
 #[allow(clippy::too_many_arguments)]
@@ -85,6 +86,11 @@ pub fn plan<'py>(
     };
     let (start, goal) = (pose2("start", start)?, pose2("goal", goal)?);
     let planned = if let Ok(logits) = grid.extract::<PyRef<'_, LogitGrid>>() {
+        if !turning {
+            return Err(value_error(
+                "`turning=False` applies to a CostGrid; a LogitGrid is planned with turns",
+            ));
+        }
         let mut planner = ZonedAStar {
             turning: turning_planner,
             cost: convert::params(py, cost, None)?,

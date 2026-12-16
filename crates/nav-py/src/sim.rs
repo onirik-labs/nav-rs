@@ -10,7 +10,7 @@ use crate::convert::{self, path_out, plan_error, snake, state_name, value_error}
 use crate::grid::{CostGrid, LogitGrid};
 use crate::navigation::{choice_of, report_dict};
 use crate::planning::SpeedZones;
-use crate::sensing::RangeScan;
+use crate::sensing::{MAX_MAP_CELLS, RangeScan};
 
 /// What one control tick did.
 #[pyclass(frozen, get_all, module = "nav_rs")]
@@ -82,6 +82,14 @@ pub fn room(side_m: f64, res: f64, walls: Vec<[f64; 4]>) -> PyResult<LogitGrid> 
     if !(side_m.is_finite() && res.is_finite() && res > 0.0 && side_m >= res) {
         return Err(value_error("room needs side_m >= res > 0"));
     }
+    // The grid is allocated whole: past the map cap the allocation aborts the interpreter.
+    let side = (side_m / res).ceil();
+    if side * side > MAX_MAP_CELLS as f64 {
+        return Err(value_error(format!(
+            "room of {side}x{side} cells: a map has at most {MAX_MAP_CELLS}"
+        )));
+    }
+    convert::point("room's corner", [-side_m / 2.0, -side_m / 2.0])?;
     let walls: Vec<_> = walls.into_iter().map(|[a, b, c, d]| (a, b, c, d)).collect();
     Ok(LogitGrid::wrap(sim::room(side_m, res, &walls)))
 }
@@ -174,8 +182,8 @@ impl Sim {
     /// raises: one the navigator recovers from (a speck on the start, the goal or the way) leaves
     /// the goal planning while the navigator asks again, and `state` says how it ends.
     fn set_goal(&mut self, py: Python<'_>, goal: [f64; 3]) -> PyResult<()> {
-        self.inner
-            .set_goal(pose2("goal", goal)?)
+        let goal = pose2("goal", goal)?;
+        py.detach(|| self.inner.set_goal(goal))
             .map_err(|e| plan_error(py, e))
     }
 
@@ -196,7 +204,8 @@ impl Sim {
     /// Carry on to a goal an operator paused, on a fresh plan. Raises `PlanError` as `set_goal`
     /// does.
     fn resume(&mut self, py: Python<'_>) -> PyResult<()> {
-        self.inner.resume().map_err(|e| plan_error(py, e))
+        py.detach(|| self.inner.resume())
+            .map_err(|e| plan_error(py, e))
     }
 
     /// In navigator mode (`params["navigator"]` set), while the state is `blocked`: why the base
@@ -211,9 +220,10 @@ impl Sim {
     /// Answer the report `seq` with `"reroute"`, `"wait"`, `"resume"` or `"abandon"`.
     /// `ValueError` for another word, an old `seq`, an option that cannot be taken, or a sim
     /// with no navigator.
-    fn resolve(&mut self, seq: u64, choice: &str) -> PyResult<()> {
+    fn resolve(&mut self, py: Python<'_>, seq: u64, choice: &str) -> PyResult<()> {
         let c = choice_of(choice)?;
-        self.inner.resolve(seq, c).map_err(value_error)
+        py.detach(|| self.inner.resolve(seq, c))
+            .map_err(value_error)
     }
 
     /// Top speeds by area, applied by the guard to every command from the next tick on; an

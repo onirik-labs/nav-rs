@@ -1,8 +1,10 @@
 """Type stubs for the extension module. Poses are `(x, y, theta)` (metres, radians, x forward,
 y left, counter-clockwise positive); twists are `(v, w)` (m/s, rad/s); paths are `(N, 2)` arrays
-or lists of `(x, y)` pairs. Parameter sets are plain dicts: see `default_params`."""
+or lists of `(x, y)` pairs. Parameter sets are plain dicts: see `default_params`. A class whose
+`__new__` returns `NoReturn` is made by the module only: calling it raises `TypeError`."""
 
-from typing import Any, Callable, Mapping, Optional, Sequence, Tuple
+import os
+from typing import Any, Callable, Mapping, NoReturn, Optional, Sequence, Tuple, Union
 
 import numpy as np
 import numpy.typing as npt
@@ -11,6 +13,7 @@ Pose = Tuple[float, float, float]
 Twist = Tuple[float, float]
 Params = Mapping[str, Any]
 Path = npt.ArrayLike
+FilePath = Union[str, os.PathLike[str]]
 
 __version__: str
 
@@ -77,6 +80,7 @@ class CostGrid:
     def __array__(self, dtype: Any = ..., copy: Optional[bool] = ...) -> npt.NDArray[Any]: ...
 
 class Step:
+    def __new__(cls) -> NoReturn: ...
     cmd: Twist
     fell_back: bool
     evaluated: int
@@ -85,11 +89,14 @@ class Step:
     turn_to: Optional[float]
 
 class Guarded:
+    def __new__(cls) -> NoReturn: ...
     cmd: Twist
     verdict: str
     reason: Optional[str]
 
 class Controller:
+    """The base of `Follower` and `Mppi`: an instance comes from one of them."""
+
     @property
     def name(self) -> str: ...
     @property
@@ -151,6 +158,7 @@ class SpeedZones:
     def limit_at(self, x: float, y: float) -> Optional[float]: ...
 
 class Frontier:
+    def __new__(cls) -> NoReturn: ...
     x: float
     y: float
     cells: int
@@ -159,6 +167,7 @@ class Frontier:
     nearest: Tuple[float, float]
 
 class Tick:
+    def __new__(cls) -> NoReturn: ...
     t_s: float
     pose: Pose
     asked: Twist
@@ -291,8 +300,8 @@ class Places:
 
     def __init__(self, places: Optional[Sequence[Mapping[str, Any]]] = ...) -> None: ...
     @staticmethod
-    def load(path: str) -> Places: ...
-    def save(self, path: str) -> None: ...
+    def load(path: FilePath) -> Places: ...
+    def save(self, path: FilePath) -> None: ...
     def names(self) -> list[str]: ...
     def find(self, name: str) -> Optional[dict[str, Any]]: ...
     def pose(self, name: str) -> Pose: ...
@@ -343,6 +352,7 @@ class Localizer:
     def status(self) -> dict[str, Any]: ...
 
 class Odometry:
+    def __new__(cls) -> NoReturn: ...
     ts_ns: int
     pose: Pose
     twist: Tuple[float, float, float]
@@ -352,6 +362,7 @@ class Odometry:
     def cov(self) -> npt.NDArray[np.float64]: ...
 
 class Integrator:
+    def __new__(cls) -> NoReturn: ...
     @staticmethod
     def diff_drive(
         wheel_radius_m: float, track_width_m: float, ticks_per_rev: int = ..., moving_min_ticks: int = ...

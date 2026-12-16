@@ -43,6 +43,22 @@ def test_every_method_the_stub_lists_exists():
             name = getattr(node, "name", None) or getattr(getattr(node, "target", None), "id", None)
             if name and not name.startswith("__"):
                 assert hasattr(runtime, name), f"{cls.name}.{name} is in the stub, not in the module"
+        # A class the module alone makes says so with `__new__ -> NoReturn`; `Controller` is
+        # left out because its subclasses inherit the stub's `__new__`.
+        sealed = any(
+            getattr(node, "name", None) == "__new__" and ast.unparse(node.returns) == "NoReturn"
+            for node in cls.body
+        )
+        if cls.name != "Controller":
+            assert sealed == (not constructible(runtime)), f"{cls.name}'s constructor in the stub"
+
+
+def constructible(cls):
+    try:
+        cls.__new__(cls)
+    except TypeError as e:
+        return "cannot create" not in str(e)
+    return True
 
 
 def test_the_package_is_typed():

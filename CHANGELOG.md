@@ -23,6 +23,11 @@ The three crates share one version; `nav-rs` is the one published to crates.io.
   raise `ValueError` for limits, follower or planner parameters, or an encoder resolution that
   `Limits::validate`, `FollowParams::validate`, `PlanOpts::validate` or `OdomConfig::validate`
   refuses.
+- Python parameter dicts: a `controller` block with a key other than `kind`, `follow` and `mppi`,
+  or an `mppi` block under `kind="rpp"`, raises `ValueError`.
+- Python `room` raises `ValueError` past 25 million cells or for a corner farther than
+  1e5 m from the origin; `LogitGrid`, `CostGrid` and `LogitGrid.from_occupancy` raise it for an
+  origin farther than 1e5 m; `plan(turning=False)` on a `LogitGrid` raises it.
 
 ### Added
 
@@ -38,6 +43,9 @@ The three crates share one version; `nav-rs` is the one published to crates.io.
 - `guard`, `guard_aimed`, `guard_zoned`, `Mux::tick`, `Follower::step`, `Controller::step`,
   `Navigator::tick` and `Mission::tick` are `#[must_use]`: a dropped command or verdict is a
   warning.
+- Python `Sim.set_goal`, `Sim.resume` and `Sim.resolve` release the GIL while they plan.
+- The Python stub types `Places.load` and `Places.save` paths as `str` or `os.PathLike[str]`,
+  and gives the classes the module alone makes a `__new__` that returns `NoReturn`.
 
 ### Fixed
 

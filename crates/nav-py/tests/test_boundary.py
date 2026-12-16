@@ -118,6 +118,8 @@ def test_a_footprint_the_checks_cannot_use_is_refused(cost):
 CROSSED = {"lookahead_min_m": 1.0, "lookahead_max_m": 0.5}
 START, GOAL = (-2.0, 0.0, 0.0), (2.0, 0.0, 0.0)
 KIWI_ANGLES = [0.0, 2.0944, 4.18879]
+RPP_TYPO = {"kind": "rpp", "folow": {}}
+RPP_MPPI = {"kind": "rpp", "mppi": {}}
 
 
 @pytest.mark.parametrize(
@@ -131,9 +133,16 @@ KIWI_ANGLES = [0.0, 2.0944, 4.18879]
         (lambda crop, cost: nav_rs.plan(cost, START, GOAL, follow=CROSSED), "lookahead_min_m"),
         (lambda crop, cost: nav_rs.Integrator.diff_drive(0.05, 0.3, ticks_per_rev=0), "ticks_per_rev"),
         (lambda crop, cost: nav_rs.Integrator.kiwi3(0.03, 0.1, KIWI_ANGLES, ticks_per_rev=0), "ticks_per_rev"),
+        (lambda crop, cost: nav_rs.Sim(nav_rs.room(6.0, 0.05), START, {"controller": RPP_TYPO}), "folow"),
+        (lambda crop, cost: nav_rs.Sim(nav_rs.room(6.0, 0.05), START, {"controller": RPP_MPPI}), "mppi"),
+        # 1e7 x 1e7 cells: allocated whole, it would abort the interpreter.
+        (lambda crop, cost: nav_rs.room(1e4, 1e-3), "cells"),
+        (lambda crop, cost: nav_rs.plan(nav_rs.room(6.0, 0.05), START, GOAL, turning=False), "turning"),
+        (lambda crop, cost: nav_rs.LogitGrid(np.zeros((2, 2), np.int8), 0.05, (2e5, 0.0)), "within"),
+        (lambda crop, cost: nav_rs.room(4e5, 100.0), "within"),
     ],
 )
-def test_a_parameter_set_its_validate_refuses_raises(open_crop, cost, call, field):
+def test_a_parameter_set_or_grid_the_bindings_refuse_raises(open_crop, cost, call, field):
     with pytest.raises(ValueError, match=field):
         call(open_crop, cost)
 
