@@ -133,22 +133,8 @@ impl RefusalReason {
             Self::InKeepout => "in_keepout".into(),
             Self::InZone { .. } => "in_zone".into(),
             Self::TooFar { .. } => "too_far".into(),
-            Self::Plan(e) => format!("plan_{}", plan_error_name(*e)),
+            Self::Plan(e) => format!("plan_{}", e.name()),
         }
-    }
-}
-
-fn plan_error_name(e: PlanError) -> &'static str {
-    match e {
-        PlanError::StartOffGrid => "start_off_grid",
-        PlanError::GoalOffGrid => "goal_off_grid",
-        PlanError::StartInLethal => "start_in_lethal",
-        PlanError::GoalInLethal => "goal_in_lethal",
-        PlanError::NoPath => "no_path",
-        PlanError::TurnBlocked => "turn_blocked",
-        PlanError::GoalInKeepout => "goal_in_keepout",
-        PlanError::StartInKeepout => "start_in_keepout",
-        PlanError::RouteBlockedByKeepout => "route_blocked_by_keepout",
     }
 }
 
@@ -183,7 +169,7 @@ impl fmt::Display for GoalRefusal {
             RefusalReason::TooFar { distance_m } => {
                 write!(f, "the goal is too far: {distance_m:.2} m from the base")?
             }
-            RefusalReason::Plan(e) => write!(f, "the planner refused it: {}", plan_error_name(e))?,
+            RefusalReason::Plan(e) => write!(f, "the planner refused it: {}", e.name())?,
         }
         if let Some((x, y)) = self.nearest_free {
             write!(f, "; nearest free spot ({x:.2}, {y:.2})")?;

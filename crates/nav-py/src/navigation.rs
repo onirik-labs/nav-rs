@@ -352,7 +352,7 @@ fn goal_refusal(py: Python<'_>, r: &goals::GoalRefusal) -> PyResult<PyErr> {
         RefusalReason::TooFar { distance_m } => detail.set_item("distance_m", distance_m)?,
         RefusalReason::Plan(e) => {
             detail.set_item("code", e as u8)?;
-            detail.set_item("name", snake(&format!("{e:?}")))?;
+            detail.set_item("name", e.name())?;
         }
         _ => {}
     }

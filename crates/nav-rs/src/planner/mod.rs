@@ -68,6 +68,22 @@ impl PlanError {
         })
     }
 
+    /// The variant's snake_case name, e.g. `no_path`: the spelling goal refusals
+    /// (`plan_no_path`) and the Python bindings give it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::StartOffGrid => "start_off_grid",
+            Self::GoalOffGrid => "goal_off_grid",
+            Self::StartInLethal => "start_in_lethal",
+            Self::GoalInLethal => "goal_in_lethal",
+            Self::NoPath => "no_path",
+            Self::TurnBlocked => "turn_blocked",
+            Self::GoalInKeepout => "goal_in_keepout",
+            Self::StartInKeepout => "start_in_keepout",
+            Self::RouteBlockedByKeepout => "route_blocked_by_keepout",
+        }
+    }
+
     /// A keep-out zone, not an obstacle, refused the plan.
     pub fn is_keepout(self) -> bool {
         matches!(
