@@ -47,6 +47,7 @@ pub mod sim;
 pub mod state;
 pub mod zones;
 
+mod check;
 mod grid;
 mod pose;
 

@@ -9,6 +9,7 @@
 //!
 //! A command that cannot be swept stops the base: see [`StopReason::Unsweepable`].
 
+use crate::check::{non_negative, positive};
 use crate::costmap::{
     Circle, INSCRIBED, MAX_NON_INSCRIBED, UnknownPolicy, centre_blocked, nearest_lethal_m,
 };
@@ -73,15 +74,8 @@ impl GuardParams {
     /// Refuse a set the guard cannot sweep with. The guard checks it on every command too: a
     /// command judged with a set this refuses stops the base ([`StopReason::Unsweepable`]).
     pub fn validate(&self) -> Result<(), String> {
-        if !(self.sample_s.is_finite() && self.sample_s > 0.0) {
-            return Err(format!("sample_s {} must be finite and > 0", self.sample_s));
-        }
-        if !(self.extra_horizon_s.is_finite() && self.extra_horizon_s >= 0.0) {
-            return Err(format!(
-                "extra_horizon_s {} must be finite and >= 0",
-                self.extra_horizon_s
-            ));
-        }
+        positive(&[("sample_s", self.sample_s)])?;
+        non_negative(&[("extra_horizon_s", self.extra_horizon_s)])?;
         if !(0.0..=1.0).contains(&self.slow_min_frac) {
             return Err(format!(
                 "slow_min_frac {} must be in 0..=1",
