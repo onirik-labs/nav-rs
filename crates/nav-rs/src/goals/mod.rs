@@ -6,6 +6,7 @@
 
 use std::fmt;
 
+use crate::check::{non_negative, positive};
 use crate::costmap::Circle;
 use crate::explore::{known_free, occupied_within};
 use crate::footprint::Footprint;
@@ -47,24 +48,13 @@ impl Default for GoalCheck {
 impl GoalCheck {
     /// Refuse a set the check cannot use.
     pub fn validate(&self) -> Result<(), String> {
-        if let Some(m) = self.max_goal_m
-            && !(m.is_finite() && m > 0.0)
-        {
-            return Err(format!("max_goal_m {m} must be finite and > 0"));
+        if let Some(m) = self.max_goal_m {
+            positive(&[("max_goal_m", m)])?;
         }
-        if !(self.hint_reach_m.is_finite() && self.hint_reach_m >= 0.0) {
-            return Err(format!(
-                "hint_reach_m {} must be finite and >= 0",
-                self.hint_reach_m
-            ));
-        }
-        if !(self.max_age_s.is_finite() && self.max_age_s >= 0.0) {
-            return Err(format!(
-                "max_age_s {} must be finite and >= 0",
-                self.max_age_s
-            ));
-        }
-        Ok(())
+        non_negative(&[
+            ("hint_reach_m", self.hint_reach_m),
+            ("max_age_s", self.max_age_s),
+        ])
     }
 }
 

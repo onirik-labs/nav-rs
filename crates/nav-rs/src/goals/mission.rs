@@ -5,6 +5,7 @@
 //! dwelt at before the next.
 
 use crate::Pose2;
+use crate::check::positive;
 use crate::state::{AbortReason, NavState};
 
 /// What happens when a leg fails with no tries left.
@@ -46,13 +47,7 @@ impl Default for MissionParams {
 impl MissionParams {
     /// Refuse a set the mission cannot run.
     pub fn validate(&self) -> Result<(), String> {
-        if !(self.leg_timeout_s.is_finite() && self.leg_timeout_s > 0.0) {
-            return Err(format!(
-                "leg_timeout_s {} must be finite and > 0",
-                self.leg_timeout_s
-            ));
-        }
-        Ok(())
+        positive(&[("leg_timeout_s", self.leg_timeout_s)])
     }
 }
 
