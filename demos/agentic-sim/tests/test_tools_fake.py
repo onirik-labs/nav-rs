@@ -13,7 +13,7 @@ from conftest import FAKE_START, fake_session
 
 from agentic_sim import log as logmod, script, tools
 from agentic_sim.robots import lowlevel as ll
-from agentic_sim.simloop import HealthAbort
+from agentic_sim.simloop import HealthAbort, Session
 from agentic_sim.tools import Toolbox
 
 
@@ -100,7 +100,8 @@ def test_places_mission_and_zone(tmp_path):
             break
     assert out["stopped_because"] == "mission_done"
     assert limited > 0
-    assert j(tb.call("mission_status"))["phase"] == "done"
+    ms = j(tb.call("mission_status"))
+    assert (ms["phase"], ms["leg"]) == ("done", None), ms  # as the stack's: no leg once done
 
 
 def test_a_sweep_that_turns_the_base_waits_for_the_mission(tmp_path):
@@ -188,6 +189,8 @@ def test_settle_ends_on_a_step_that_runs_no_time(tmp_path):
         tb, s = box(tmp_path / case)
         if case == "cap":
             s.cfg.max_sim_s = s.t + 3.0
+            # A session built without a config gets its own: a cap set on one never reaches another.
+            assert Session(s.phys, s.nav, s.spec).cfg is not Session(s.phys, s.nav, s.spec).cfg
         steps = []
         call = tb.call
 
@@ -387,10 +390,18 @@ def test_a_twist_the_guard_did_not_give_aborts_the_tick(tmp_path):
 def test_move_straight_goes_back_and_refuses_while_a_goal_is_held(tmp_path):
     tb, s = box(tmp_path)
     y0 = s.nav.est
+    h = 0.6  # a slow zone round the start: backing up is capped as driving forward is
+    assert tb.call("speed_zones_set", {"zones": [{"polygon": [[y0[0] - h, y0[1] - h], [y0[0] + h, y0[1] - h],
+                                                              [y0[0] + h, y0[1] + h], [y0[0] - h, y0[1] + h]],
+                                                  "v_max": 0.1}]}).ok
     out = j(tb.call("move_straight", {"distance_m": -0.3}))
     assert out["done"] and out["moved_m"] == pytest.approx(-0.3, abs=0.05)
+    assert s.counters["verdicts"].get("limited", 0) > 0, s.counters
     x1, y1, _ = s.nav.est
     assert math.hypot(x1 - y0[0], y1 - y0[1]) == pytest.approx(0.3, abs=0.05)
+    out = j(tb.call("move_straight", {"distance_m": -1.0}))  # backing into the wall 0.7 m behind
+    assert out["stopped_because"] == "held" and not out["done"], out
+    assert s.counters["contacts"] == 0, s.counters
     assert not tb.call("move_straight", {"distance_m": 5.0}).ok
     assert not tb.call("move_straight", {"distance_m": 0.01}).ok
     assert tb.call("nav_goto_pose", {"x": -1.0, "y": -2.0}).ok

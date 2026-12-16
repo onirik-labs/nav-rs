@@ -53,7 +53,6 @@ REQUIREMENTS: dict[str, tuple[str, ...]] = {
     "speed_zones": ("SpeedZones",),
     "localizer": ("Localizer",),
     "mapper": ("Mapper", "RangeScan"),
-    "rollouts": ("rollouts",),
     "turn_in_place": ("guard",),
 }
 # The capabilities the demo cannot run without (it is about them: no fallback).
@@ -107,12 +106,19 @@ def between(a: Sequence[float], b: Sequence[float]) -> tuple[float, float, float
     return nav_rs.between(tuple(a), tuple(b))
 
 
-def inverse(a: Sequence[float]) -> tuple[float, float, float]:
-    return nav_rs.inverse(tuple(a))
-
-
 def wrap(a: float) -> float:
     return (a + math.pi) % (2.0 * math.pi) - math.pi
+
+
+def in_polygon(poly: Sequence[Sequence[float]], x: float, y: float) -> bool:
+    """Whether `(x, y)` is inside `poly` (even-odd crossings of a ray toward +x)."""
+    inside = False
+    n = len(poly)
+    for i in range(n):
+        (x0, y0), (x1, y1) = poly[i], poly[(i + 1) % n]
+        if (y0 > y) != (y1 > y) and x < x0 + (y - y0) * (x1 - x0) / (y1 - y0):
+            inside = not inside
+    return inside
 
 
 def footprint_radius(fp: dict[str, float]) -> float:
@@ -296,9 +302,6 @@ class NavLink:
         if self._map_cache is None or self._map_cache[0] != self.map_rev:
             self._map_cache = (self.map_rev, self.mapper.map)
         return self._map_cache[1]
-
-    def map_array(self) -> np.ndarray:
-        return np.asarray(self.map().data)
 
     def plan_grid(self):
         """The live map with the keep-out discs painted in as walls: what plans and goal checks
@@ -753,9 +756,6 @@ class NavLink:
             "path": path,
             "path_left_m": path_left(self.est, path),
         }
-
-    def path(self) -> np.ndarray:
-        return np.asarray(self.nav.path)
 
     def path_revision(self) -> int:
         return int(self.nav.path_revision)

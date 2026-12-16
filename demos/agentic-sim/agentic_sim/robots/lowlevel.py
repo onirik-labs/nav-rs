@@ -11,7 +11,6 @@
 
 from __future__ import annotations
 
-import math
 from dataclasses import dataclass
 
 
@@ -99,7 +98,3 @@ def leg_pd(q_star: float, q: float, qdot: float, kp: float, kd: float, bias: flo
 def wheel_torque(w_star: float, w_meas: float, kv: float, limit: float) -> float:
     """A wheel speed loop on a torque motor: `kv (w* - w)`, clipped to `+-limit`."""
     return clamp(kv * (w_star - w_meas), -limit, limit)
-
-
-def wrap(a: float) -> float:
-    return (a + math.pi) % (2.0 * math.pi) - math.pi

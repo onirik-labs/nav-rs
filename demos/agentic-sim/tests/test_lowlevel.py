@@ -4,6 +4,7 @@ import math
 
 import pytest
 
+from agentic_sim.navlink import wrap
 from agentic_sim.robots import lowlevel as ll
 from agentic_sim.robots.go2w import Go2w, Go2wParams, spec_of
 
@@ -57,7 +58,7 @@ def test_skid_and_pd_and_torque_clips():
     assert l == pytest.approx(r) == pytest.approx(0.3 / 0.09)
     assert ll.leg_pd(1.0, 0.0, 0.0, 80.0, 4.0, 0.0, -20.0, 20.0) == 20.0
     assert ll.wheel_torque(10.0, 0.0, 1.5, 3.0) == 3.0
-    assert ll.wrap(3 * math.pi) == pytest.approx(math.pi) or ll.wrap(3 * math.pi) == pytest.approx(-math.pi)
+    assert abs(wrap(3 * math.pi)) == pytest.approx(math.pi)  # the demo's one wrap, in navlink
 
 
 def test_go2w_stance_puts_the_wheel_under_the_hip():

@@ -24,7 +24,7 @@ import numpy as np
 
 from . import scrub
 from .log import MAP_READERS as _MAP_READERS
-from .navlink import Refused, wrap
+from .navlink import Refused, in_polygon, wrap
 from .simloop import HealthAbort
 
 MAX_STEP_S = 30.0
@@ -148,7 +148,7 @@ def map_text(data: np.ndarray, res: float, origin, robot, radius: float, goal=No
                 b = None
             if b is not None:
                 counts[b] += 1
-            if zones and rows[r][c] == "." and any(_inside(z, bx + BLOCK_M / 2, by + BLOCK_M / 2) for z in zones):
+            if zones and rows[r][c] == "." and any(in_polygon(z, bx + BLOCK_M / 2, by + BLOCK_M / 2) for z in zones):
                 rows[r][c] = "~"
 
     def put(x: float, y: float, ch: str) -> None:
@@ -172,15 +172,6 @@ def map_text(data: np.ndarray, res: float, origin, robot, radius: float, goal=No
             f"{BLOCK_M} m, +x right, +y up; robot ({robot[0]:.2f}, {robot[1]:.2f}) yaw "
             f"{math.degrees(robot[2]):.0f} deg; blocks: {counts[0]} occupied, {counts[1]} unknown, {counts[2]} free")
     return head + "\n" + "\n".join("".join(r) for r in rows)
-
-
-def _inside(poly, x: float, y: float) -> bool:
-    inside = False
-    for i in range(len(poly)):
-        (ax, ay), (bx, by) = poly[i], poly[(i + 1) % len(poly)]
-        if (ay > y) != (by > y) and x < ax + (y - ay) * (bx - ax) / (by - ay):
-            inside = not inside
-    return inside
 
 
 def jpeg(rgb: np.ndarray, quality: int = 80) -> bytes:

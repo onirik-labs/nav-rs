@@ -18,7 +18,6 @@ import json
 import os
 import signal
 import sys
-import threading
 from pathlib import Path
 from typing import Any, Optional
 
@@ -56,8 +55,8 @@ def serve(toolbox: Toolbox, name: str = "sim") -> None:  # pragma: no cover - ne
     from mcp.server.lowlevel import Server
     from mcp.server.stdio import stdio_server
 
-    lock = threading.Lock()
     # MuJoCo's EGL context is thread-local, so every tool call must run on the same worker thread.
+    # The one worker also runs the calls one at a time, so the toolbox needs no lock of its own.
     pool = concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix="sim-tool")
     tools_list = [
         types.Tool(name=s.name, description=s.description, inputSchema=tool_schema(s))
@@ -69,8 +68,7 @@ def serve(toolbox: Toolbox, name: str = "sim") -> None:  # pragma: no cover - ne
 
     async def on_call_tool(ctx: Any, params: types.CallToolRequestParams) -> types.CallToolResult:
         def run() -> Reply:
-            with lock:
-                return toolbox.call(params.name, params.arguments or {})
+            return toolbox.call(params.name, params.arguments or {})
 
         try:
             reply = await asyncio.get_running_loop().run_in_executor(pool, run)

@@ -31,7 +31,6 @@ REQUIRED: dict[str, tuple[str, ...]] = {
     "map": ("rev", "t", "w", "h", "res", "origin", "data"),
     "zones": ("rev", "t", "speed", "keepouts"),
     "places": ("t", "places"),
-    "rollouts": ("i", "t", "rollouts", "best"),
     "tool": ("seq", "t0", "t1", "name", "args", "ok", "reply", "image"),
     "event": ("t", "kind", "data"),
     "narrate": ("t", "seq", "text"),

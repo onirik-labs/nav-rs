@@ -1,19 +1,17 @@
-"""Stand-ins for the tests: `FakePhysics` (a kinematic unicycle on a ground-truth grid),
-`FakeNav` (the `NavLink` surface with no nav_rs underneath) and `FakeSplat` (a depth-graded
-picture). numpy only.
+"""Stand-ins for the tests: `FakePhysics` (a kinematic unicycle on a ground-truth grid) and
+`FakeNav` (the `NavLink` surface with no nav_rs underneath). numpy only.
 """
 
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
 from types import SimpleNamespace
 from typing import Any, Optional, Sequence
 
 import numpy as np
 
 from . import sensors
-from .navlink import Refused, TickOut, paint_discs, path_left, wrap
+from .navlink import Refused, TickOut, in_polygon, paint_discs, path_left, wrap
 
 # The states that hold a goal, as the stack's `Navigator.holds_goal` counts them.
 GOAL_HELD = ("planning", "following", "blocked", "acting", "paused_teleop")
@@ -119,16 +117,6 @@ class FakePhysics:
         return self.pan, self.tilt
 
 
-def _poly_contains(poly: Sequence[Sequence[float]], x: float, y: float) -> bool:
-    inside = False
-    n = len(poly)
-    for i in range(n):
-        (x0, y0), (x1, y1) = poly[i], poly[(i + 1) % n]
-        if (y0 > y) != (y1 > y) and x < x0 + (y - y0) * (x1 - x0) / (y1 - y0):
-            inside = not inside
-    return inside
-
-
 class FakeNav:
     """The `NavLink` surface over a fully known ground-truth grid, with no nav_rs: straight-line
     paths, a disc guard against occupied cells, speed zones, a blocked report after a held stop,
@@ -169,9 +157,6 @@ class FakeNav:
     # map
     def map(self):
         return self.grid
-
-    def map_array(self) -> np.ndarray:
-        return self.grid.data
 
     def known_cells(self) -> int:
         return int(np.count_nonzero(self.grid.data != self.UNKNOWN))
@@ -223,12 +208,13 @@ class FakeNav:
         ahead = (x + cmd[0] * 0.5 * math.cos(th), y + cmd[0] * 0.5 * math.sin(th))
         cap = None
         for z in self.speed_list:
-            if _poly_contains(z["polygon"], x, y):
+            if in_polygon(z["polygon"], x, y):
                 cap = z["v_max"] if cap is None else min(cap, z["v_max"])
-        if cmd[0] > 0 and self._occupied_at(*ahead, self.clearance):
+        # `ahead` lies behind when backing up: a reverse into a wall is held as a forward one is.
+        if cmd[0] != 0.0 and self._occupied_at(*ahead, self.clearance):
             cmd, verdict, reason = (0.0, 0.0), "stopped", "collision"
-        elif cap is not None and cmd[0] > cap:
-            cmd, verdict = (cap, cmd[1]), "limited"
+        elif cap is not None and abs(cmd[0]) > cap:
+            cmd, verdict = (math.copysign(cap, cmd[0]), cmd[1]), "limited"
         if self.state == "following" and verdict == "stopped":
             self._stopped_s += 0.05
             if self._stopped_s >= 1.0:
@@ -347,9 +333,6 @@ class FakeNav:
                 "cause": None if self._report is None else self._report["cause"], "goal": self.goal,
                 "path": self._path, "path_left_m": path_left(self.est, self._path)}
 
-    def path(self) -> np.ndarray:
-        return self._path
-
     def path_revision(self) -> int:
         return self._rev
 
@@ -429,6 +412,10 @@ class FakeNav:
             else:
                 self._phase = "driving"
                 self.send_goal(self._legs[self._leg]["goal"], t)
+        return self._phase_dict()
+
+    def _phase_dict(self) -> dict[str, Any]:
+        # As the stack's `Mission.phase`: a leg only while driving, dwelling or failed on one.
         return {"phase": self._phase, "leg": self._leg if self._phase in ("driving", "dwelling", "failed") else None}
 
     def mission_cancel(self) -> None:
@@ -442,7 +429,7 @@ class FakeNav:
     def mission_status(self) -> dict[str, Any]:
         if self.mission is None:
             return {"phase": "none", "leg": None, "records": []}
-        return {"phase": self._phase, "leg": self._leg, "records": list(self._records)}
+        return {**self._phase_dict(), "records": list(self._records)}
 
     # zones
     def set_speed_zones(self, zones) -> int:
@@ -453,23 +440,6 @@ class FakeNav:
     def set_keepouts(self, circles) -> None:
         self.keepouts = [tuple(map(float, c)) for c in circles]
         self.zone_rev += 1
-
-
-@dataclass
-class FakeSplat:
-    """A splat stand-in: a vertical gradient picture, a depth that grows toward the top, full
-    alpha. Deterministic."""
-
-    width: int = 64
-    height: int = 36
-
-    def render(self, view: Any = None):
-        h, w = self.height, self.width
-        ramp = np.linspace(0.2, 0.8, h)[:, None, None]
-        rgb = np.broadcast_to(ramp, (h, w, 3)).astype(np.float32).copy()
-        depth = np.linspace(8.0, 1.0, h)[:, None].repeat(w, 1).astype(np.float32)
-        alpha = np.ones((h, w), dtype=np.float32)
-        return rgb, depth, alpha
 
 
 def room_logits(side: float = 6.0, res: float = 0.05, boxes: Sequence[Sequence[float]] = (),
@@ -487,4 +457,4 @@ def room_logits(side: float = 6.0, res: float = 0.05, boxes: Sequence[Sequence[f
     return d, origin
 
 
-__all__ = ["FakePhysics", "FakeNav", "FakeSplat", "room_logits", "paint_discs"]
+__all__ = ["FakePhysics", "FakeNav", "room_logits", "paint_discs"]

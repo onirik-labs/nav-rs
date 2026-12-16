@@ -97,8 +97,10 @@ class HealthAbort(RuntimeError):
 class Session:
     """See the module docstring."""
 
-    def __init__(self, physics: Physics, nav: Any, spec: RobotSpec, cfg: SessionConfig = SessionConfig(),
+    def __init__(self, physics: Physics, nav: Any, spec: RobotSpec, cfg: Optional[SessionConfig] = None,
                  seed: int = 7, log: Any = None, events: Any = None, odometry: Any = None):
+        # A fresh config per session: a shared default would carry one session's edits into the next.
+        cfg = SessionConfig() if cfg is None else cfg
         self.phys = physics
         self.nav = nav
         self.spec = spec
