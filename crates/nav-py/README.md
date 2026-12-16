@@ -72,9 +72,14 @@ the base arrives.
 - Grids are numpy arrays of shape `(height, width)`, indexed `data[iy, ix]`, row 0 the lowest y,
   with a resolution in metres per cell and the origin of cell `(0, 0)`'s lower-left corner.
 - A path is an array of shape (N, 2).
-- Non-finite input (a NaN or infinite pose, twist, resolution or keep-out) raises `ValueError`.
+- `ValueError` is raised for non-finite input (a NaN or infinite pose, twist, resolution or
+  keep-out); limits, follower, planner or odometry parameters their `validate` refuses; a `room`
+  or a `Mapper` past 25,000,000 cells; a grid or `Mapper` origin more than 1e5 m from zero on
+  either axis; a `Localizer.update` window with no extent (`xy` or `yaw` not above zero); and
+  `plan(turning=False)` on a `LogitGrid`.
 - Parameters are plain dicts. A missing key keeps its default; an unknown key raises
-  `ValueError`, so a misspelt key cannot be silently ignored.
+  `ValueError`, so a misspelt key cannot be silently ignored. A `controller` block takes only
+  `kind`, `follow` and `mppi`, and an `mppi` block under `kind="rpp"` raises `ValueError`.
 - A goal the planner refuses raises `PlanError`: `str(e)` is the reason (`no_path`, for one),
   and the error carries its `code` and whether it is `recoverable` or caused by a `keepout`.
 - `check_goal` raises `GoalRefusal`: `str(e)` is the sentence, `e.reason` the name (`occupied`,

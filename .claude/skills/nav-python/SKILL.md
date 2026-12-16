@@ -33,11 +33,11 @@ Conventions:
   other than `kind`, `follow` and `mppi`, and an `mppi` block under `kind="rpp"`.
 - Non-finite poses, twists, paths, movers and keep-outs raise `ValueError` before reaching the
   stack. Grid query radii are clamped to the grid's diagonal so no scan is unbounded. Path
-  points, pose and query `(x, y)`, crop centres and grid origins farther than 1e5 m from the origin (a
-  georeferenced frame must be shifted to a local origin first), crop sides over 4096 cells
-  (`crop_costmap`, a `Sim`'s `crop_cells`), a `room` or `Mapper` over 25 million cells,
-  `plan(turning=False)` on a `LogitGrid` and footprints that fail `validate()` raise
-  `ValueError`.
+  points, pose and query `(x, y)`, crop centres, grid origins and `Mapper` origins farther than
+  1e5 m from the origin (a georeferenced frame must be shifted to a local origin first), crop
+  sides over 4096 cells (`crop_costmap`, a `Sim`'s `crop_cells`), a `room` or `Mapper` over 25
+  million cells, `plan(turning=False)` on a `LogitGrid` and footprints that fail `validate()`
+  raise `ValueError`.
 - The MCP server: `nav_rs/mcp.py` (`serve()`, `main()`, the `nav-mcp` console script) calls the
   private `_mcp_serve`, built with nav-py's default `mcp` feature; it releases the GIL for the
   whole session. `tests/test_mcp.py` drives it over stdio.

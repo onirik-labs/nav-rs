@@ -111,13 +111,19 @@ against a costmap crop:
 
 - the crop's age: missing is `StopReason::NoCostmap`, too old is `StopReason::StaleCostmap`;
 - the outline swept along the command until the base can stop, plus a margin: an obstacle on it
-  is `StopReason::Collision`, high cost on it slows the base;
+  is `StopReason::Collision`, high cost on it slows the base. A box is also judged between
+  samples wherever an occupied cell is in reach, so no point of its outline moves more than a
+  quarter cell between two judged poses. Where that takes more than 32 poses a sample, a box in
+  contact with a cell is slowed on the same arc until 32 do (`Verdict::Slowed`); any other box
+  is judged at 32 poses with its outline grown by the rest of the step;
 - a turn in place whose corners would swing into an occupied cell: `StopReason::TurnBlocked`;
 - keep-out discs round people: `StopReason::Keepout`;
 - speed zones (`guard_zoned`): a command whose sweep enters a zone has its forward speed held
   to the zone's top speed, `w` scaled with it so the arc keeps its curvature, before the sweep
   is judged; a turn in place is not limited;
-- input it cannot sweep (a NaN or infinite twist or pose, a sweep too long to sample):
+- input it cannot sweep (a NaN or infinite twist or pose, a sweep too long to sample, a
+  negative or NaN stop time from acceleration limits that are not positive, a keep-out that is
+  not finite or has no positive radius, a `GuardParams` set `validate` refuses):
   `StopReason::Unsweepable`.
 
 It returns the twist to send and a `Verdict`: `Admit`, `Slowed`, `Limited` (held to a zone's

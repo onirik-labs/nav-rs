@@ -517,7 +517,8 @@ impl Server {
         description = "Set the keep-out discs, replacing any set before (empty clears). They are \
                        occupied floor to the planner and the guard, and no clearing round the \
                        base lifts them; the simulated range sensor does not see them. A goal in \
-                       progress is planned again once its path is blocked."
+                       progress is planned again once its path is blocked. At most 32 discs; a \
+                       longer list is refused."
     )]
     fn set_keepouts(&self, Parameters(p): Parameters<KeepoutParams>) -> Result<String, String> {
         // Refused here, whatever the backend, before the backend is held.
