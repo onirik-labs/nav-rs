@@ -169,27 +169,6 @@ impl Footprint {
         self.held(cells, x, y, theta, grow).next().is_some()
     }
 
-    /// How far `cell`'s centre is outside the outline at `(x, y, theta)` (a box: the most it is
-    /// past one side, never more than its distance); 0 or less when inside. The least `grow` at
-    /// which [`Footprint::held`] takes it.
-    pub(crate) fn gap(&self, &(_, px, py): &Cell, x: f64, y: f64, theta: f64) -> f64 {
-        let (s, c) = theta.sin_cos();
-        let (dx, dy) = (px - x, py - y);
-        let (lx, ly) = (c * dx + s * dy, -s * dx + c * dy);
-        match *self {
-            Footprint::Circle { radius_m } => lx.hypot(ly) - radius_m,
-            Footprint::Rect {
-                x_min_m,
-                x_max_m,
-                y_min_m,
-                y_max_m,
-            } => (x_min_m - lx)
-                .max(lx - x_max_m)
-                .max(y_min_m - ly)
-                .max(ly - y_max_m),
-        }
-    }
-
     /// The first [`LETHAL`] (occupied) cell of `cost` whose centre is inside the outline at
     /// `(x, y, theta)`. Never-observed cells are not obstacles here: under `Forbid` they stop the
     /// CENTRE only (their own cost), or a ring the sensors never saw beside the base would hold
@@ -299,6 +278,7 @@ impl Footprint {
     /// What the base at `(x, y, theta)` is already on: see [`Footprint::keeps_off`].
     pub fn pressed(&self, cost: &Grid<u8>, x: f64, y: f64, theta: f64) -> Pressed {
         let cells = self.sided_hits(cost, x, y, theta);
+        debug_assert!(cells.windows(2).all(|w| w[0].0 < w[1].0), "index order");
         let mut band_m = [0.0f64; 2];
         // A contact a slide may follow: at least CONTACT_RUN cells nearest the left (or right)
         // side, adjacent along it, and no deeper than the padding plus a cell. A lone speck, or a
@@ -381,7 +361,12 @@ impl Footprint {
         sliding: bool,
         (i, d, sides): (usize, f64, Option<[f64; 4]>),
     ) -> bool {
-        let start = pressed.cells.iter().find(|s| s.0 == i);
+        // `pressed.cells` is in index order (`hits` reads row by row): one lookup per cell.
+        let start = pressed
+            .cells
+            .binary_search_by_key(&i, |s| s.0)
+            .ok()
+            .map(|k| &pressed.cells[k]);
         // Past the left or right side a cell under the box may not deepen, even while its depth
         // to the nearest side shrinks (a rear corner cell on an arc closes on the wall).
         let no_deeper_past_bands = |s: &(usize, f64, Option<[f64; 4]>)| match (sides, s.2) {
@@ -434,7 +419,8 @@ const CONTACT_STEP_CELLS: f64 = 1.5;
 const SLIDE_YAW_EPS_RAD: f64 = 1e-3;
 
 /// The cells a base is already on where a motion starts, and how deep a contact run under its
-/// right and left sides reaches (0 none). Built by [`Footprint::pressed`].
+/// right and left sides reaches (0 none). Built by [`Footprint::pressed`]; its cells are in index
+/// order.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Pressed {
     cells: Vec<(usize, f64, Option<[f64; 4]>)>,
