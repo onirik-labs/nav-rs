@@ -169,6 +169,27 @@ impl Footprint {
         self.held(cells, x, y, theta, grow).next().is_some()
     }
 
+    /// How far `cell`'s centre is outside the outline at `(x, y, theta)` (a box: the most it is
+    /// past one side, never more than its distance); 0 or less when inside. The least `grow` at
+    /// which [`Footprint::held`] takes it.
+    pub(crate) fn gap(&self, &(_, px, py): &Cell, x: f64, y: f64, theta: f64) -> f64 {
+        let (s, c) = theta.sin_cos();
+        let (dx, dy) = (px - x, py - y);
+        let (lx, ly) = (c * dx + s * dy, -s * dx + c * dy);
+        match *self {
+            Footprint::Circle { radius_m } => lx.hypot(ly) - radius_m,
+            Footprint::Rect {
+                x_min_m,
+                x_max_m,
+                y_min_m,
+                y_max_m,
+            } => (x_min_m - lx)
+                .max(lx - x_max_m)
+                .max(y_min_m - ly)
+                .max(ly - y_max_m),
+        }
+    }
+
     /// The first [`LETHAL`] (occupied) cell of `cost` whose centre is inside the outline at
     /// `(x, y, theta)`. Never-observed cells are not obstacles here: under `Forbid` they stop the
     /// CENTRE only (their own cost), or a ring the sensors never saw beside the base would hold
