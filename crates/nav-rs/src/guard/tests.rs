@@ -1169,71 +1169,43 @@ fn free_crop() -> Grid<u8> {
 
 const STOPPED: (DiffTwist, Verdict) = (DiffTwist::ZERO, Verdict::Stopped(StopReason::Unsweepable));
 
+/// A twist no sweep can follow (not finite, or so fast its travel is not), and a sample period
+/// so long a box's travel in it is infinite: stopped before the base is stepped once.
 #[test]
-fn a_twist_that_is_not_finite_is_stopped() {
+fn a_twist_or_sample_the_sweep_cannot_reach_is_stopped_unswept() {
     let crop = free_crop();
     let p = GuardParams::default();
-    let twists = [
-        DiffTwist {
-            v: f64::NAN,
-            w: 0.0,
-        },
-        DiffTwist {
-            v: f64::INFINITY,
-            w: 0.0,
-        },
-        DiffTwist {
-            v: f64::NEG_INFINITY,
-            w: 0.0,
-        },
-        DiffTwist {
-            v: 0.2,
-            w: f64::NAN,
-        },
-        DiffTwist {
-            v: 0.2,
-            w: f64::INFINITY,
-        },
-    ];
-    for cmd in twists {
-        let b = Bounded::new(None);
-        let out = guard(cmd, Pose2::default(), Some(&crop), 0, &[], &b, &p);
-        assert_eq!(out, STOPPED, "{cmd:?}");
-        assert_eq!(b.steps.get(), 0, "{cmd:?} was swept");
-    }
-}
-
-#[test]
-fn a_finite_twist_too_fast_to_sweep_is_stopped() {
-    let crop = free_crop();
-    let p = GuardParams::default();
-    for v in [1e300, 1e6] {
-        let b = Bounded::new(None);
-        let out = guard(
-            DiffTwist { v, w: 0.0 },
-            Pose2::default(),
-            Some(&crop),
-            0,
-            &[],
-            &b,
-            &p,
-        );
-        assert_eq!(out, STOPPED, "v {v}");
-        assert_eq!(b.steps.get(), 0, "v {v} was swept");
-    }
     // A sample period `validate` takes, so long that a box's travel in it is infinite: no
     // reach to pick the cells near it from.
-    let b = Bounded::new(None);
     let long = GuardParams {
         sample_s: 1e308,
         ..boxed()
     };
-    let cmd = DiffTwist { v: 2.0, w: 0.0 };
-    assert_eq!(
-        guard(cmd, Pose2::default(), Some(&crop), 0, &[], &b, &long),
-        STOPPED
-    );
-    assert_eq!(b.steps.get(), 0, "a sample of 1e308 s was swept");
+    let twist = |v, w| DiffTwist { v, w };
+    let rows = [
+        ("v NaN", twist(f64::NAN, 0.0), &p),
+        ("v +inf", twist(f64::INFINITY, 0.0), &p),
+        ("v -inf", twist(f64::NEG_INFINITY, 0.0), &p),
+        ("w NaN", twist(0.2, f64::NAN), &p),
+        ("w +inf", twist(0.2, f64::INFINITY), &p),
+        ("v 1e300", twist(1e300, 0.0), &p),
+        ("v 1e6", twist(1e6, 0.0), &p),
+        ("a sample of 1e308 s", twist(2.0, 0.0), &long),
+    ];
+    for (what, cmd, p) in rows {
+        let b = Bounded::new(None);
+        let out = guard(cmd, Pose2::default(), Some(&crop), 0, &[], &b, p);
+        assert_eq!(out, STOPPED, "{what}");
+        assert_eq!(b.steps.get(), 0, "{what} was swept");
+    }
+}
+
+/// An ordinary sweep is admitted in a bounded number of steps, and a box's sweep is stepped once
+/// for its bounds and once to judge it, between samples only near a cell.
+#[test]
+fn a_box_sweep_is_stepped_once_for_its_bounds_and_once_to_judge_it() {
+    let crop = free_crop();
+    let p = GuardParams::default();
     // An ordinary sweep is untouched.
     let b = Bounded::new(None);
     let cmd = DiffTwist { v: 0.2, w: 0.0 };
@@ -1749,7 +1721,7 @@ fn a_pose_or_keepout_that_cannot_be_swept_is_stopped_and_a_zero_twist_still_pass
 }
 
 #[test]
-fn a_stop_time_or_sample_period_that_is_not_real_is_stopped() {
+fn a_stop_time_that_is_not_finite_or_is_negative_is_stopped() {
     let crop = free_crop();
     let cmd = DiffTwist { v: 0.2, w: 0.0 };
     let at = |b: &Bounded, p: &GuardParams| guard(cmd, Pose2::default(), Some(&crop), 0, &[], b, p);
@@ -1761,24 +1733,8 @@ fn a_stop_time_or_sample_period_that_is_not_real_is_stopped() {
             "stop time {stop_s}"
         );
     }
-    let params = [
-        GuardParams {
-            sample_s: 0.0,
-            ..GuardParams::default()
-        },
-        GuardParams {
-            sample_s: f64::NAN,
-            ..GuardParams::default()
-        },
-        GuardParams {
-            extra_horizon_s: f64::NAN,
-            ..GuardParams::default()
-        },
-    ];
-    for p in params {
-        let b = Bounded::new(None);
-        assert_eq!(at(&b, &p), STOPPED, "{p:?}");
-    }
+    // A sample period or extra horizon that is not real: rows of
+    // `guard_params_refuse_a_set_the_sweep_cannot_use`.
     // A negative acceleration gives a term `max` drops: the sweep would cover the
     // extra horizon alone (0.09 m at 0.3 m/s), short of the ring 0.13 m ahead.
     let wall = crop_with_wall_at(0.55);
@@ -1898,22 +1854,6 @@ fn guard_params_refuse_a_set_the_sweep_cannot_use() {
         &[],
         &base(),
         &reversing,
-    );
-    assert_eq!(out, STOPPED);
-    // Unchecked, a zero period still stops the base rather than sweeping nothing.
-    let p = GuardParams {
-        sample_s: 0.0,
-        ..GuardParams::default()
-    };
-    let cmd = DiffTwist { v: 0.2, w: 0.0 };
-    let out = guard(
-        cmd,
-        Pose2::default(),
-        Some(&free_crop()),
-        0,
-        &[],
-        &base(),
-        &p,
     );
     assert_eq!(out, STOPPED);
 }
