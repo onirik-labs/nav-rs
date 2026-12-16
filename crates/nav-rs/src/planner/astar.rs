@@ -127,7 +127,7 @@ fn snap_goal(cost: &Grid<u8>, gx: f64, gy: f64, tol: f64) -> Option<(usize, usiz
             if d > tol || !fits(x, y) {
                 continue;
             }
-            if d <= tol && best.is_none_or(|(bd, ..)| d < bd) {
+            if best.is_none_or(|(bd, ..)| d < bd) {
                 best = Some((d, x, y));
             }
         }
@@ -292,14 +292,13 @@ pub fn plan(
     let (sx, sy) = cost
         .cell_of(start.0, start.1)
         .ok_or(PlanError::StartOffGrid)?;
-    cost.cell_of(goal.0, goal.1).ok_or(PlanError::GoalOffGrid)?;
+    let goal_cell = cost.cell_of(goal.0, goal.1).ok_or(PlanError::GoalOffGrid)?;
     if centre_blocked(cost.at(sx, sy)) {
         return Err(PlanError::StartInLethal);
     }
     let mut boxes = BoxCheck::new(cost, opts.footprint);
     let (gx, gy) =
         snap_goal(cost, goal.0, goal.1, opts.goal_tolerance_m).ok_or(PlanError::GoalInLethal)?;
-    let goal_cell = cost.cell_of(goal.0, goal.1).unwrap_or((usize::MAX, 0));
     let w = cost.width;
     let (si, gi) = (sy * w + sx, gy * w + gx);
     let tol = opts.goal_tolerance_m;

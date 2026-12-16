@@ -21,8 +21,9 @@ Non-finite input: a twist, a pose or a turn target (`Aimed::turn_to`) that is no
 sweep too long to sample (an absurd twist, an infinite or NaN stop time, a zero or NaN
 `sample_s`), are stopped as `StopReason::Unsweepable`; a non-finite turn target is no target, so
 the turn is judged on the corner circle. A zero twist is admitted whatever the pose: it moves
-nothing. `GuardParams::validate` refuses a set the guard cannot use, and `SimParams::validate`
-calls it; the guard itself does not, so an unvalidated zero `sample_s` still ends in a stop.
+nothing. `GuardParams::validate` refuses a set the guard cannot use; the guard calls it on every
+non-zero twist and stops a refused set as `StopReason::Unsweepable`, and `SimParams::validate`
+calls it too.
 `nav-py` raises `ValueError` before the stack sees a non-finite number, and the MCP server takes
 only goals.
 

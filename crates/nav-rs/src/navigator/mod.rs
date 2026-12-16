@@ -649,7 +649,7 @@ impl<C: Controller> Navigator<C> {
     pub fn pause(&mut self) {
         if !matches!(
             self.state,
-            NavState::Planning | NavState::Following | NavState::Blocked | NavState::Acting
+            NavState::Planning | NavState::Following | NavState::Blocked
         ) {
             return;
         }
