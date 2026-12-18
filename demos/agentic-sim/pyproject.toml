@@ -14,7 +14,7 @@ dependencies = ["numpy==2.5.5", "pillow==13.0.0", "tomli==2.5.0; python_version 
 [project.optional-dependencies]
 sim = ["mujoco==3.17.0"]
 render = ["torch==2.15.0", "gsplat==1.5.3", "imageio-ffmpeg==0.8.2"]
-agent = ["claude-agent-sdk==0.2.190", "mcp==2.3.0"]
+agent = ["claude-agent-sdk==0.2.193", "mcp==2.3.0"]
 test = ["pytest==9.2.0"]
 
 [tool.pytest.ini_options]
