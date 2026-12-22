@@ -5,7 +5,7 @@
 
 use nav_rs::controller::ControllerSpec;
 use nav_rs::costmap::CostParams;
-use nav_rs::explore::Frontier;
+use nav_rs::explore::{Cone, ExplorerParams, Frontier, Frontiers};
 use nav_rs::follow::FollowParams;
 use nav_rs::footprint::{Footprint, REFERENCE_BOX};
 use nav_rs::goals::{GoalCheck, MissionParams, OnFailure, Place, Places};
@@ -130,6 +130,20 @@ fn the_agentic_parameter_types_round_trip_and_refuse_unknown_keys() {
         ..Slip::default()
     });
     round_trip(SearchWindow::default());
+    round_trip(ExplorerParams {
+        max_m: 12.0,
+        ..ExplorerParams::default()
+    });
+    round_trip(Frontiers {
+        min_cells: 3,
+        ..Frontiers::default()
+    });
+    round_trip(Cone {
+        ahead_m: 0.2,
+        near_m: 0.4,
+        far_m: 1.8,
+        half_angle_rad: 0.7,
+    });
     refuses_unknown::<NavigatorParams>();
     refuses_unknown::<GoalCheck>();
     refuses_unknown::<MissionParams>();
@@ -138,6 +152,9 @@ fn the_agentic_parameter_types_round_trip_and_refuse_unknown_keys() {
     refuses_unknown::<RangeSensor>();
     refuses_unknown::<Slip>();
     refuses_unknown::<SearchWindow>();
+    refuses_unknown::<ExplorerParams>();
+    refuses_unknown::<Frontiers>();
+    refuses_unknown::<Cone>();
     assert_eq!(serde_json::to_string(&OnBlock::Ask).unwrap(), r#""ask""#);
 }
 

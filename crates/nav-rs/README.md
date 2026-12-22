@@ -88,7 +88,7 @@ sentinel. These numbers are frozen: map writers encode cells with them.
 | `navigator` | a goal's supervision as a pure state machine: confirms blocks, reroutes, replans, then aborts or asks with a `BlockedReport` |
 | `goals` | `check_goal` (why a goal is refused before it is planned), named `places`, and the `mission` sequencer |
 | `behaviors`, `blocked` | one guarded relative move; reasoning about what blocks a path |
-| `explore` | frontiers, the next goal to look from, and grid queries |
+| `explore` | frontiers, the next goal to look from, a whole exploration with a budget (`Explorer`) and a `Strategy` trait for where to look, and grid queries |
 | `mapping` | a log-odds occupancy grid built from range scans |
 | `localize` | a correlative scan matcher that refines a pose against a map, with agreement before a correction is adopted |
 | `sim` | the whole loop over a world grid and a differential base, plain or through the navigator, with a range sensor, odometry slip and a believed pose |

@@ -2,6 +2,9 @@
 //! point, the nearest occupied cell, frontiers (where observed free floor meets space nobody has
 //! seen) and the metres of a path over unknown space. Nothing here touches a bus or a clock.
 //!
+//! On top of them, exploration: [`Known`] is the floor a base may drive on, a [`Strategy`] says
+//! where to look next, and the [`Explorer`] runs it to an end within a budget.
+//!
 //! A cell is read as the costmap reads it under its default threshold: [`GRID_UNKNOWN`] is never
 //! seen, a logit above zero occupied ([`is_occupied`]), anything else observed free
 //! ([`is_free`]). Off the grid is as unknown as [`GRID_UNKNOWN`].
@@ -9,6 +12,14 @@
 use crate::cells::{CLEARED_LOGIT, GRID_UNKNOWN, is_occupied};
 
 use crate::{Grid, Pose2};
+
+mod explorer;
+mod floor;
+mod strategy;
+
+pub use explorer::{End, Explorer, ExplorerParams, Step};
+pub use floor::{FloorCell, Known, Sight};
+pub use strategy::{Cone, Frontiers, Offer, Strategy, Views};
 
 /// What [`decode`] writes for an occupied cell and for a free one: the weakest logit of each.
 pub const OCCUPIED_CELL: i8 = 1;
@@ -96,10 +107,50 @@ pub fn known_free(g: &Grid<i8>, x: f64, y: f64, radius: f64) -> bool {
     true
 }
 
+/// For every cell what [`known_free`] says at its centre, at the cost of a few calls of it.
+fn roomy(g: &Grid<i8>, radius: f64) -> Vec<bool> {
+    let (w, h) = (g.width as i64, g.height as i64);
+    let n = ((radius / g.res).ceil() as i64).min(w.max(h));
+    let disc: Vec<(i64, i64)> = (-n..=n)
+        .flat_map(|dy| (-n..=n).map(move |dx| (dx, dy)))
+        .filter(|&(dx, dy)| (dx as f64).hypot(dy as f64) * g.res <= radius + g.res * 0.5)
+        .collect();
+    let free = |x: i64, y: i64| cell(g, x, y).is_some_and(is_free);
+    let mut out: Vec<bool> = g.data.iter().map(|&c| is_free(c)).collect();
+    for y in -1..=h {
+        for x in -1..=w {
+            // The nearest such cell to a free one always has a free cell at one of its sides.
+            let rim = !free(x, y)
+                && (free(x - 1, y) || free(x + 1, y) || free(x, y - 1) || free(x, y + 1));
+            for &(dx, dy) in disc.iter().filter(|_| rim) {
+                let (ix, iy) = (x + dx, y + dy);
+                if ix >= 0 && iy >= 0 && ix < w && iy < h {
+                    out[(iy * w + ix) as usize] = false;
+                }
+            }
+        }
+    }
+    out
+}
+
 /// The nearest point to `(x, y)` that is [`known_free`] at `radius`, searched in a box out to
 /// `reach` metres. `(x, y)` may be off the grid; the box never grows past `width + height` cells
 /// each way, which from any cell on the grid covers all of it.
 pub fn nearest_free(g: &Grid<i8>, x: f64, y: f64, radius: f64, reach: f64) -> Option<(f64, f64)> {
+    nearest_where(g, x, y, reach, |ix, iy| {
+        let (px, py) = g.center(ix, iy);
+        known_free(g, px, py, radius)
+    })
+}
+
+/// The centre of the nearest cell to `(x, y)` within `reach` that passes `ok`.
+fn nearest_where(
+    g: &Grid<i8>,
+    x: f64,
+    y: f64,
+    reach: f64,
+    ok: impl Fn(usize, usize) -> bool,
+) -> Option<(f64, f64)> {
     let fx = ((x - g.origin_x) / g.res).floor();
     let fy = ((y - g.origin_y) / g.res).floor();
     let n = (reach / g.res).ceil();
@@ -121,7 +172,7 @@ pub fn nearest_free(g: &Grid<i8>, x: f64, y: f64, radius: f64, reach: f64) -> Op
             if d > reach || best.as_ref().is_some_and(|(b, _)| d >= *b) {
                 continue;
             }
-            if known_free(g, p.0, p.1, radius) {
+            if ok(ix as usize, iy as usize) {
                 best = Some((d, p));
             }
         }
@@ -156,6 +207,22 @@ pub fn occupied_within(g: &Grid<i8>, x: f64, y: f64, radius: f64) -> Option<(f64
 /// (a cell on the edge itself never passes clearance); a group with none is dropped. Nearest
 /// goal first.
 pub fn frontiers(g: &Grid<i8>, from: Pose2, clearance: f64, min_cells: usize) -> Vec<Frontier> {
+    let free = |x, y| nearest_free(g, x, y, clearance, FRONTIER_REACH_M);
+    let mut out: Vec<Frontier> = largest_first(g, from, min_cells, free)
+        .take(MAX_FRONTIERS)
+        .collect();
+    out.sort_by(|a, b| a.distance_m.total_cmp(&b.distance_m));
+    out
+}
+
+/// Every frontier [`frontiers`] picks from, largest first. `free` is the spot to look from
+/// nearest a point.
+fn largest_first(
+    g: &Grid<i8>,
+    from: Pose2,
+    min_cells: usize,
+    free: impl Fn(f64, f64) -> Option<(f64, f64)>,
+) -> impl Iterator<Item = Frontier> {
     let (w, h) = (g.width, g.height);
     // Off the grid is past the map's window, not a frontier: it would ring every border.
     let unknown = |ix: i64, iy: i64| cell(g, ix, iy) == Some(GRID_UNKNOWN);
@@ -198,38 +265,37 @@ pub fn frontiers(g: &Grid<i8>, from: Pose2, clearance: f64, min_cells: usize) ->
         }
     }
     groups.sort_by_key(|group| std::cmp::Reverse(group.len()));
-    let mut out: Vec<Frontier> = groups
-        .iter()
-        .filter_map(|group| {
-            let n = group.len() as f64;
-            let (sx, sy) = group.iter().fold((0.0, 0.0), |(sx, sy), &i| {
-                let p = g.center(i % w, i / w);
-                (sx + p.0, sy + p.1)
-            });
-            let (x, y) = (sx / n, sy / n);
-            let (gx, gy) = nearest_free(g, x, y, clearance, FRONTIER_REACH_M)?;
-            let from_base = |p: &(f64, f64)| (p.0 - from.x_m).hypot(p.1 - from.y_m);
-            let nearest = group
-                .iter()
-                .map(|&i| g.center(i % w, i / w))
-                .min_by(|a, b| from_base(a).total_cmp(&from_base(b)))?;
-            Some(Frontier {
-                x,
-                y,
-                cells: group.len(),
-                goal: Pose2 {
-                    x_m: gx,
-                    y_m: gy,
-                    theta_rad: (y - gy).atan2(x - gx),
-                },
-                distance_m: (gx - from.x_m).hypot(gy - from.y_m),
-                nearest,
-            })
+    groups.into_iter().filter_map(move |group| {
+        let n = group.len() as f64;
+        let (sx, sy) = group.iter().fold((0.0, 0.0), |(sx, sy), &i| {
+            let p = g.center(i % w, i / w);
+            (sx + p.0, sy + p.1)
+        });
+        let (x, y) = (sx / n, sy / n);
+        let (gx, gy) = free(x, y)?;
+        let from_base = |p: &(f64, f64)| (p.0 - from.x_m).hypot(p.1 - from.y_m);
+        let nearest = group
+            .iter()
+            .map(|&i| g.center(i % w, i / w))
+            .min_by(|a, b| from_base(a).total_cmp(&from_base(b)))?;
+        Some(Frontier {
+            x,
+            y,
+            cells: group.len(),
+            goal: facing((gx, gy), (x, y)),
+            distance_m: (gx - from.x_m).hypot(gy - from.y_m),
+            nearest,
         })
-        .take(MAX_FRONTIERS)
-        .collect();
-    out.sort_by(|a, b| a.distance_m.total_cmp(&b.distance_m));
-    out
+    })
+}
+
+/// A pose at `at` that looks at `to`.
+fn facing(at: (f64, f64), to: (f64, f64)) -> Pose2 {
+    Pose2 {
+        x_m: at.0,
+        y_m: at.1,
+        theta_rad: (to.1 - at.1).atan2(to.0 - at.0),
+    }
 }
 
 /// Metres of `path` (a polyline) that run over unknown or off-grid space, sampled at half a cell.
@@ -276,12 +342,7 @@ pub struct Frontier {
 /// `clearance` observed free within [`FRONTIER_REACH_M`] of [`Frontier::nearest`], facing it.
 pub fn approach_goal(g: &Grid<i8>, f: &Frontier, clearance: f64) -> Option<Pose2> {
     let (nx, ny) = f.nearest;
-    let (gx, gy) = nearest_free(g, nx, ny, clearance, FRONTIER_REACH_M)?;
-    Some(Pose2 {
-        x_m: gx,
-        y_m: gy,
-        theta_rad: (ny - gy).atan2(nx - gx),
-    })
+    nearest_free(g, nx, ny, clearance, FRONTIER_REACH_M).map(|at| facing(at, f.nearest))
 }
 
 /// Goals worth setting, nearest frontier first: each frontier's own goal, or its
@@ -370,6 +431,17 @@ mod tests {
         // Far more cells off the grid than it has, with the grid within reach.
         assert!(nearest_free(&g, -17.0, 0.0, 0.1, 15.5).is_some_and(|(x, _)| x > -2.0));
         assert_eq!(nearest_free(&g, -17.0, 0.0, 0.1, 14.5), None);
+    }
+
+    #[test]
+    fn roomy_says_of_every_cell_what_known_free_says_at_its_centre() {
+        let g = world();
+        for radius in [0.0, 0.1, 0.42] {
+            for (i, &r) in roomy(&g, radius).iter().enumerate() {
+                let (x, y) = g.center(i % g.width, i / g.width);
+                assert_eq!(r, known_free(&g, x, y, radius), "{radius} at ({x}, {y})");
+            }
+        }
     }
 
     #[test]

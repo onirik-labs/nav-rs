@@ -31,6 +31,16 @@ The three crates share one version; `nav-rs` is the one published to crates.io.
 
 ### Added
 
+- `explore::Explorer`: goal after goal until nothing is left to see or a budget of time and metres
+  is spent. It waits until the base has seen enough floor round it to turn, takes the goal with
+  the most gain for the time of its path and does not repeat one that showed nothing. A step
+  routes at most five spots, none that known floor does not lead to; while all of them fail, the
+  search goes on in the next step.
+- `explore::Strategy`, the trait for where to look next, with `Frontiers` for a sensor that looks
+  all round and `Views` for one that sees a `Cone` of floor ahead.
+- `explore::Known`: the floor a base may drive on, from a range sensor, a sensor that sees the
+  floor and where the base has driven; small blanks between seen floor are filled. Read with
+  `floor` and `unseen`; `Known::from_grids` takes two grids of the caller's own.
 - `Circle::is_valid`: a finite centre and a finite, positive radius.
 - `mcp::backend::MAX_KEEPOUTS`.
 - `follow::Limits::validate`, `follow::FollowParams::validate`, `planner::PlanOpts::validate` and
