@@ -1,4 +1,4 @@
-//! Where to look next: the [`Strategy`] trait and the two the crate has.
+//! Where to look next: the [`Strategy`] trait, the two the crate has, and [`Toward`] a place.
 
 use std::f64::consts::{FRAC_PI_4, PI, TAU};
 
@@ -32,6 +32,11 @@ pub trait Strategy {
     fn same_rad(&self) -> f64 {
         0.35
     }
+
+    /// The place the exploration is for, if there is one: see [`Toward`].
+    fn target(&self) -> Option<(f64, f64)> {
+        None
+    }
 }
 
 /// So a strategy can be picked at run time.
@@ -46,6 +51,47 @@ impl<S: Strategy + ?Sized> Strategy for Box<S> {
 
     fn same_rad(&self) -> f64 {
         (**self).same_rad()
+    }
+
+    fn target(&self) -> Option<(f64, f64)> {
+        (**self).target()
+    }
+}
+
+/// The goals of `inner` on the way to a place, which may lie in floor nobody has seen.
+///
+/// The [`super::Explorer`] takes goals nearer the target than the base first, and the others when
+/// no way leads to any of those: the way may lead round. Once the target is seen floor it is the
+/// goal, if a path reaches it, and the run ends there with [`super::End::Reached`]. A target
+/// never seen as floor or never reached leaves the ends of `inner` alone. Without a target it is
+/// `inner`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Toward<S> {
+    pub inner: S,
+    /// x and y on the map, m.
+    pub target: Option<(f64, f64)>,
+}
+
+impl<S: Strategy> Strategy for Toward<S> {
+    fn offers(&mut self, known: &Known, from: Pose2, clearance_m: f64) -> Vec<Offer> {
+        self.inner.offers(known, from, clearance_m)
+    }
+
+    fn validate(&self) -> Result<(), String> {
+        if let Some((x, y)) = self.target
+            && !(x.is_finite() && y.is_finite())
+        {
+            return Err(format!("target must be finite, got ({x}, {y})"));
+        }
+        self.inner.validate()
+    }
+
+    fn same_rad(&self) -> f64 {
+        self.inner.same_rad()
+    }
+
+    fn target(&self) -> Option<(f64, f64)> {
+        self.target
     }
 }
 
@@ -506,6 +552,29 @@ mod tests {
             let apart = TAU / (TAU / half_angle_rad).ceil();
             assert!(v.same_rad() < apart, "{half_angle_rad}");
         }
+    }
+
+    #[test]
+    fn toward_a_place_refuses_and_tells_views_apart_as_its_inner_strategy_does() {
+        let inner = Views::new(Cone {
+            half_angle_rad: 0.2,
+            ..CONE
+        });
+        let toward = |target| Toward {
+            inner: inner.clone().unwrap(),
+            target,
+        };
+        assert_eq!(toward(None).same_rad(), 0.1);
+        assert!(toward(Some((-9.0, 9.0))).validate().is_ok());
+        for bad in [(f64::NAN, 0.0), (0.0, f64::INFINITY)] {
+            assert!(toward(Some(bad)).validate().is_err(), "{bad:?}");
+        }
+        let inner = Frontiers {
+            reached_m: f64::NAN,
+            ..Frontiers::default()
+        };
+        let target = None;
+        assert!(Toward { inner, target }.validate().is_err());
     }
 
     #[test]

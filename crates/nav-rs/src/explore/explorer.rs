@@ -12,7 +12,7 @@ const SETTLE_S: f64 = 1.0;
 /// more, one that fails as long: five hold up the caller's loop for about half a second at worst.
 const TRIES: usize = 5;
 /// A goal this near one that has shown nothing, and within [`Strategy::same_rad`] of its heading,
-/// would show nothing too.
+/// would show nothing too. A base this near the target is there: wider than a follower's tolerance.
 const SAME_M: f64 = 0.25;
 
 /// The base, what a goal must show, and the budget.
@@ -68,6 +68,8 @@ impl ExplorerParams {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum End {
+    /// The base is at the [`Strategy::target`].
+    Reached,
     /// No goal is expected to show enough.
     NothingLeft,
     /// There is more to see, and no path to any of it.
@@ -216,6 +218,24 @@ impl<S: Strategy> Explorer<S> {
         let p = self.params;
         let g = known.floor();
         let mut offers = self.strategy.offers(known, at, p.clearance_m);
+        let target = self.strategy.target();
+        let to_target = |x: f64, y: f64| target.map_or(0.0, |t| (t.0 - x).hypot(t.1 - y));
+        if let Some((x_m, y_m)) = target
+            && g.at_xy(x_m, y_m).is_some_and(is_free)
+        {
+            if to_target(at.x_m, at.y_m) <= SAME_M {
+                return self.over(End::Reached);
+            }
+            offers.push(Offer {
+                goal: Pose2 {
+                    x_m,
+                    y_m,
+                    theta_rad: (y_m - at.y_m).atan2(x_m - at.x_m),
+                },
+                // It shows little, and is what the run is for: before all others.
+                gain_m2: f64::INFINITY,
+            });
+        }
         let same_rad = self.strategy.same_rad();
         let here = |q: &Pose2| (q.x_m - at.x_m).hypot(q.y_m - at.y_m) < g.res;
         // The base looks there already: what the map lacks of that view, one more look lacks too.
@@ -242,15 +262,22 @@ impl<S: Strategy> Explorer<S> {
             !self.no_way.contains(&(x, y))
                 && (here(&o.goal) || led_to.as_ref().is_none_or(|l| l.at_xy(x, y) == Some(true)))
         });
-        let rate = |o: &Offer, path: &[(f64, f64)]| o.gain_m2 / self.seconds(path, at, o.goal);
+        // Nearer the target first, whatever the gain: compared before it.
+        let rate = |o: &Offer, path: &[(f64, f64)]| {
+            let nearer = to_target(o.goal.x_m, o.goal.y_m) < to_target(at.x_m, at.y_m);
+            (nearer, o.gain_m2 / self.seconds(path, at, o.goal))
+        };
         let direct = |o: &Offer| {
             let path = [spot(&at), spot(&o.goal)];
             rate(o, if here(&o.goal) { &path[..1] } else { &path })
         };
-        offers.sort_by(|a, b| direct(b).total_cmp(&direct(a)));
+        offers.sort_by(|a, b| {
+            let (a, b) = (direct(a), direct(b));
+            b.0.cmp(&a.0).then(b.1.total_cmp(&a.1))
+        });
         // Every spot is routed once, for all the headings offered there.
         let mut tried: Vec<(_, Option<Vec<_>>)> = Vec::new();
-        let mut best: Option<(f64, Pose2)> = None;
+        let mut best: Option<((bool, f64), Pose2)> = None;
         let mut untried = false;
         for o in &offers {
             // No path is shorter than the straight line: what is left cannot win.
@@ -359,7 +386,7 @@ mod tests {
     use super::*;
     use crate::Grid;
     use crate::cells::GRID_UNKNOWN;
-    use crate::explore::{Frontiers, OCCUPIED_CELL};
+    use crate::explore::{Frontiers, OCCUPIED_CELL, Toward};
     use crate::test_support::{SEEN_FREE, floor, pose};
 
     type Route = fn(Pose2, Pose2) -> Option<Vec<(f64, f64)>>;
@@ -736,6 +763,81 @@ mod tests {
         assert!(matches!(from, Step::Go(_)));
         let step = e.step(S, pose(0.3, 0.3, 0.0), false, &seen(), none);
         assert_eq!(step, Step::Done(End::NoRoomToTurn));
+    }
+
+    /// Boxed, as a caller that picks one at run time has it.
+    fn toward(target: (f64, f64), offers: Vec<Offer>) -> Explorer<Box<dyn Strategy>> {
+        let strategy: Box<dyn Strategy> = Box::new(Toward {
+            inner: Fixed(offers),
+            target: Some(target),
+        });
+        Explorer::new(ExplorerParams::default(), strategy).unwrap()
+    }
+
+    #[test]
+    fn a_target_in_unseen_floor_is_never_a_goal() {
+        let at = pose(2.0, 2.0, 0.0);
+        let view = offer(1.0, 2.0, 180.0, 1.0);
+        // Beside the base and farther off; then off the map.
+        for (x, y) in [(2.2, 2.0), (4.0, 2.0)] {
+            for cell in [GRID_UNKNOWN, OCCUPIED_CELL] {
+                let mut g = floor();
+                let (ix, iy) = g.cell_of(x, y).unwrap();
+                g.data[iy * g.width + ix] = cell;
+                let known = Known::of_floor(g);
+                let step = |offers| toward((x, y), offers).step(0, at, false, &known, straight);
+                assert_eq!(step(vec![view]), Step::Go(view.goal), "{x} {cell}");
+                assert_eq!(step(vec![]), Step::Done(End::NothingLeft), "{x} {cell}");
+            }
+        }
+        let step = toward((9.0, 9.0), vec![]).step(0, at, false, &seen(), straight);
+        assert_eq!(step, Step::Done(End::NothingLeft));
+    }
+
+    #[test]
+    fn views_nearer_the_target_win() {
+        let mut g = floor();
+        g.data[40 * 120 + 100] = GRID_UNKNOWN;
+        let known = Known::of_floor(g);
+        let at = pose(2.0, 2.0, 0.0);
+        let off = offer(1.5, 2.0, 180.0, 5.0);
+        let on = |gain| offer(3.0, 2.0, 0.0, gain);
+        let go = |gain, route: Route| {
+            toward((5.025, 2.025), vec![off, on(gain)]).step(0, at, false, &known, route)
+        };
+        assert_eq!(go(0.5, straight), Step::Go(on(0.5).goal));
+        // It shows too little, or no way leads there: back, as the way may lead round.
+        assert_eq!(go(0.1, straight), Step::Go(off.goal));
+        let back: Route = |a, b| (b.x_m < a.x_m).then(|| straight(a, b)).flatten();
+        assert_eq!(go(0.5, back), Step::Go(off.goal));
+    }
+
+    #[test]
+    fn a_seen_target_is_gone_to_and_ends_the_run() {
+        let at = pose(2.0, 2.0, 0.0);
+        let near = offer(3.0, 2.0, 0.0, 50.0);
+        let target = Step::Go(pose(4.0, 2.0, 0.0));
+        let begun = || {
+            let mut e = toward((4.0, 2.0), vec![near]);
+            assert_eq!(e.step(0, at, false, &seen(), straight), target);
+            e
+        };
+        // The navigator ends a goal within its tolerance, on any heading.
+        let there = pose(3.9, 2.0, 90.0);
+        let mut e = begun();
+        assert_eq!(e.step(S, there, true, &seen(), straight), Step::Keep);
+        let step = e.step(2 * S, there, false, &seen(), straight);
+        assert_eq!(step, Step::Done(End::Reached));
+        // Given up on the way there: not reached, and not set again from the same side.
+        let step = begun().step(S, pose(2.5, 2.0, 0.0), false, &seen(), straight);
+        assert_eq!(step, Step::Go(near.goal));
+        // No path: the views go on.
+        let short: Route = |a, b| (b.x_m < 3.5).then(|| straight(a, b)).flatten();
+        let step = toward((4.0, 2.0), vec![near]).step(0, at, false, &seen(), short);
+        assert_eq!(step, Step::Go(near.goal));
+        // There to begin with.
+        let step = toward((2.0, 2.0), vec![near]).step(0, at, false, &seen(), straight);
+        assert_eq!(step, Step::Done(End::Reached));
     }
 
     #[test]

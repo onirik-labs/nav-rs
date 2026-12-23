@@ -19,7 +19,7 @@ mod strategy;
 
 pub use explorer::{End, Explorer, ExplorerParams, Step};
 pub use floor::{FloorCell, Known, Sight};
-pub use strategy::{Cone, Frontiers, Offer, Strategy, Views};
+pub use strategy::{Cone, Frontiers, Offer, Strategy, Toward, Views};
 
 /// What [`decode`] writes for an occupied cell and for a free one: the weakest logit of each.
 pub const OCCUPIED_CELL: i8 = 1;
