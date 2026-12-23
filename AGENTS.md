@@ -12,7 +12,8 @@ simulator), with Python bindings and an MCP server. Version 0.2.x; the API is st
   controller, guard, state, navigator, goals, mux, behaviors, blocked, explore, mapping, localize,
   sim, and `mcp` behind the `mcp` feature. `planner/` (`mod.rs`: `PlanError` and the `Planner`
   trait; `astar.rs`, `turning.rs`, `zones.rs`, `check.rs`), `mppi/` (`mod.rs`, `params.rs`, `rollout.rs`, `cost.rs`, `pool.rs`,
-  `follower.rs`), `navigator/` (`mod.rs`, `tests.rs`), `goals/` (`mod.rs`: `check_goal`;
+  `follower.rs`), `explore/` (`mod.rs`: frontiers and grid queries; `floor.rs`, `strategy.rs`,
+  `explorer.rs`), `navigator/` (`mod.rs`, `tests.rs`), `goals/` (`mod.rs`: `check_goal`;
   `places.rs`, `mission.rs`), `guard/` (the tests of `guard.rs`: `tests.rs`, `speed_tests.rs`) and
   `zones/` (submodules of `zones.rs`: `geometry.rs`, `raster.rs`, `speed.rs` with `SpeedZones`,
   `tests.rs`) are directories. `check.rs` (crate-private) holds the checks the parameter

@@ -9,8 +9,8 @@
 //!
 //! Around that loop: [`mod@denoise`] and [`zones`] edit the grid before it is costed, [`state`] is
 //! the goal state machine, [`behaviors`] one guarded relative move, [`blocked`] the reasoning
-//! about what blocks a path, [`explore`] frontiers and grid queries, and [`sim`] a kinematic
-//! closed loop over all of it.
+//! about what blocks a path, [`explore`] frontiers, whole explorations and grid queries, and
+//! [`sim`] a kinematic closed loop over all of it.
 //!
 //! At the root are the types every module shares: the SE(2) [`Pose2`], the body [`Twist2`],
 //! [`wrap_pi`], the row-major [`Grid`] and the grid cell encoding in [`cells`].

@@ -22,8 +22,9 @@ checks), `mppi/` (`params.rs`, `rollout.rs`, `cost.rs`, `pool.rs`, `follower.rs`
 (tests in `guard/tests.rs` and `guard/speed_tests.rs`), `check.rs` (crate-private: the checks the
 parameter `validate` methods share; not `planner/check.rs`), `state.rs` goal lifecycle,
 `navigator/` goal supervision and recovery, `goals/` (`check_goal`, `places.rs`, `mission.rs`),
-`behaviors.rs` guarded relative move, `blocked/` what blocks a path, `explore.rs` frontiers and
-grid queries, `mapping.rs`, `localize.rs`, `zones.rs` keep-out and speed zones (`zones/`:
+`behaviors.rs` guarded relative move, `blocked/` what blocks a path, `explore/` frontiers,
+grid queries and the `Explorer`, `mapping.rs`, `localize.rs`, `zones.rs` keep-out and speed
+zones (`zones/`:
 `geometry.rs` polygon geometry, `raster.rs` rasterising, painting and clipping, `speed.rs`
 `SpeedZones`, `tests.rs`), `sim.rs` the closed loop.
 
