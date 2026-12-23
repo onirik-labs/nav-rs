@@ -124,8 +124,8 @@ pub struct Explorer<S> {
     empty: Vec<Pose2>,
     /// Goals no path reached in the steps since the last one set.
     no_way: Vec<Pose2>,
-    /// The target was the goal, and the base has come no nearer to it.
-    given_up: bool,
+    /// Where the base stood when the target had been its goal and it had come no nearer.
+    given_up: Vec<(f64, f64)>,
     end: Option<End>,
 }
 
@@ -143,7 +143,7 @@ impl<S: Strategy> Explorer<S> {
             current: None,
             empty: Vec::new(),
             no_way: Vec::new(),
-            given_up: false,
+            given_up: Vec::new(),
             end: None,
         })
     }
@@ -188,7 +188,8 @@ impl<S: Strategy> Explorer<S> {
         let mut passed = false;
         while placed && self.is_there(at, known) {
             if self.strategy.next_target() {
-                (passed, self.given_up) = (true, false);
+                passed = true;
+                self.given_up.clear();
             } else if active {
                 break;
             } else {
@@ -228,8 +229,11 @@ impl<S: Strategy> Explorer<S> {
                 return Step::Keep;
             }
             match c.target_m {
-                // It is not there to show floor: tried again from nearer by.
-                Some(from_m) => self.given_up = self.target_m(at) > from_m - SAME_M,
+                // It is not there to show floor: tried again from nearer by, or from somewhere else.
+                Some(from_m) if self.target_m(at) > from_m - SAME_M => {
+                    self.given_up.push(spot(&at))
+                }
+                Some(_) => {}
                 None if known.area_m2() - c.known_m2 < p.least_gain_m2 => self.empty.push(c.goal),
                 None => {}
             }
@@ -307,7 +311,8 @@ impl<S: Strategy> Explorer<S> {
         // The target itself, before all others.
         let seen = |t: &(f64, f64)| g.at_xy(t.0, t.1).is_some_and(is_free);
         let target = self.strategy.target().filter(seen);
-        if let Some((x_m, y_m)) = target.filter(|_| !self.given_up) {
+        let failed_here = |s: &(f64, f64)| (s.0 - at.x_m).hypot(s.1 - at.y_m) < SAME_M;
+        if let Some((x_m, y_m)) = target.filter(|_| !self.given_up.iter().any(failed_here)) {
             let theta_rad = f64::NAN;
             let any = Pose2 {
                 x_m,
@@ -919,6 +924,11 @@ mod tests {
             e.step(2 * S, on, false, &seen(), straight),
             Step::Go(near.goal)
         );
+        // Farther off, but from somewhere else a way may be open.
+        let Step::Go(again) = e.step(3 * S, pose(2.0, 3.0, 0.0), false, &seen(), straight) else {
+            panic!("the target is not tried again");
+        };
+        assert_eq!(spot(&again), (4.0, 2.0));
         // No path: the views go on.
         let short: Route = |a, b| (b.x_m < 3.5).then(|| straight(a, b)).flatten();
         let step = toward((4.0, 2.0), vec![near]).step(0, at, false, &seen(), short);
