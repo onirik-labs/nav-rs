@@ -53,6 +53,7 @@ const APPROACH_STEP_M: f64 = 0.2;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Turns {
     pub start_yaw: f64,
+    /// NaN: any heading will do, and no turn is made at the end.
     pub goal_yaw: f64,
     /// `FollowParams::aligned_rad`: a start this far off its carrot turns in place.
     pub aligned_rad: f64,
@@ -115,6 +116,9 @@ fn goal_turn_hit(cost: &Grid<u8>, fp: &Footprint, q: (f64, f64), t: &Turns) -> b
 /// heading, or on it but shorter than [`APPROACH_MIN_CARROTS`] carrots at speed after a turn, so
 /// RPP, cutting that turn, arrives off the heading.
 fn ends_with_turn(path: &[(f64, f64)], arrive_yaw: f64, t: &Turns) -> bool {
+    if t.goal_yaw.is_nan() {
+        return false;
+    }
     if path.len() < 2 {
         return wrap(t.goal_yaw - arrive_yaw).abs() > t.yaw_tol_rad;
     }

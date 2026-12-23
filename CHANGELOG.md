@@ -38,10 +38,12 @@ The three crates share one version; `nav-rs` is the one published to crates.io.
   search goes on in the next step.
 - `explore::Strategy`, the trait for where to look next, with `Frontiers` for a sensor that looks
   all round and `Views` for one that sees a `Cone` of floor ahead.
-- `explore::Toward`: another strategy's goals on the way to a place, which may lie in floor not
-  seen yet. Goals nearer to it go first; once it is seen floor and a path reaches it, it is the
-  goal, and the run ends there with `End::Reached`. A strategy names the place in
-  `Strategy::target`.
+- `explore::Toward`: another strategy's goals on the way to places, one after the other, which may
+  lie in floor not seen yet. Goals nearer to the place go first; once it is seen floor and a path
+  reaches it, it is the goal. The base passes it without a stop, and the run ends at the last one
+  with `End::Reached`. A strategy names the place in `Strategy::target` and moves on in
+  `next_target`; `Explorer::strategy` shows those still ahead.
+- `planner::Turns::goal_yaw` may be NaN: any heading will do at the goal.
 - `explore::Known`: the floor a base may drive on, from a range sensor, a sensor that sees the
   floor and where the base has driven; small blanks between seen floor are filled. Read with
   `floor` and `unseen`; `Known::from_grids` takes two grids of the caller's own.

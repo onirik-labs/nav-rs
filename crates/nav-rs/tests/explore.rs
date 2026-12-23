@@ -197,7 +197,7 @@ fn without_a_target_the_goals_and_the_end_are_the_inner_strategys() {
     let inner = Frontiers::default();
     let toward = Toward {
         inner,
-        target: None,
+        targets: [].into(),
     };
     assert_eq!(run(&WALLS, toward, 600.0), run(&WALLS, inner, 600.0));
 }
@@ -211,7 +211,7 @@ fn a_target_behind_a_wall_is_reached_by_the_way_round() {
     for inner in inners {
         let toward = Toward {
             inner,
-            target: Some((x, y)),
+            targets: [(x, y)].into(),
         };
         let (_, contacts, end, goals) = run(&POCKET, toward, 600.0);
         assert_eq!((contacts, end), (0, End::Reached), "{goals:?}");
