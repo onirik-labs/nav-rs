@@ -107,7 +107,7 @@ impl<'a> BoxCheck<'a> {
 }
 
 /// The nearest clear cell to `(gx, gy)` within `tol` metres, by distance to the goal POINT.
-fn snap_goal(cost: &Grid<u8>, gx: f64, gy: f64, tol: f64) -> Option<(usize, usize)> {
+pub(super) fn snap_goal(cost: &Grid<u8>, gx: f64, gy: f64, tol: f64) -> Option<(usize, usize)> {
     let fits = |x: usize, y: usize| clear(cost.at(x, y));
     let (cx, cy) = cost.cell_of(gx, gy)?;
     if fits(cx, cy) {

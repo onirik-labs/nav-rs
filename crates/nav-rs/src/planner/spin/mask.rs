@@ -9,7 +9,7 @@ use crate::footprint::Footprint;
 use crate::{Grid, wrap};
 
 const BINS: usize = 256;
-const BIN_RAD: f64 = TAU / BINS as f64;
+pub(super) const BIN_RAD: f64 = TAU / BINS as f64;
 /// Rounding room on the outline and on a bin's edge: it only blocks more.
 const EPS: f64 = 1e-9;
 
@@ -170,15 +170,31 @@ impl Table {
         self.n
     }
 
+    /// Per offset, row by row.
+    pub fn offsets(&self) -> impl Iterator<Item = &Bins> {
+        self.bins.iter()
+    }
+
+    /// The rows of `cost` in reach of cell `(ix, iy)`, each with the offset its first cell is at.
+    pub fn rows<'a>(
+        &self,
+        cost: &'a Grid<u8>,
+        ix: usize,
+        iy: usize,
+    ) -> impl Iterator<Item = (&'a [u8], usize)> + use<'a> {
+        let n = self.n;
+        let (x0, x1) = (ix.saturating_sub(n), (ix + n + 1).min(cost.width));
+        (iy.saturating_sub(n)..(iy + n + 1).min(cost.height)).map(move |y| {
+            let row = &cost.data[y * cost.width + x0..y * cost.width + x1];
+            (row, (y + n - iy) * (2 * n + 1) + (x0 + n - ix))
+        })
+    }
+
     /// The headings blocked with the turn centre on cell `(ix, iy)`'s centre, by the rule of
     /// [`Footprint::first_hit`].
     pub fn blocked(&self, cost: &Grid<u8>, ix: usize, iy: usize) -> Bins {
-        let (n, side) = (self.n, 2 * self.n + 1);
-        let (x0, x1) = (ix.saturating_sub(n), (ix + n + 1).min(cost.width));
         let mut out = Bins::default();
-        for y in iy.saturating_sub(n)..(iy + n + 1).min(cost.height) {
-            let row = &cost.data[y * cost.width + x0..y * cost.width + x1];
-            let at = (y + n - iy) * side + (x0 + n - ix);
+        for (row, at) in self.rows(cost, ix, iy) {
             for (&c, b) in row.iter().zip(&self.bins[at..]) {
                 if c == LETHAL {
                     out.add(b);
