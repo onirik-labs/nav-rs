@@ -116,6 +116,46 @@ fn a_plan_and_the_way_to_the_nearest_spot_are_clear() {
     assert!(planned > 40 && refused > 5, "{planned} and {refused}");
 }
 
+/// Over random plans: the smoothed path has no more points than the one found, is as clear, and
+/// ends on the goal itself wherever the found one ends in its cell and that is clear. On open
+/// floor it is the straight line.
+#[test]
+fn smoothing_only_takes_points_away() {
+    let mut rnd = Noise::new(31);
+    let (mut fewer, mut exact) = (0, 0);
+    let mut p = planner(LONG);
+    for _ in 0..4 {
+        let c = cost_of(&cluttered(&mut rnd), LONG);
+        for _ in 0..15 {
+            let mut draw = |r: f64| r * (2.0 * rnd.uniform() - 1.0);
+            let start = pose(draw(2.8), draw(2.8), draw(180.0));
+            let goal = pose(draw(2.8), draw(2.8), draw(180.0));
+            if LONG
+                .first_hit(&c, start.x_m, start.y_m, start.theta_rad)
+                .is_some()
+            {
+                continue;
+            }
+            if let Ok(path) = p.plan(&c, start, goal) {
+                if path.len() < 2 {
+                    continue;
+                }
+                let found = &p.work.path;
+                check(found, &c, &LONG, start, goal.theta_rad);
+                check(&path, &c, &LONG, start, goal.theta_rad);
+                assert!(path.len() <= found.len(), "{path:?} for {found:?}");
+                fewer += usize::from(path.len() < found.len());
+                exact += usize::from(path.last() == Some(&(goal.x_m, goal.y_m)));
+            }
+        }
+    }
+    assert!(fewer > 10 && exact > 20, "{fewer} fewer, {exact} exact");
+    let c = cost_of(&walled(6.0, 0.05, &[]), LONG);
+    let (start, goal) = (pose(-1.51, -0.42, 90.0), pose(1.32, 0.74, 0.0));
+    let path = p.plan(&c, start, goal);
+    assert_eq!(path, Ok(vec![(-1.51, -0.42), (1.32, 0.74)]));
+}
+
 /// A goal inside a thick wall is refused as one, and off the map too; the nearest spot stands
 /// beside the wall, at the goal's height.
 #[test]

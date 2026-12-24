@@ -350,6 +350,27 @@ pub fn simplify(path: &[(f64, f64)], cost: &Grid<u8>, fp: &Footprint) -> Vec<(f6
     pull(path, cost, fp, PlanOpts::default().cost_weight)
 }
 
+/// What driving `a -> b` costs, the mean multiplier over the samples by the length, and its
+/// costliest cell; `None` where the centre may not go.
+pub(super) fn price(
+    cost: &Grid<u8>,
+    cost_weight: f64,
+    a: (f64, f64),
+    b: (f64, f64),
+) -> Option<(f64, u8)> {
+    let (mut sum, mut n, mut most) = (0.0, 0.0, 0);
+    for c in segment_cells(cost, a, b).flatten() {
+        if !clear(c) {
+            return None;
+        }
+        sum += 1.0 + cost_weight * f64::from(c) / f64::from(MAX_NON_INSCRIBED);
+        n += 1.0;
+        most = most.max(c);
+    }
+    let len = (b.0 - a.0).hypot(b.1 - a.1);
+    Some((if n > 0.0 { len * sum / n } else { len }, most))
+}
+
 /// [`simplify`] with the weight that the path was searched with.
 pub(super) fn pull(
     path: &[(f64, f64)],
@@ -360,21 +381,7 @@ pub(super) fn pull(
     if path.len() <= 2 {
         return path.to_vec();
     }
-    // Its cost, the mean multiplier over the samples by the length, and its costliest cell; `None`
-    // where the centre may not go.
-    let price = |a: (f64, f64), b: (f64, f64)| -> Option<(f64, u8)> {
-        let (mut sum, mut n, mut most) = (0.0, 0.0, 0);
-        for c in segment_cells(cost, a, b).flatten() {
-            if !clear(c) {
-                return None;
-            }
-            sum += 1.0 + cost_weight * f64::from(c) / f64::from(MAX_NON_INSCRIBED);
-            n += 1.0;
-            most = most.max(c);
-        }
-        let len = (b.0 - a.0).hypot(b.1 - a.1);
-        Some((if n > 0.0 { len * sum / n } else { len }, most))
-    };
+    let price = |a, b| price(cost, cost_weight, a, b);
     // A step that may not be judged, as from a start pressed to a wall, joins no run.
     let steps: Vec<Option<(f64, u8)>> = path.windows(2).map(|s| price(s[0], s[1])).collect();
     let mut out = vec![path[0]];

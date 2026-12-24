@@ -15,7 +15,7 @@ use crate::footprint::Footprint;
 use crate::guard::{TRIM_MARGIN_RAD, arc_hit};
 use crate::{Grid, Pose2, wrap};
 
-use super::astar::snap_goal;
+use super::astar::{price, snap_goal};
 use super::check::{box_hits, escape_ok, segment_cells};
 use super::turning::LEAD_MAX_M;
 use super::{PlanError, PlanOpts, Planner, clear, plan, simplify};
@@ -203,9 +203,12 @@ impl SpinAStar {
         };
         Err(Unreached {
             error,
-            nearest: run.way_to(nearest, false).map(|path| Nearest {
-                path,
-                short_m: nearest.off_m,
+            nearest: run.way_to(nearest, false).map(|path| {
+                let end = *path.last().expect("a path has a point");
+                Nearest {
+                    path,
+                    short_m: (end.0 - to.0).hypot(end.1 - to.1),
+                }
             }),
         })
     }
@@ -584,7 +587,8 @@ impl Run<'_> {
                 }
             };
             if cell == target && (!onto_heading || self.arrives(&blocked, yaw)) {
-                return Some(self.path_to(state));
+                self.path_to(state);
+                return Some(self.smooth(target, onto_heading));
             }
             if state < nodes {
                 self.expand(cell, state % HEADINGS, g);
@@ -689,8 +693,8 @@ impl Run<'_> {
         }
     }
 
-    /// The way to state `s`: the start, every spot it turns on, the end.
-    fn path_to(&mut self, mut s: usize) -> Vec<(f64, f64)> {
+    /// Write the way to state `s`: the start, every spot it turns on, the end.
+    fn path_to(&mut self, mut s: usize) {
         let mut path = std::mem::take(&mut self.work.path);
         path.clear();
         let nodes = self.work.nodes.len();
@@ -714,8 +718,64 @@ impl Run<'_> {
         }
         path.push((self.start.x_m, self.start.y_m));
         path.reverse();
-        let out = path.clone();
         self.work.path = path;
+    }
+
+    /// The path found with straight legs over its corners where they are clear, by the rule of
+    /// [`simplify`], and so are the turns at both their ends. It ends on the goal itself, not on
+    /// the centre of its cell, where that is as clear.
+    fn smooth(&self, target: usize, onto_heading: bool) -> Vec<(f64, f64)> {
+        let (cost, fp, path) = (&self.cells.cost, &self.fp, &self.work.path);
+        let goal = (self.goal.x_m, self.goal.y_m);
+        let exact = cost.cell_of(goal.0, goal.1) == Some(self.cells.xy(target));
+        let last = path.len() - 1;
+        let price = |a, b| price(cost, self.opts.cost_weight, a, b);
+        let add = |a: Option<(f64, u8)>, b: Option<(f64, u8)>| {
+            a.zip(b).map(|(a, b)| (a.0 + b.0, a.1.max(b.1)))
+        };
+        let bearing = |a: (f64, f64), b: (f64, f64)| (b.1 - a.1).atan2(b.0 - a.0);
+        let turns = |at: (f64, f64), from: f64, to: f64| {
+            to.is_nan()
+                || wrap(to - from).abs() <= LEG_YAW_TOL_RAD
+                || both_ways(from, to)
+                    .into_iter()
+                    .any(|by| arc_hit(fp, cost, at.0, at.1, from, by, by).is_none())
+        };
+        let mut out = Vec::with_capacity(path.len());
+        out.push(path[0]);
+        let (mut i, mut yaw) = (0, self.start.theta_rad);
+        while i < last {
+            let a = path[i];
+            // The leg as found, which is clear: the turn onto it was looked at with the leg before.
+            let mut best = (i + 1, path[i + 1]);
+            let mut run = Some((0.0, 0));
+            for j in i + 1..=last {
+                run = add(run, price(path[j - 1], path[j]));
+                let whole = (j == last && exact).then(|| (goal, add(run, price(path[j], goal))));
+                let corner = (j > i + 1).then_some((path[j], run));
+                for (b, run) in [whole, corner].into_iter().flatten() {
+                    let to = bearing(a, b);
+                    let next = match path.get(j + 1) {
+                        Some(&n) => bearing(b, n),
+                        None if onto_heading => self.goal.theta_rad,
+                        None => f64::NAN,
+                    };
+                    if price(a, b)
+                        .zip(run)
+                        .is_some_and(|(p, run)| p.1 <= run.1 || p.0 <= run.0 + 1e-9)
+                        && drive_clear(cost, fp, a, b)
+                        && turns(a, yaw, to)
+                        && turns(b, to, next)
+                    {
+                        best = (j, b);
+                        break;
+                    }
+                }
+            }
+            out.push(best.1);
+            yaw = bearing(a, best.1);
+            i = best.0;
+        }
         out
     }
 }
