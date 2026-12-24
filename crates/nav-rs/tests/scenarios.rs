@@ -6,7 +6,8 @@
 //!
 //! Each scene must: reach the goal within RPP's tolerances (of the planner's goal, itself within
 //! 0.25 m of the asked one), never have an occupied cell under
-//! the box, never need the guard to stop it, inside its time limit. MPPI and RPP both. MPPI is
+//! the box, never need the guard to stop it, inside its time limit. MPPI and RPP both,
+//! and straight legs on `SpinAStar`'s paths. MPPI is
 //! unbudgeted here, so the runs are the same on any machine; `mppi_fits_a_1_ms_budget` (ignored:
 //! run it `--release -- --ignored`) runs them again at a 1 ms budget and counts the cuts.
 
@@ -18,7 +19,7 @@ use nav_rs::follow::{Base, DiffDriveBase, FollowParams};
 use nav_rs::footprint::REFERENCE_BOX;
 use nav_rs::guard::{Aimed, GuardParams, Verdict, guard_aimed};
 use nav_rs::mppi::MppiParams;
-use nav_rs::planner::{PlanOpts, Turns, first_blocked, plan_turning};
+use nav_rs::planner::{PlanOpts, Planner, SpinAStar, Turns, first_blocked, plan_turning};
 use nav_rs::sim::{Rect, room};
 use nav_rs::zones::{DEFAULT_MARGIN_M, ZoneLayer, footprint_touches};
 use nav_rs::{Grid, Pose2};
@@ -238,6 +239,31 @@ fn plan_from(cost: &Grid<u8>, q: Pose2, goal: (f64, f64, f64)) -> Vec<(f64, f64)
     plan_turning(cost, (q.x_m, q.y_m), (goal.0, goal.1), &opts, &turns).unwrap_or_default()
 }
 
+/// The way from `q`, by the planner whose paths `spec` drives as they are meant.
+fn plan_for(
+    spec: &ControllerSpec,
+    cost: &Grid<u8>,
+    q: Pose2,
+    goal: (f64, f64, f64),
+) -> Vec<(f64, f64)> {
+    if !matches!(spec, ControllerSpec::Legs(_)) {
+        return plan_from(cost, q, goal);
+    }
+    let opts = PlanOpts {
+        goal_tolerance_m: 0.25,
+        footprint: REFERENCE_BOX,
+        ..PlanOpts::default()
+    };
+    let to = Pose2 {
+        x_m: goal.0,
+        y_m: goal.1,
+        theta_rad: goal.2,
+    };
+    SpinAStar::new(opts, base().limits)
+        .plan(cost, q, to)
+        .unwrap_or_default()
+}
+
 fn run(scene: &Scene, spec: ControllerSpec) -> Outcome {
     run_guarded(scene, spec, true)
 }
@@ -280,7 +306,7 @@ fn run_painted(
     let mut out = Outcome::default();
     let mut q = scene.start;
     let mut cost = costmap(&static_world, &params);
-    let mut path = plan_from(&cost, q, scene.goal);
+    let mut path = plan_for(&spec, &cost, q, scene.goal);
     assert!(path.len() >= 2, "{}: no plan", scene.name);
     if std::env::var_os("SCENARIO_PATHS").is_some() {
         println!("{}: {:?}", scene.name, path);
@@ -310,7 +336,7 @@ fn run_painted(
             // A global plan at 1 Hz; the kept path is swapped only when the crop blocks it.
             cost = costmap(g, &params);
             if first_blocked(&path, &crop, &REFERENCE_BOX).is_some() {
-                let fresh = plan_from(&cost, q, scene.goal);
+                let fresh = plan_for(&spec, &cost, q, scene.goal);
                 if fresh.len() >= 2 {
                     path = fresh;
                     c.new_path();
@@ -424,6 +450,18 @@ fn mppi_drives_every_scenario() {
             s.name, o.t, o.replans, o.fallbacks, o.guard_slowed, o.dv_sum, o.end.x_m, o.end.y_m
         );
         check(&s, &o, "mppi");
+    }
+}
+
+#[test]
+fn legs_drive_spin_plans_through_every_scenario() {
+    for s in scenes() {
+        let o = run(&s, ControllerSpec::Legs(follow()));
+        println!(
+            "legs {:28} {:5.1} s replans {} slowed {} end ({:.2},{:.2})",
+            s.name, o.t, o.replans, o.guard_slowed, o.end.x_m, o.end.y_m
+        );
+        check(&s, &o, "legs");
     }
 }
 

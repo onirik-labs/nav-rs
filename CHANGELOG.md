@@ -28,9 +28,20 @@ The three crates share one version; `nav-rs` is the one published to crates.io.
 - Python `room` raises `ValueError` past 25 million cells or for a corner farther than
   1e5 m from the origin; `LogitGrid`, `CostGrid` and `LogitGrid.from_occupancy` raise it for an
   origin farther than 1e5 m; `plan(turning=False)` on a `LogitGrid` raises it.
+- `controller::ControllerSpec` and `controller::LocalController` have a new variant, `Legs`: a
+  `match` on them needs an arm for it.
 
 ### Added
 
+- `planner::SpinAStar`: a `Planner` over cells and sixteen headings for a box that turns on the
+  spot and drives straight. It finds a way made of short legs and part turns where a whole turn
+  does not fit, also to a goal behind the base. `SpinAStar::plan_or_nearest` returns
+  `planner::Unreached` on a refusal: the error and, as `planner::Nearest`, the reachable spot
+  nearest to the goal with the way there.
+  `SpinAStar::guarded_by` takes the guard's and the follower's parameters where they are not the
+  defaults, so that no leg ends where that guard would hold the base short of it.
+- `follow_legs::LegFollower` and `ControllerSpec::Legs`: a controller that drives a path's legs
+  straight and turns on the spot at its corners, for the paths of `SpinAStar`.
 - `explore::Explorer`: goal after goal until nothing is left to see or a budget of time and metres
   is spent. It waits until the base has seen enough floor round it to turn, takes the goal with
   the most gain for the time of its path and does not repeat one that showed nothing. A step
@@ -57,6 +68,8 @@ The three crates share one version; `nav-rs` is the one published to crates.io.
 
 ### Changed
 
+- `explore::Known::new` keeps floor beside a cell the floor sensor is not sure of (`Sight::Unsure`).
+  Beside a cell never seen it is left out as before.
 - `simplify`, and with it `plan_turning`, also takes a shortcut that costs no more than the run it
   replaces, though it crosses a costlier cell: paths beside obstacles have fewer corners.
 - `guard`, `guard_aimed`, `guard_zoned`, `Mux::tick`, `Follower::step`, `Controller::step`,

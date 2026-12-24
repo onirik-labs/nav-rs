@@ -595,8 +595,17 @@ pub(crate) fn arc_hit(
 /// Whether a turn in place at `pose` through `by` radians (`w` says which way a zero turn goes)
 /// sweeps no occupied cell: what the guard admits a turn with a target on where the corner circle
 /// is blocked, and what MPPI hands RPP only when it holds.
+///
+/// The sweep looks at headings a step apart, counted from `pose`, so later in the same turn it looks
+/// at others: a turn to be begun is asked about with [`spare`].
 pub(crate) fn turn_clear(fp: &Footprint, crop: &Grid<u8>, pose: Pose2, by: f64, w: f64) -> bool {
     arc_hit(fp, crop, pose.x_m, pose.y_m, pose.theta_rad, by, w).is_none()
+}
+
+/// `fp` with half a step of the sweep more on every side: a turn that is clear with it is clear for
+/// `fp` from whichever heading it is swept.
+pub(crate) fn spare(fp: Footprint, cost: &Grid<u8>) -> Footprint {
+    fp.grown(SWEEP_STEP_CELLS / 2.0 * cost.res)
 }
 
 /// The signed turn from `from` to `to` the way `w` turns: the long way round if `w` points so.

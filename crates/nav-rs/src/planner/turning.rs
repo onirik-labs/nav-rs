@@ -13,7 +13,7 @@ use super::{PlanError, PlanOpts, clear, plan};
 
 /// The longest straight lead-out [`plan_turning`] tries ahead of a start that may not turn: about
 /// a body length and a half, so the lead-out stays near the start.
-const LEAD_MAX_M: f64 = 1.0;
+pub(super) const LEAD_MAX_M: f64 = 1.0;
 
 /// Of the carrot's distance at speed, how far short of a vertex RPP may turn in place.
 const TURN_WINDOW: f64 = 1.0;

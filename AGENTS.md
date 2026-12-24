@@ -8,17 +8,18 @@ simulator), with Python bindings and an MCP server. Version 0.2.x; the API is st
 
 - `crates/nav-rs`: lib `nav_rs`, the one crate published to crates.io. At the root: `Pose2` (with
   `compose`, `inverse`, `between`, `apply`), `Twist2` and `wrap_pi` (`pose.rs`), `Grid<T>`
-  (`grid.rs`) and the `cells` constants (`cells.rs`). Modules: costmap, denoise, footprint, zones, planner, follow, mppi,
-  controller, guard, state, navigator, goals, mux, behaviors, blocked, explore, mapping, localize,
+  (`grid.rs`) and the `cells` constants (`cells.rs`). Modules: costmap, denoise, footprint, zones, planner, follow,
+  follow_legs, mppi, controller, guard, state, navigator, goals, mux, behaviors, blocked, explore, mapping, localize,
   sim, and `mcp` behind the `mcp` feature. `planner/` (`mod.rs`: `PlanError` and the `Planner`
-  trait; `astar.rs`, `turning.rs`, `zones.rs`, `check.rs`), `mppi/` (`mod.rs`, `params.rs`, `rollout.rs`, `cost.rs`, `pool.rs`,
+  trait; `astar.rs`, `turning.rs`, `zones.rs`, `check.rs`; `spin.rs` with `spin/`: `cells.rs`, `mask.rs`,
+  `tests.rs`), `mppi/` (`mod.rs`, `params.rs`, `rollout.rs`, `cost.rs`, `pool.rs`,
   `follower.rs`), `explore/` (`mod.rs`: frontiers and grid queries; `floor.rs`, `strategy.rs`,
   `explorer.rs`), `navigator/` (`mod.rs`, `tests.rs`), `goals/` (`mod.rs`: `check_goal`;
   `places.rs`, `mission.rs`), `guard/` (the tests of `guard.rs`: `tests.rs`, `speed_tests.rs`) and
   `zones/` (submodules of `zones.rs`: `geometry.rs`, `raster.rs`, `speed.rs` with `SpeedZones`,
   `tests.rs`) are directories. `check.rs` (crate-private) holds the checks the parameter
   `validate` methods share; `planner/check.rs` is the path check. `tests/` (scenarios, paths,
-  sim_loop, serde_params, navigator, wire_codes). `examples/`: quickstart, bring_your_own_loop,
+  sim_loop, spin_alloc, serde_params, navigator, wire_codes). `examples/`: quickstart, bring_your_own_loop,
   custom_controller, keepout_zones, explore, navigator_recovery, mission, localize_slip, mppi_bench.
 - `crates/nav-odometry`: kinematics, tick integrator, gyro yaw; depends on `nav-rs`, not
   published. `tests/paths.rs`, `examples/wheel_odometry.rs`.

@@ -65,7 +65,9 @@ impl Known {
     /// or y, and no sensor has shown a thing in it: a floor sensor leaves such specks out, and
     /// one of them keeps a base from turning. `gap_m` is the widest thing the floor sensor could
     /// miss that the base may roll over. Floor beside unknown is left out, a cell wide: the edge
-    /// of what was seen is no surer than the pose it was seen from.
+    /// of what was seen is no surer than the pose it was seen from. Beside a cell the floor sensor
+    /// has seen and is not sure of ([`Sight::Unsure`]) it stays: that is no edge of what was seen, and
+    /// the cell itself is unknown.
     pub fn new(map: &Grid<FloorCell>, gap_m: f64) -> Self {
         let class = |e: &FloorCell| match e.sight {
             _ if is_occupied(e.range) => OCCUPIED_CELL,
@@ -104,7 +106,11 @@ impl Known {
         );
         let edge = |x: i64, y: i64| {
             (-1..=1).any(|dy| {
-                (-1..=1).any(|dx| cell(&whole, x + dx, y + dy).is_none_or(|c| c == GRID_UNKNOWN))
+                (-1..=1).any(|dx| {
+                    let (x, y) = (x + dx, y + dy);
+                    let unsure = || map.at(x as usize, y as usize).sight == Sight::Unsure;
+                    cell(&whole, x, y).is_none_or(|c| c == GRID_UNKNOWN && !unsure())
+                })
             })
         };
         let floor = (0..map.data.len())
@@ -225,6 +231,19 @@ mod tests {
         g.data[8 * 20 + 9] = blank();
         g.data[7 * 20 + 9] = hit;
         assert_eq!(Known::new(&g, 0.10).floor.at(9, 8), GRID_UNKNOWN);
+    }
+
+    /// What the sensor is not sure of is no edge of what it has seen: only the cell itself is out.
+    #[test]
+    fn floor_beside_an_unsure_cell_stays_floor() {
+        for (sight, beside) in [(Sight::Unsure, true), (Sight::Never, false)] {
+            let k = Known::new(&with(&square(5), FloorCell { sight, ..blank() }), 0.10);
+            assert_eq!(
+                k.floor.at(7, 10),
+                if beside { FREE_CELL } else { GRID_UNKNOWN }
+            );
+            assert_eq!(k.floor.at(10, 10), GRID_UNKNOWN, "{sight:?}");
+        }
     }
 
     #[test]

@@ -30,8 +30,8 @@ the twist. It proposes; the guard disposes, and stays the last stage before the 
 | Grid | `nav_rs::Grid<T>` | Row-major, cell (0, 0) lower-left corner at `origin`, the OccupancyGrid convention. `i8` log-odds, with `cells::GRID_UNKNOWN` for never observed. |
 | Clean | `denoise`, `zones` | Remove speckle; paint keep-out polygons as occupied. They edit the grid before it is costed. |
 | Cost | `costmap` | `i8` logits to `u8` costs: `FREE` 0 up to `LETHAL` 254, `NO_INFORMATION` 255, inflation by the footprint. `UnknownPolicy` is `Traverse` or `Forbid`. |
-| Plan | `planner` | `plan`, `plan_turning`, `plan_with_zones`; the `Planner` trait. `plan_valid` and `first_blocked` check a path against a newer costmap. |
-| Control | `follow` (regulated pure pursuit), `mppi`, `controller` | The `Controller` trait; `LocalController` is the enum the loop holds. MPPI falls back to RPP when no rollout is drivable. |
+| Plan | `planner` | `plan`, `plan_turning`, `plan_with_zones`; `SpinAStar`, a search over cells and headings for a box that turns on the spot; the `Planner` trait. `plan_valid` and `first_blocked` check a path against a newer costmap. |
+| Control | `follow` (regulated pure pursuit), `follow_legs` (straight legs, turns on the spot), `mppi`, `controller` | The `Controller` trait; `LocalController` is the enum the loop holds. MPPI falls back to RPP when no rollout is drivable. |
 | Guard | `guard` | Sweeps the outline along the command over a stopping horizon; returns `Verdict::{Admit, Slowed, Limited, Stopped(reason)}`. `guard_zoned` first holds the command to the top speed of any speed zone on its sweep. A box is also judged between samples near an occupied cell, a quarter cell of outline travel apart; past 32 poses a sample, a box in contact is slowed on the same arc until it fits (`Slowed`), any other is judged at 32 with a grown outline. A command it cannot sweep (a non-finite twist or pose, a sweep too long to sample, a negative or NaN stop time, a keep-out that is not finite or has no positive radius, a `GuardParams` set `validate` refuses) is stopped as `Unsweepable`. |
 | Mux | `mux` | One owner rule: estop, then a fresh operator stick, then autonomy, then nobody. |
 | State | `state` | Goal lifecycle (`Idle`, `Planning`, `Following`, `Succeeded`, `Aborted`, `Canceled`, `PausedTeleop`, `Blocked`, `Acting`) and its transition function. |
@@ -117,8 +117,9 @@ build possible (`just wasm`).
 | Obstacle / voxel layer | the grid you pass in, or `mapping::Mapper` | A planar log-odds mapper from range scans; anything richer is yours. |
 | Inflation layer | `CostParams` (inscribed radius, inflation, `inflation_cost`) | Same cost scale: 253 inscribed, 254 lethal, 255 no information. |
 | Keepout filter | `zones::ZoneLayer`, `costmap::paint_keepouts` | Polygons and circles, with margins and caps. |
-| Planner server (NavFn, Smac) | `planner` (`plan`, `plan_turning`) and the `Planner` trait | A* on the costmap; `TurningAStar` models in-place turns. |
+| Planner server (NavFn, Smac) | `planner` (`plan`, `plan_turning`) and the `Planner` trait | A* on the costmap; `TurningAStar` models in-place turns; `SpinAStar` searches headings too. |
 | Controller server (RPP) | `follow::Follower` | Regulated pure pursuit. |
+| Controller server (Rotation Shim) | `follow_legs::LegFollower` | Turns on the spot at every corner that has something near it. |
 | Controller server (MPPI) | `mppi::Mppi`, `MppiFollower` | Seeded, deterministic; scores rollouts by the guard's rules. |
 | Controller plugin interface | `controller::Controller` | Closed enum `LocalController` on the hot path. |
 | Collision monitor | `guard::guard` | A stop or a slow-down on the command, never a replan. |

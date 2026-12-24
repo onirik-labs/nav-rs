@@ -80,8 +80,8 @@ sentinel. These numbers are frozen: map writers encode cells with them.
 | `denoise`, `zones` | remove speckle, paint keep-out polygons as occupied: they edit the grid before it is costed |
 | `costmap` | `i8` log-odds to `u8` costs, inflated by the footprint; `UnknownPolicy` is `Traverse` or `Forbid` |
 | `footprint` | the base's outline and the checks against it |
-| `planner` | A* on the costmap (`plan`, `plan_turning`, `plan_with_zones`), the `Planner` trait, path checks |
-| `follow`, `mppi`, `controller` | regulated pure pursuit, MPPI, and the `Controller` trait the loop holds |
+| `planner` | A* on the costmap (`plan`, `plan_turning`, `plan_with_zones`), over cells and headings (`SpinAStar`), the `Planner` trait, path checks |
+| `follow`, `follow_legs`, `mppi`, `controller` | regulated pure pursuit, straight legs with turns on the spot, MPPI, and the `Controller` trait the loop holds |
 | `guard` | sweeps the outline along a command to a stop: admit, slow, limit to a speed zone, or stop |
 | `mux` | one owner of the base: estop, then a fresh operator stick, then autonomy |
 | `state` | the goal lifecycle and its transition function |
@@ -93,6 +93,16 @@ sentinel. These numbers are frozen: map writers encode cells with them.
 | `localize` | a correlative scan matcher that refines a pose against a map, with agreement before a correction is adopted |
 | `sim` | the whole loop over a world grid and a differential base, plain or through the navigator, with a range sensor, odometry slip and a believed pose |
 
+## Choosing a planner
+
+- **`TurningAStar`** searches cells alone. It wants room for the whole turn at the start, or for a
+  straight lead-out to where there is. It is the default in `Sim`.
+- **`SpinAStar`** searches cells at sixteen headings, for a box on a differential drive. It finds
+  the way out of a tight spot made of short legs and part turns, and drives with
+  `ControllerSpec::Legs`. Keep the planner from one plan to the next: it keeps its working memory.
+  `SpinAStar::plan_or_nearest` says, when the goal is out of reach, how near the base can get and
+  the way there; whether to go is the caller's choice.
+
 ## Choosing a controller
 
 - **RPP** (`follow::Follower`) tracks the plan. It is cheap and predictable, and it stops where
@@ -100,9 +110,12 @@ sentinel. These numbers are frozen: map writers encode cells with them.
 - **MPPI** (`mppi::MppiFollower`) samples control sequences round the plan and scores them by the
   guard's own rules, so it can go round an obstacle the plan did not see. When no sample is
   drivable it falls back to RPP.
+- **Legs** (`follow_legs::LegFollower`) drives each leg of the path straight and turns on the spot
+  at its corners, where the path was checked for it: for `SpinAStar`'s paths. It goes round a
+  corner without a stop only with nothing near it.
 
-Both sit behind the guard: neither can send a twist the guard has not judged. In `Sim`, choose with
-`SimParams::controller` (`ControllerSpec::Rpp` or `ControllerSpec::Mppi`).
+All sit behind the guard: none can send a twist the guard has not judged. In `Sim`, choose with
+`SimParams::controller` (`ControllerSpec::Rpp`, `ControllerSpec::Mppi` or `ControllerSpec::Legs`).
 
 ## What the guard checks
 

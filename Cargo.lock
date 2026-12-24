@@ -399,7 +399,7 @@ dependencies = [
 
 [[package]]
 name = "nav-media"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "gif",
  "nav-rs",
@@ -407,7 +407,7 @@ dependencies = [
 
 [[package]]
 name = "nav-odometry"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "glam",
  "nav-rs",
@@ -416,7 +416,7 @@ dependencies = [
 
 [[package]]
 name = "nav-py"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "nav-odometry",
  "nav-rs",
@@ -428,7 +428,7 @@ dependencies = [
 
 [[package]]
 name = "nav-rs"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "glam",
  "rmcp",
