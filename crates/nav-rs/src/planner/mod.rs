@@ -4,8 +4,8 @@
 //! obstacle is within its circumscribed radius; [`first_blocked`] runs the same check, so a
 //! path check never refuses a path its planner made.
 //!
-//! Four parts: [`plan`] and [`simplify`] (plain A*), [`plan_turning`] (where the base may turn in
-//! place), [`plan_with_zones`] (keep-out attribution) and the path checks [`plan_valid`] and
+//! Five parts: [`plan`] and [`simplify`] (plain A*), [`plan_turning`] (where the base may turn in
+//! place), [`SpinAStar`] (cells and headings), [`plan_with_zones`] (keep-out attribution) and the path checks [`plan_valid`] and
 //! [`first_blocked`]; the [`Planner`] trait and its wrappers are here.
 
 mod astar;

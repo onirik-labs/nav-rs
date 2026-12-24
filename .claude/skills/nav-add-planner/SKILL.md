@@ -6,7 +6,7 @@ description: Use when adding a path planner to nav-rs: the Planner trait, what a
 # Add a planner
 
 Trait (`crates/nav-rs/src/planner/mod.rs`, with `PlanError`; the existing planners are in
-`astar.rs`, `turning.rs` and `zones.rs` beside it, the path checks in `check.rs`):
+`astar.rs`, `turning.rs`, `spin.rs` and `zones.rs` beside it, the path checks in `check.rs`):
 
 ```rust
 pub trait Planner<Map: ?Sized = Grid<u8>> {
@@ -14,7 +14,7 @@ pub trait Planner<Map: ?Sized = Grid<u8>> {
 }
 ```
 
-Existing: `AStar`, `TurningAStar`, `ZonedAStar` (map is `Grid<i8>` logits).
+Existing: `AStar`, `TurningAStar`, `SpinAStar`, `ZonedAStar` (map is `Grid<i8>` logits).
 
 Steps:
 1. Implement the trait on a params struct (derive `serde` under `cfg_attr(feature = "serde")`, add `validate()` if it has knobs).

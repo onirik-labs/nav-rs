@@ -10,15 +10,15 @@ Crates: `nav-rs` (the stack; at its root Pose2 and its frame algebra, Twist2, Gr
 `nav_rs::mcp` and the binary `nav-mcp`, behind nav-rs's `mcp` feature.
 
 Flow: grid (`Grid<i8>` logits) -> `denoise`/`zones` -> `costmap` (`Grid<u8>`) -> crop -> `planner`
--> `controller` (`follow` RPP or `mppi`) -> `guard` -> `mux` -> base. The `navigator` sits between
+-> `controller` (`follow` RPP, `follow_legs` or `mppi`) -> `guard` -> `mux` -> base. The `navigator` sits between
 the goal state machine and the controller (asks for plans, proposes the twist, reads the guard's
 verdict back); `goals` checks a goal before it is planned and sequences missions; `mapping` and
 `localize` turn range scans into a grid and a pose correction. `sim` runs the whole loop, plain
 or through the navigator.
 
 Where things live in `crates/nav-rs/src`: `planner/` (`mod.rs` the `Planner` trait and
-`PlanError`, `astar.rs` A* and its collision checks, `turning.rs`, `zones.rs`, `check.rs` path
-checks), `mppi/` (`params.rs`, `rollout.rs`, `cost.rs`, `pool.rs`, `follower.rs`), `guard.rs`
+`PlanError`, `astar.rs` A* and its collision checks, `turning.rs`, `spin.rs` (and `spin/`)
+over cells and headings, `zones.rs`, `check.rs` path checks), `mppi/` (`params.rs`, `rollout.rs`, `cost.rs`, `pool.rs`, `follower.rs`), `guard.rs`
 (tests in `guard/tests.rs` and `guard/speed_tests.rs`), `check.rs` (crate-private: the checks the
 parameter `validate` methods share; not `planner/check.rs`), `state.rs` goal lifecycle,
 `navigator/` goal supervision and recovery, `goals/` (`check_goal`, `places.rs`, `mission.rs`),

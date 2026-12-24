@@ -6,7 +6,8 @@
 //!
 //! Each scene must: reach the goal within RPP's tolerances (of the planner's goal, itself within
 //! 0.25 m of the asked one), never have an occupied cell under
-//! the box, never need the guard to stop it, inside its time limit. MPPI and RPP both. MPPI is
+//! the box, never need the guard to stop it, inside its time limit. MPPI and RPP both,
+//! and straight legs on `SpinAStar`'s paths. MPPI is
 //! unbudgeted here, so the runs are the same on any machine; `mppi_fits_a_1_ms_budget` (ignored:
 //! run it `--release -- --ignored`) runs them again at a 1 ms budget and counts the cuts.
 

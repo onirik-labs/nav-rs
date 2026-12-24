@@ -28,9 +28,18 @@ The three crates share one version; `nav-rs` is the one published to crates.io.
 - Python `room` raises `ValueError` past 25 million cells or for a corner farther than
   1e5 m from the origin; `LogitGrid`, `CostGrid` and `LogitGrid.from_occupancy` raise it for an
   origin farther than 1e5 m; `plan(turning=False)` on a `LogitGrid` raises it.
+- `controller::ControllerSpec` and `controller::LocalController` have a new variant, `Legs`: a
+  `match` on them needs an arm for it.
 
 ### Added
 
+- `planner::SpinAStar`: a `Planner` over cells and sixteen headings for a box that turns on the
+  spot and drives straight. It finds a way made of short legs and part turns where a whole turn
+  does not fit, also to a goal behind the base. `SpinAStar::plan_or_nearest` returns
+  `planner::Unreached` on a refusal: the error and, as `planner::Nearest`, the reachable spot
+  nearest to the goal with the way there.
+- `follow_legs::LegFollower` and `ControllerSpec::Legs`: a controller that drives a path's legs
+  straight and turns on the spot at its corners, for the paths of `SpinAStar`.
 - `explore::Explorer`: goal after goal until nothing is left to see or a budget of time and metres
   is spent. It waits until the base has seen enough floor round it to turn, takes the goal with
   the most gain for the time of its path and does not repeat one that showed nothing. A step
