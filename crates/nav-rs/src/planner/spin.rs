@@ -43,7 +43,7 @@ const JOINED: u8 = u8::MAX;
 ///
 /// The goal's heading is honoured: the last turn onto it must be clear too, though it costs
 /// nothing. NaN means that any heading will do. A start less than half a cell from the goal gives
-/// a path of one point.
+/// the start twice, as a navigator takes one point for no path.
 ///
 /// It keeps its working memory, and what it read of the map while the map stays the same: keep
 /// the planner from one plan to the next. A circle turns freely, so for one it is [`plan`],
@@ -70,7 +70,7 @@ pub struct Unreached {
 /// The spot nearest to a goal, in a straight line, that the base can reach at some heading.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Nearest {
-    /// The way there, one point when the base already stands on it.
+    /// The way there, the start twice when the base already stands on it.
     pub path: Vec<(f64, f64)>,
     /// From its end to the goal, metres.
     pub short_m: f64,
@@ -590,7 +590,7 @@ impl Run<'_> {
     /// [`PlanOpts::max_expansions`].
     fn way_to(&mut self, spot: Spot, onto_heading: bool) -> Option<Vec<(f64, f64)>> {
         let Some(target) = spot.cell else {
-            return Some(vec![(self.start.x_m, self.start.y_m)]);
+            return Some(vec![(self.start.x_m, self.start.y_m); 2]);
         };
         self.to_goal.aim(self.cells, target);
         self.target = self.cells.xy(target);

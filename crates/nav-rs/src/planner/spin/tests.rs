@@ -41,6 +41,10 @@ fn check(path: &[(f64, f64)], cost: &Grid<u8>, fp: &Footprint, start: Pose2, goa
     assert!(plan_valid(path, cost, fp), "{path:?}");
     let mut yaw = start.theta_rad;
     for (i, p) in path.iter().enumerate() {
+        if path.get(i + 1) == Some(p) {
+            // No leg, so no turn onto one.
+            continue;
+        }
         let to = match path.get(i + 1) {
             Some(q) => (q.1 - p.1).atan2(q.0 - p.0),
             None if goal_yaw.is_nan() => return,
@@ -240,7 +244,7 @@ fn a_circle_a_start_at_the_goal_and_a_bad_start() {
     assert_eq!(p.plan(&c, s, e), Ok(plain));
     let c = costmap(&room(), &box_params());
     let mut p = SpinAStar::new(box_opts(), Limits::default());
-    assert_eq!(p.plan(&c, s, pose(0.51, 1.01, 0.0)), Ok(vec![(0.5, 1.0)]));
+    assert_eq!(p.plan(&c, s, pose(0.51, 1.01, 0.0)), Ok(vec![(0.5, 1.0); 2]));
     for (bad, error) in [
         (pose(0.02, 1.0, 0.0), PlanError::StartInLethal),
         (pose(-1.0, 1.0, 0.0), PlanError::StartOffGrid),

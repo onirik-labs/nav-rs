@@ -66,6 +66,8 @@ The three crates share one version; `nav-rs` is the one published to crates.io.
 
 ### Changed
 
+- `explore::Known::new` keeps floor beside a cell the floor sensor is not sure of (`Sight::Unsure`).
+  Beside a cell never seen it is left out as before.
 - `simplify`, and with it `plan_turning`, also takes a shortcut that costs no more than the run it
   replaces, though it crosses a costlier cell: paths beside obstacles have fewer corners.
 - `guard`, `guard_aimed`, `guard_zoned`, `Mux::tick`, `Follower::step`, `Controller::step`,
