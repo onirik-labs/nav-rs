@@ -1,4 +1,4 @@
-//! The [`Explorer`]: one exploration from its first free turn to its end.
+//! The [`Explorer`]: one exploration from its first goal to its end.
 
 use super::floor::like;
 use super::{Known, Offer, Strategy, is_free, known_free};
@@ -14,6 +14,9 @@ const TRIES: usize = 5;
 /// A goal this near one that has shown nothing, and within [`Strategy::same_rad`] of its heading,
 /// would show nothing too.
 const SAME_M: f64 = 0.25;
+/// A base this near a target is there: a planner may end a path as far off as its tolerance, and the
+/// follower stops short of that by its own.
+const THERE_M: f64 = 0.35;
 
 /// The base, what a goal must show, and the budget.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -68,11 +71,13 @@ impl ExplorerParams {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum End {
+    /// The base is at the last [`Strategy::target`].
+    Reached,
     /// No goal is expected to show enough.
     NothingLeft,
-    /// There is more to see, and no path to any of it.
+    /// There is more to see or a target to reach, and no path to any of it.
     NoWay,
-    /// There is more to see, and no room to turn where the base stands.
+    /// The same, and no room to turn where the base stands.
     NoRoomToTurn,
     MaxTime,
     MaxDistance,
@@ -82,7 +87,7 @@ pub enum End {
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum Step {
-    /// The base has not seen enough floor round it to turn: somebody else must drive it on.
+    /// No goal yet: the base has seen no way to one, and somebody else must drive it on.
     Wait,
     /// Set this goal, in place of the one before.
     Go(Pose2),
@@ -96,6 +101,8 @@ struct Current {
     goal: Pose2,
     since_ns: u64,
     known_m2: f64,
+    /// Of the target, if that is the goal: how far it was.
+    target_m: Option<f64>,
 }
 
 /// Goal after goal from a [`Strategy`], within a budget. It moves nothing: the goals go to a
@@ -108,15 +115,17 @@ struct Current {
 pub struct Explorer<S> {
     params: ExplorerParams,
     strategy: S,
-    /// When the base could turn for the first time: the budget counts from here.
+    /// When the first goal was set: the budget counts from here.
     since_ns: Option<u64>,
     at: Pose2,
     driven_m: f64,
     current: Option<Current>,
     /// Goals that have shown nothing.
     empty: Vec<Pose2>,
-    /// Spots no path reached in the steps since the last goal.
-    no_way: Vec<(f64, f64)>,
+    /// Goals no path reached in the steps since the last one set.
+    no_way: Vec<Pose2>,
+    /// Where the base stood when the target had been its goal and it had come no nearer.
+    given_up: Vec<(f64, f64)>,
     end: Option<End>,
 }
 
@@ -134,11 +143,17 @@ impl<S: Strategy> Explorer<S> {
             current: None,
             empty: Vec::new(),
             no_way: Vec::new(),
+            given_up: Vec::new(),
             end: None,
         })
     }
 
-    /// Metres driven since the base could turn.
+    /// With the targets still ahead, if it has any.
+    pub fn strategy(&self) -> &S {
+        &self.strategy
+    }
+
+    /// Metres driven since the first goal.
     pub fn driven_m(&self) -> f64 {
         self.driven_m
     }
@@ -146,8 +161,10 @@ impl<S: Strategy> Explorer<S> {
     /// Call it with every new map. `active`: the goal set last still runs. Once it has ended,
     /// `known` must be from after its end: the goal is judged by what it has shown.
     /// An `at` that is not finite is no place: nothing is driven or chosen, and time runs on.
-    /// `route` plans from one pose to another, or finds no way. It is asked for a few spots a
-    /// step, once each whatever the heading, and only for those that known floor leads to.
+    /// `route` plans from one pose to another, or finds no way. It is asked at most a few times a
+    /// step: once for each spot that known floor leads to, whatever the heading, and for each turn
+    /// where the base stands, when the floor round it is too little for a whole one. For a target
+    /// the heading it is asked for is NaN: any will do ([`Turns`](crate::planner::Turns) takes it).
     pub fn step(
         &mut self,
         now_ns: u64,
@@ -161,18 +178,40 @@ impl<S: Strategy> Explorer<S> {
         }
         let p = self.params;
         let placed = [at.x_m, at.y_m, at.theta_rad].iter().all(|v| v.is_finite());
-        let Some(since_ns) = self.since_ns else {
-            if !(placed && known_free(known.floor(), at.x_m, at.y_m, p.clearance_m)) {
-                return Step::Wait;
-            }
-            self.at = at;
-            self.since_ns = Some(now_ns);
-            return self.choose(now_ns, at, known, route);
-        };
-        if placed {
-            self.driven_m += (at.x_m - self.at.x_m).hypot(at.y_m - self.at.y_m);
+        let moved_m = (at.x_m - self.at.x_m).hypot(at.y_m - self.at.y_m);
+        if placed && self.since_ns.is_some() {
+            self.driven_m += moved_m;
             self.at = at;
         }
+        // Before the budgets: who arrives with the last metre has arrived. A target on the way is
+        // passed without a stop.
+        let mut passed = false;
+        while placed && self.is_there(at, known) {
+            if self.strategy.next_target() {
+                passed = true;
+                self.given_up.clear();
+            } else if active {
+                break;
+            } else {
+                return self.over(End::Reached);
+            }
+        }
+        let Some(since_ns) = self.since_ns else {
+            if !placed {
+                return Step::Wait;
+            }
+            if moved_m > SAME_M {
+                // Somebody has driven it on: from here a way may lead where none did.
+                self.no_way.clear();
+                self.at = at;
+            }
+            // No room to turn is asked for here: the route judges the first turn, or leads out.
+            let step = self.choose(now_ns, at, known, route);
+            if matches!(step, Step::Go(_)) {
+                (self.since_ns, self.at) = (Some(now_ns), at);
+            }
+            return step;
+        };
         let elapsed_s = |since: u64| now_ns.saturating_sub(since) as f64 * 1e-9;
         if elapsed_s(since_ns) >= p.max_s {
             return self.over(End::MaxTime);
@@ -183,15 +222,23 @@ impl<S: Strategy> Explorer<S> {
         if !placed {
             return Step::Keep;
         }
-        if let Some(c) = &self.current {
+        if let Some(c) = &self.current
+            && !passed
+        {
             if active && elapsed_s(c.since_ns) < p.goal_max_s {
                 return Step::Keep;
             }
-            if known.area_m2() - c.known_m2 < p.least_gain_m2 {
-                self.empty.push(c.goal);
+            match c.target_m {
+                // It is not there to show floor: tried again from nearer by, or from somewhere else.
+                Some(from_m) if self.target_m(at) > from_m - SAME_M => {
+                    self.given_up.push(spot(&at))
+                }
+                Some(_) => {}
+                None if known.area_m2() - c.known_m2 < p.least_gain_m2 => self.empty.push(c.goal),
+                None => {}
             }
-            self.current = None;
         }
+        self.current = None;
         self.choose(now_ns, at, known, route)
     }
 
@@ -199,6 +246,38 @@ impl<S: Strategy> Explorer<S> {
         self.current = None;
         self.end = Some(end);
         Step::Done(end)
+    }
+
+    fn go(&mut self, goal: Pose2, now_ns: u64, known: &Known, target_m: Option<f64>) -> Step {
+        self.no_way.clear();
+        self.current = Some(Current {
+            goal,
+            since_ns: now_ns,
+            known_m2: known.area_m2(),
+            target_m,
+        });
+        Step::Go(goal)
+    }
+
+    /// To the target from `q`; 0 without one.
+    fn target_m(&self, q: Pose2) -> f64 {
+        let to = |t: (f64, f64)| (t.0 - q.x_m).hypot(t.1 - q.y_m);
+        self.strategy.target().map_or(0.0, to)
+    }
+
+    /// At the target, with nothing but floor in between.
+    fn is_there(&self, at: Pose2, known: &Known) -> bool {
+        let Some((x, y)) = self.strategy.target() else {
+            return false;
+        };
+        let (g, d) = (known.floor(), self.target_m(at));
+        let n = (4.0 * d / g.res).ceil().max(1.0);
+        let free = |k: usize| {
+            let f = k as f64 / n;
+            g.at_xy(x + f * (at.x_m - x), y + f * (at.y_m - y))
+                .is_some_and(is_free)
+        };
+        d <= THERE_M && (0..n as usize).all(free)
     }
 
     fn choose(
@@ -210,79 +289,122 @@ impl<S: Strategy> Explorer<S> {
     ) -> Step {
         let p = self.params;
         let g = known.floor();
-        let mut offers = self.strategy.offers(known, at, p.clearance_m);
+        let waits = self.since_ns.is_none();
+        let on_floor = g.at_xy(at.x_m, at.y_m).is_some_and(is_free);
+        if waits && !on_floor {
+            return Step::Wait;
+        }
         let same_rad = self.strategy.same_rad();
+        let here = |q: &Pose2| (q.x_m - at.x_m).hypot(q.y_m - at.y_m) < g.res;
+        // One way leads to all headings of a spot, but for that where the base stands.
+        let one_way =
+            |a: &Pose2, b: &Pose2| spot(a) == spot(b) && (!here(a) || a.theta_rad == b.theta_rad);
+        let led_to = led_to(g, at);
+        let led = |q: &Pose2| {
+            here(q)
+                || led_to
+                    .as_ref()
+                    .is_none_or(|l| l.at_xy(q.x_m, q.y_m) == Some(true))
+        };
+        let mut tried: Vec<(Pose2, Option<Vec<_>>)> = Vec::new();
+
+        // The target itself, before all others.
+        let seen = |t: &(f64, f64)| g.at_xy(t.0, t.1).is_some_and(is_free);
+        let target = self.strategy.target().filter(seen);
+        let failed_here = |s: &(f64, f64)| (s.0 - at.x_m).hypot(s.1 - at.y_m) < SAME_M;
+        if let Some((x_m, y_m)) = target.filter(|_| !self.given_up.iter().any(failed_here)) {
+            let theta_rad = f64::NAN;
+            let any = Pose2 {
+                x_m,
+                y_m,
+                theta_rad,
+            };
+            if led(&any) && !self.no_way.iter().any(|q| spot(q) == spot(&any)) {
+                if let Some(path) = route(at, any) {
+                    let last = path.windows(2).rfind(|w| w[0] != w[1]);
+                    let along = |w: &[(f64, f64)]| (w[1].1 - w[0].1).atan2(w[1].0 - w[0].0);
+                    let theta_rad = last.map_or(at.theta_rad, along);
+                    let goal = Pose2 { theta_rad, ..any };
+                    return self.go(goal, now_ns, known, Some(self.target_m(at)));
+                }
+                tried.push((any, None));
+            }
+        }
+
+        let mut offers = self.strategy.offers(known, at, p.clearance_m);
+        // The base looks there already: what the map lacks of that view, one more look lacks too.
+        let stays = |q: &Pose2| here(q) && wrap(q.theta_rad - at.theta_rad).abs() <= same_rad;
         offers.retain(|o| {
-            o.gain_m2 >= p.least_gain_m2 && !self.empty.iter().any(|e| same(e, &o.goal, same_rad))
+            o.gain_m2 >= p.least_gain_m2
+                && !stays(&o.goal)
+                && !self.empty.iter().any(|e| same(e, &o.goal, same_rad))
         });
-        if offers.is_empty() {
+        let room = known_free(g, at.x_m, at.y_m, p.clearance_m);
+        if offers.is_empty() && target.is_none() {
+            // Without room round the base little is seen yet: driven on, it may see more.
+            if waits && !room {
+                return Step::Wait;
+            }
             return self.over(End::NothingLeft);
         }
-        let room = known_free(g, at.x_m, at.y_m, p.clearance_m);
-        let led_to = led_to(g, at);
-        let here = |q: &Pose2| (q.x_m - at.x_m).hypot(q.y_m - at.y_m) < g.res;
-        offers.retain(|o| {
-            let (x, y) = spot(&o.goal);
-            if here(&o.goal) {
-                room
-            } else {
-                !self.no_way.contains(&(x, y))
-                    && led_to.as_ref().is_none_or(|l| l.at_xy(x, y) == Some(true))
-            }
-        });
-        let rate = |o: &Offer, path: &[(f64, f64)]| o.gain_m2 / self.seconds(path, at, o.goal);
+        offers.retain(|o| led(&o.goal) && !self.no_way.iter().any(|q| one_way(q, &o.goal)));
+        // Nearer the target first, whatever the gain: compared before it.
+        let from_m = self.target_m(at);
+        let rate = |o: &Offer, path: &[(f64, f64)]| {
+            let nearer = self.target_m(o.goal) < from_m;
+            (nearer, o.gain_m2 / self.seconds(path, at, o.goal))
+        };
         let direct = |o: &Offer| {
             let path = [spot(&at), spot(&o.goal)];
             rate(o, if here(&o.goal) { &path[..1] } else { &path })
         };
-        offers.sort_by(|a, b| direct(b).total_cmp(&direct(a)));
-        // Every spot is routed once, for all the headings offered there.
-        let mut tried: Vec<(_, Option<Vec<_>>)> = Vec::new();
-        let mut best: Option<(f64, Pose2)> = None;
-        let mut untried = false;
+        offers.sort_by(|a, b| {
+            let (a, b) = (direct(a), direct(b));
+            b.0.cmp(&a.0).then(b.1.total_cmp(&a.1))
+        });
+        let mut best: Option<((bool, f64), Pose2)> = None;
+        // Whether one is left for the next step, and whether that is nearer the target.
+        let mut untried: Option<bool> = None;
         for o in &offers {
             // No path is shorter than the straight line: what is left cannot win.
             if best.is_some_and(|(b, _)| b >= direct(o)) {
                 break;
             }
-            let to = spot(&o.goal);
-            let i = match tried.iter().position(|(s, _)| *s == to) {
-                Some(i) => i,
-                None if tried.len() == TRIES => {
-                    untried = true;
-                    continue;
-                }
-                None => {
-                    let path = if here(&o.goal) {
-                        Some(vec![to])
-                    } else {
-                        route(at, o.goal)
-                    };
-                    tried.push((to, path));
-                    tried.len() - 1
-                }
+            let path = if here(&o.goal) && room {
+                Some(vec![spot(&o.goal)])
+            } else if let Some((_, path)) = tried.iter().find(|(q, _)| one_way(q, &o.goal)) {
+                path.clone()
+            } else if tried.len() == TRIES {
+                untried = untried.or(Some(direct(o).0));
+                None
+            } else {
+                let path = route(at, o.goal);
+                tried.push((o.goal, path.clone()));
+                path
             };
-            if let Some(path) = &tried[i].1 {
-                let r = rate(o, path);
+            if let Some(path) = path {
+                let r = rate(o, &path);
                 if best.is_none_or(|(b, _)| r > b) {
                     best = Some((r, o.goal));
                 }
             }
         }
-        let Some((_, goal)) = best else {
-            if untried {
-                self.no_way.extend(tried.iter().map(|(s, _)| *s));
-                return Step::Keep;
-            }
-            return self.over(if room { End::NoWay } else { End::NoRoomToTurn });
-        };
-        self.no_way.clear();
-        self.current = Some(Current {
-            goal,
-            since_ns: now_ns,
-            known_m2: known.area_m2(),
-        });
-        Step::Go(goal)
+        // What is not nearer the target has to wait until all that is has been tried.
+        if let Some(((nearer, _), goal)) = best
+            && (nearer || untried != Some(true))
+        {
+            return self.go(goal, now_ns, known, None);
+        }
+        if untried.is_some() {
+            self.no_way.extend(tried.iter().map(|(q, _)| *q));
+            return Step::Keep;
+        }
+        if waits {
+            // Somebody drives the base on: from there a way may lead where none does now.
+            self.no_way.clear();
+            return Step::Wait;
+        }
+        self.over(if room { End::NoWay } else { End::NoRoomToTurn })
     }
 
     /// The time from `at` along `path` onto `goal`'s heading, turning in place at each corner.
@@ -345,7 +467,7 @@ mod tests {
     use super::*;
     use crate::Grid;
     use crate::cells::GRID_UNKNOWN;
-    use crate::explore::{Frontiers, OCCUPIED_CELL};
+    use crate::explore::{Frontiers, OCCUPIED_CELL, Toward};
     use crate::test_support::{SEEN_FREE, floor, pose};
 
     type Route = fn(Pose2, Pose2) -> Option<Vec<(f64, f64)>>;
@@ -380,14 +502,36 @@ mod tests {
         Known::of_floor(floor())
     }
 
+    /// Known floor in a strip 0.8 m wide: no room for a whole turn of the default base.
+    fn strip() -> Known {
+        let mut g = Grid::new(0.0, 0.0, 0.05, 120, 80, GRID_UNKNOWN);
+        for iy in 32..48 {
+            g.data[iy * 120..(iy + 1) * 120].fill(crate::explore::FREE_CELL);
+        }
+        Known::of_floor(g)
+    }
+
     #[test]
-    fn it_waits_for_room_to_turn_and_the_budget_starts_then() {
+    fn it_starts_without_room_to_turn_when_a_route_exists() {
+        let at = pose(1.0, 2.0, 0.0);
+        let known = strip();
+        assert!(!known_free(known.floor(), at.x_m, at.y_m, 0.5));
+        let mut e = explorer(vec![offer(3.0, 2.0, 0.0, 1.0)]);
+        assert_eq!(
+            e.step(0, at, false, &known, straight),
+            Step::Go(pose(3.0, 2.0, 0.0))
+        );
+    }
+
+    #[test]
+    fn without_a_route_it_waits_and_the_budget_does_not_start() {
+        let none = |_: Pose2, _: Pose2| None;
         let mut e = explorer(vec![offer(3.0, 2.0, 0.0, 1.0)]);
         let dark = Known::of_floor(Grid::new(0.0, 0.0, 0.05, 120, 80, GRID_UNKNOWN));
-        assert_eq!(
-            e.step(0, pose(1.0, 2.0, 0.0), false, &dark, straight),
-            Step::Wait
-        );
+        // Not on known floor, whatever the route says; then on it, and no way.
+        let from = pose(1.0, 2.0, 0.0);
+        assert_eq!(e.step(0, from, false, &dark, straight), Step::Wait);
+        assert_eq!(e.step(S, from, false, &strip(), none), Step::Wait);
         // Long past the budget, 1 m on.
         let late = 5000 * S;
         let at = pose(2.0, 2.0, 0.0);
@@ -397,6 +541,28 @@ mod tests {
         );
         assert_eq!(e.step(late + S, at, true, &seen(), straight), Step::Keep);
         assert_eq!(e.driven_m(), 0.0);
+    }
+
+    #[test]
+    fn to_stay_as_it_stands_is_no_goal() {
+        let at = pose(2.0, 2.0, 0.0);
+        let stay = offer(2.0, 2.0, 10.0, 2.0);
+        let step = |offers| explorer(offers).step(0, at, false, &seen(), straight);
+        assert_eq!(step(vec![stay]), Step::Done(End::NothingLeft));
+        let on = offer(3.0, 2.0, 0.0, 1.0);
+        assert_eq!(step(vec![stay, on]), Step::Go(on.goal));
+    }
+
+    #[test]
+    fn a_turn_on_the_spot_needs_room_or_a_route() {
+        let at = pose(1.0, 2.0, 0.0);
+        let turn = vec![offer(1.0, 2.0, 90.0, 1.0)];
+        let none = |_: Pose2, _: Pose2| None;
+        let on =
+            |known: &Known, route: Route| explorer(turn.clone()).step(0, at, false, known, route);
+        assert_eq!(on(&strip(), none), Step::Wait);
+        assert_eq!(on(&strip(), straight), Step::Go(turn[0].goal));
+        assert_eq!(on(&seen(), none), Step::Go(turn[0].goal));
     }
 
     #[test]
@@ -462,12 +628,23 @@ mod tests {
             .map(|k| offer(2.5 + 0.4 * f64::from(k), 2.0, 0.0, 1.0))
             .collect();
         let at = pose(2.0, 2.0, 0.0);
-        for (open_from, last) in [
-            (4.8, Step::Go(offers[6].goal)),
-            (9.0, Step::Done(End::NoWay)),
+        // Before the first goal and after it.
+        let first = offer(2.0, 3.0, 90.0, 9.0);
+        for (begun, open_from, search, last) in [
+            (false, 4.8, Step::Keep, Step::Go(offers[6].goal)),
+            (false, 9.0, Step::Keep, Step::Wait),
+            (true, 4.8, Step::Keep, Step::Go(offers[6].goal)),
+            (true, 9.0, Step::Keep, Step::Done(End::NoWay)),
         ] {
             let mut e = explorer(offers.clone());
-            for (t, tries, want) in [(0, TRIES, Step::Keep), (S, 2, last)] {
+            if begun {
+                e = explorer([offers.clone(), vec![first]].concat());
+                assert_eq!(
+                    e.step(0, at, false, &seen(), straight),
+                    Step::Go(first.goal)
+                );
+            }
+            for (t, tries, want) in [(S, TRIES, search), (2 * S, 2, last)] {
                 let mut asked = 0;
                 let step = e.step(t, at, false, &seen(), |a, b| {
                     asked += 1;
@@ -495,7 +672,7 @@ mod tests {
         let at = pose(1.5, 2.0, 0.0);
         let mut e = explorer(vec![offer(3.5, 2.0, 0.0, 1.0)]);
         let step = e.step(0, at, false, &walled, |_, _| panic!("routed"));
-        assert_eq!(step, Step::Done(End::NoWay));
+        assert_eq!(step, Step::Wait);
         // From a cell that is not floor the map cannot say, and the route is asked.
         let offers = vec![offer(1.0, 2.0, 180.0, 1.0), offer(1.5, 3.0, 90.0, 0.5)];
         let mut e = explorer(offers.clone());
@@ -656,8 +833,10 @@ mod tests {
     fn without_a_way_it_says_whether_the_base_could_turn() {
         let offers = vec![offer(3.0, 2.0, 0.0, 1.0)];
         let none = |_: Pose2, _: Pose2| None;
-        let mut e = explorer(offers.clone());
-        let step = e.step(0, pose(2.0, 2.0, 0.0), false, &seen(), none);
+        let mut e = explorer([offers.clone(), vec![offer(3.0, 3.0, 0.0, 1.0)]].concat());
+        let from = e.step(0, pose(2.0, 2.0, 0.0), false, &seen(), straight);
+        assert!(matches!(from, Step::Go(_)));
+        let step = e.step(S, pose(2.0, 2.0, 0.0), false, &seen(), none);
         assert_eq!(step, Step::Done(End::NoWay));
         // Then in a corner: a turn on the spot is no way out either.
         let mut e = explorer([offers, vec![offer(0.3, 0.3, 90.0, 1.0)]].concat());
@@ -665,6 +844,226 @@ mod tests {
         assert!(matches!(from, Step::Go(_)));
         let step = e.step(S, pose(0.3, 0.3, 0.0), false, &seen(), none);
         assert_eq!(step, Step::Done(End::NoRoomToTurn));
+    }
+
+    /// Boxed, as a caller that picks one at run time has it.
+    fn along(targets: &[(f64, f64)], offers: Vec<Offer>) -> Explorer<Box<dyn Strategy>> {
+        let strategy: Box<dyn Strategy> = Box::new(Toward {
+            inner: Fixed(offers),
+            targets: targets.iter().copied().collect(),
+        });
+        Explorer::new(ExplorerParams::default(), strategy).unwrap()
+    }
+
+    fn toward(target: (f64, f64), offers: Vec<Offer>) -> Explorer<Box<dyn Strategy>> {
+        along(&[target], offers)
+    }
+
+    #[test]
+    fn a_target_in_unseen_floor_is_never_a_goal() {
+        let at = pose(2.0, 2.0, 0.0);
+        let view = offer(1.0, 2.0, 180.0, 1.0);
+        // Beside the base, which has no room then, and farther off; then off the map.
+        for (x, y, none) in [
+            (2.2, 2.0, Step::Wait),
+            (4.0, 2.0, Step::Done(End::NothingLeft)),
+        ] {
+            for cell in [GRID_UNKNOWN, OCCUPIED_CELL] {
+                let mut g = floor();
+                let (ix, iy) = g.cell_of(x, y).unwrap();
+                g.data[iy * g.width + ix] = cell;
+                let known = Known::of_floor(g);
+                let step = |offers| toward((x, y), offers).step(0, at, false, &known, straight);
+                assert_eq!(step(vec![view]), Step::Go(view.goal), "{x} {cell}");
+                assert_eq!(step(vec![]), none, "{x} {cell}");
+            }
+        }
+        let step = toward((9.0, 9.0), vec![]).step(0, at, false, &seen(), straight);
+        assert_eq!(step, Step::Done(End::NothingLeft));
+    }
+
+    #[test]
+    fn views_nearer_the_target_win() {
+        let mut g = floor();
+        g.data[40 * 120 + 100] = GRID_UNKNOWN;
+        let known = Known::of_floor(g);
+        let at = pose(2.0, 2.0, 0.0);
+        let off = offer(1.5, 2.0, 180.0, 5.0);
+        let on = |gain| offer(3.0, 2.0, 0.0, gain);
+        let go = |gain, route: Route| {
+            toward((5.025, 2.025), vec![off, on(gain)]).step(0, at, false, &known, route)
+        };
+        assert_eq!(go(0.5, straight), Step::Go(on(0.5).goal));
+        // It shows too little, or no way leads there: back, as the way may lead round.
+        assert_eq!(go(0.1, straight), Step::Go(off.goal));
+        let back: Route = |a, b| (b.x_m < a.x_m).then(|| straight(a, b)).flatten();
+        assert_eq!(go(0.5, back), Step::Go(off.goal));
+    }
+
+    #[test]
+    fn a_seen_target_is_gone_to_and_ends_the_run() {
+        let at = pose(2.0, 2.0, 0.0);
+        let near = offer(3.0, 2.0, 0.0, 50.0);
+        let target = Step::Go(pose(4.0, 2.0, 0.0));
+        let begun = || {
+            let mut e = toward((4.0, 2.0), vec![near]);
+            assert_eq!(e.step(0, at, false, &seen(), straight), target);
+            e
+        };
+        // The navigator ends a goal within its tolerance, on any heading.
+        let there = pose(3.9, 2.0, 90.0);
+        let mut e = begun();
+        assert_eq!(e.step(S, there, true, &seen(), straight), Step::Keep);
+        let step = e.step(2 * S, there, false, &seen(), straight);
+        assert_eq!(step, Step::Done(End::Reached));
+        // Stopped on the way there: tried again from nearer by, and then not from the same place.
+        let mut e = begun();
+        let on = pose(2.5, 2.0, 0.0);
+        assert_eq!(e.step(S, on, false, &seen(), straight), target);
+        assert_eq!(
+            e.step(2 * S, on, false, &seen(), straight),
+            Step::Go(near.goal)
+        );
+        // Farther off, but from somewhere else a way may be open.
+        let Step::Go(again) = e.step(3 * S, pose(2.0, 3.0, 0.0), false, &seen(), straight) else {
+            panic!("the target is not tried again");
+        };
+        assert_eq!(spot(&again), (4.0, 2.0));
+        // No path: the views go on.
+        let short: Route = |a, b| (b.x_m < 3.5).then(|| straight(a, b)).flatten();
+        let step = toward((4.0, 2.0), vec![near]).step(0, at, false, &seen(), short);
+        assert_eq!(step, Step::Go(near.goal));
+        // There to begin with.
+        let step = toward((2.0, 2.0), vec![near]).step(0, at, false, &seen(), straight);
+        assert_eq!(step, Step::Done(End::Reached));
+        // Or with the last metre of the budget.
+        let mut e = begun();
+        e.driven_m = e.params.max_m;
+        let step = e.step(S, there, false, &seen(), straight);
+        assert_eq!(step, Step::Done(End::Reached));
+    }
+
+    #[test]
+    fn there_covers_what_planner_and_follower_leave() {
+        let left = crate::planner::PlanOpts::default().goal_tolerance_m
+            + crate::follow::FollowParams::default().xy_tol_m;
+        assert!(THERE_M >= left);
+    }
+
+    #[test]
+    fn a_target_behind_a_thin_wall_is_not_reached() {
+        let at = pose(2.0, 2.0, 0.0);
+        let mut g = floor();
+        let (ix, _) = g.cell_of(2.1, 2.0).unwrap();
+        for iy in 0..g.height {
+            g.data[iy * g.width + ix] = OCCUPIED_CELL;
+        }
+        let known = Known::of_floor(g);
+        // No floor leads round it either.
+        let step = toward((2.2, 2.0), vec![]).step(0, at, false, &known, straight);
+        assert_eq!(step, Step::Wait);
+    }
+
+    #[test]
+    fn a_target_takes_the_heading_of_its_way() {
+        let mut asked = f64::INFINITY;
+        let step =
+            toward((4.0, 3.0), vec![]).step(0, pose(2.0, 2.0, 0.0), false, &seen(), |a, b| {
+                asked = b.theta_rad;
+                Some(vec![spot(&a), (4.0, 2.0), spot(&b), spot(&b)])
+            });
+        assert_eq!(step, Step::Go(pose(4.0, 3.0, 90.0)));
+        assert!(asked.is_nan());
+    }
+
+    #[test]
+    fn targets_on_the_way_are_passed_without_a_stop() {
+        let targets = [(3.0, 2.0), (4.0, 2.0), (5.0, 2.0)];
+        let mut e = along(&targets, vec![]);
+        let go = |x| Step::Go(pose(x, 2.0, 0.0));
+        let mut step =
+            |t: u64, x, active| e.step(t * S, pose(x, 2.0, 0.0), active, &seen(), straight);
+        assert_eq!(step(0, 2.0, false), go(3.0));
+        assert_eq!(step(1, 2.5, true), Step::Keep);
+        assert_eq!(step(2, 2.7, true), go(4.0));
+        // A jump of the pose over one: it is gone back to.
+        assert_eq!(step(3, 4.6, true), Step::Keep);
+        assert_eq!(step(4, 3.8, true), go(5.0));
+        assert_eq!(
+            step(5, 4.8, true),
+            Step::Keep,
+            "the last one: up to its end"
+        );
+        assert_eq!(step(6, 4.9, false), Step::Done(End::Reached));
+    }
+
+    #[test]
+    fn nothing_farther_from_the_target_while_a_nearer_goal_is_untried() {
+        let at = pose(2.0, 2.0, 0.0);
+        let mut g = floor();
+        g.data[40 * 120 + 100] = GRID_UNKNOWN;
+        let known = Known::of_floor(g);
+        let nearer = |k: usize| offer(2.5 + 0.2 * k as f64, 2.0, 0.0, 1.0);
+        let turn = offer(2.0, 2.0, 180.0, 5.0);
+        let offers: Vec<Offer> = (0..=TRIES).map(nearer).chain([turn]).collect();
+        let last = nearer(TRIES).goal;
+        let mut e = toward((5.025, 2.025), offers);
+        let way = |a, b: Pose2| (b == last).then(|| straight(a, b)).flatten();
+        assert_eq!(e.step(0, at, false, &known, way), Step::Keep);
+        assert_eq!(e.step(S, at, false, &known, way), Step::Go(last));
+    }
+
+    #[test]
+    fn turns_on_the_spot_count_as_tries_and_cost_the_way_their_route_takes() {
+        let at = pose(1.0, 2.0, 0.0);
+        let turns: Vec<Offer> = (1..=TRIES + 2)
+            .map(|k| offer(1.0, 2.0, 40.0 + 10.0 * k as f64, 1.0))
+            .collect();
+        let last = turns[TRIES + 1].goal;
+        let mut e = explorer(turns.clone());
+        for (want, tries) in [(Step::Keep, TRIES), (Step::Go(last), 2)] {
+            let mut asked = 0;
+            let step = e.step(0, at, false, &strip(), |a, b| {
+                asked += 1;
+                (b == last).then(|| straight(a, b)).flatten()
+            });
+            assert_eq!((step, asked), (want, tries));
+        }
+        // Out for 3 m and back to turn: a view a little way on is sooner had.
+        let on = offer(1.5, 2.0, 0.0, 1.0);
+        let step = explorer(vec![turns[0], on]).step(0, at, false, &strip(), |a, b| {
+            let out = (4.0, 2.0);
+            Some(if spot(&a) == spot(&b) {
+                vec![spot(&a), out, spot(&b)]
+            } else {
+                vec![spot(&a), spot(&b)]
+            })
+        });
+        assert_eq!(step, Step::Go(on.goal));
+    }
+
+    #[test]
+    fn a_base_driven_on_before_the_start_finds_what_it_could_not() {
+        // Nothing to see yet, without room: it waits, and with room it is over.
+        let at = pose(1.0, 2.0, 0.0);
+        let mut e = explorer(vec![]);
+        assert_eq!(e.step(0, at, false, &strip(), straight), Step::Wait);
+        assert_eq!(
+            e.step(S, at, false, &seen(), straight),
+            Step::Done(End::NothingLeft)
+        );
+        // Five without a way and more untried; 1 m on there is one to the first.
+        let offers: Vec<Offer> = (0..7)
+            .map(|k| offer(3.0, 1.0 + 0.3 * f64::from(k), 0.0, 1.0))
+            .collect();
+        let mut e = explorer(offers.clone());
+        assert_eq!(e.step(0, at, false, &seen(), |_, _| None), Step::Keep);
+        let mut asked = Vec::new();
+        e.step(S, pose(2.0, 2.0, 0.0), false, &seen(), |_, b| {
+            asked.push(b);
+            None
+        });
+        assert!(asked.contains(&offers[3].goal), "{asked:?}");
     }
 
     #[test]

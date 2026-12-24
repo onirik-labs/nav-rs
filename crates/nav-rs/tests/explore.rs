@@ -7,7 +7,8 @@ use common::{LIMITS, pose};
 use nav_rs::cells::{GRID_UNKNOWN, is_occupied};
 use nav_rs::costmap::{CostParams, UnknownPolicy, costmap};
 use nav_rs::explore::{
-    Cone, End, Explorer, ExplorerParams, FloorCell, Frontiers, Known, Sight, Step, Strategy, Views,
+    Cone, End, Explorer, ExplorerParams, FloorCell, Frontiers, Known, Sight, Step, Strategy,
+    Toward, Views,
 };
 use nav_rs::footprint::REFERENCE_BOX;
 use nav_rs::guard::GuardParams;
@@ -23,6 +24,16 @@ const WALLS: [Rect; 6] = [
     (2.4, -2.5, 2.5, 2.5),
     (0.2, -2.5, 0.3, -0.8),
     (0.2, 0.8, 0.3, 2.5),
+];
+/// The same square, a pocket in it that opens to the west.
+const POCKET: [Rect; 7] = [
+    WALLS[0],
+    WALLS[1],
+    WALLS[2],
+    WALLS[3],
+    (-1.0, -0.9, 0.7, -0.8),
+    (-1.0, 0.8, 0.7, 0.9),
+    (0.6, -0.9, 0.7, 0.9),
 ];
 const LOW: Rect = (1.0, 1.2, 1.5, 1.6);
 const CAMERA: Cone = Cone {
@@ -62,8 +73,14 @@ fn look(map: &mut Grid<FloorCell>, walls: &Grid<i8>, truth: &Grid<i8>, q: Pose2)
 
 /// The share of the open floor seen, the ticks in contact and the end.
 fn explore(strategy: impl Strategy, max_s: f64) -> (f64, usize, End) {
-    let walls = room(5.0, 0.05, &WALLS);
-    let truth = room(5.0, 0.05, &[&WALLS[..], &[LOW]].concat());
+    let (seen, contacts, end, _) = run(&WALLS, strategy, max_s);
+    (seen, contacts, end)
+}
+
+/// What [`explore`] says, and the goals set, with where the base stands at the end as the last.
+fn run(rects: &[Rect], strategy: impl Strategy, max_s: f64) -> (f64, usize, End, Vec<Pose2>) {
+    let walls = room(5.0, 0.05, rects);
+    let truth = room(5.0, 0.05, &[rects, &[LOW]].concat());
     let start = pose(-1.2, 0.0, 90.0);
     let mut map = Grid::new(
         walls.origin_x,
@@ -111,6 +128,7 @@ fn explore(strategy: impl Strategy, max_s: f64) -> (f64, usize, End) {
     )
     .unwrap();
     let (mut contacts, mut ticks) = (0, 0u64);
+    let mut goals = Vec::new();
     let end = loop {
         if ticks.is_multiple_of(10) || !sim.state().is_active() {
             look(&mut map, &walls, &truth, sim.pose());
@@ -131,7 +149,10 @@ fn explore(strategy: impl Strategy, max_s: f64) -> (f64, usize, End) {
             });
             match step {
                 // A goal the planner refuses ends at once, and is not offered again.
-                Step::Go(goal) => drop(sim.set_goal(goal)),
+                Step::Go(goal) => {
+                    goals.push(goal);
+                    let _ = sim.set_goal(goal);
+                }
                 Step::Done(end) => break end,
                 _ => {}
             }
@@ -142,7 +163,13 @@ fn explore(strategy: impl Strategy, max_s: f64) -> (f64, usize, End) {
     let open = |i: &usize| !is_occupied(truth.data[*i]) && truth.data[*i] != GRID_UNKNOWN;
     let floor: Vec<usize> = (0..truth.data.len()).filter(open).collect();
     let seen = floor.iter().filter(|&&i| map.data[i].sight == Sight::Floor);
-    (seen.count() as f64 / floor.len() as f64, contacts, end)
+    goals.push(sim.pose());
+    (
+        seen.count() as f64 / floor.len() as f64,
+        contacts,
+        end,
+        goals,
+    )
 }
 
 #[test]
@@ -163,4 +190,32 @@ fn frontiers_touch_nothing_and_get_through_the_door() {
 fn a_budget_ends_it_early() {
     let (seen, contacts, end) = explore(Views::new(CAMERA).unwrap(), 20.0);
     assert_eq!((contacts, end), (0, End::MaxTime), "{seen}");
+}
+
+#[test]
+fn without_a_target_the_goals_and_the_end_are_the_inner_strategys() {
+    let inner = Frontiers::default();
+    let toward = Toward {
+        inner,
+        targets: [].into(),
+    };
+    assert_eq!(run(&WALLS, toward, 600.0), run(&WALLS, inner, 600.0));
+}
+
+#[test]
+fn a_target_behind_a_wall_is_reached_by_the_way_round() {
+    // Out of the pocket is away from the target.
+    let (x, y) = (1.5, 0.0);
+    let views = Views::new(CAMERA).unwrap();
+    let inners: [Box<dyn Strategy>; 2] = [Box::new(views), Box::new(Frontiers::default())];
+    for inner in inners {
+        let toward = Toward {
+            inner,
+            targets: [(x, y)].into(),
+        };
+        let (_, contacts, end, goals) = run(&POCKET, toward, 600.0);
+        assert_eq!((contacts, end), (0, End::Reached), "{goals:?}");
+        let at = goals.last().unwrap();
+        assert!((at.x_m - x).hypot(at.y_m - y) < 0.1, "{goals:?}");
+    }
 }

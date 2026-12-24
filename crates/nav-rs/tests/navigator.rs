@@ -259,62 +259,30 @@ const CLUTTER: [Rect; 5] = [
     (-2.6, 0.9, -1.2, 1.3),
 ];
 
+/// A path pulled straight between the furniture is one that RPP can hold, with a navigator or without.
+/// What a held one does is in the navigator's own tests.
 #[test]
-fn a_cluttered_room_holds_rpp_and_mppi_goes_round() {
+fn a_cluttered_room_is_crossed_by_rpp_and_mppi() {
     let world = room(8.0, 0.05, &CLUTTER);
     let (start, goal) = (pose(-3.0, -2.6, 0.0), pose(3.0, 2.6, 0.0));
-    let at = |c, nav: Option<OnBlock>| {
-        let p = shared(c, Limits::default());
-        let p = match nav {
+    let cases = [
+        (mppi(), None),
+        (rpp(), None),
+        (rpp(), Some(OnBlock::Recover)),
+        (rpp(), Some(OnBlock::Ask)),
+    ];
+    for (i, (controller, on_block)) in cases.into_iter().enumerate() {
+        let p = shared(controller, Limits::default());
+        let p = match on_block {
             Some(on) => navigated(p, on),
             None => p,
         };
         let mut sim = Sim::new(world.clone(), start, p).unwrap();
         sim.set_goal(goal).unwrap();
-        sim
-    };
-    // The plain loop: MPPI goes round, RPP stands where the guard holds it.
-    let mut sim = at(mppi(), None);
-    let r = run(&mut sim, 1200, None);
-    assert_eq!(sim.state(), NavState::Succeeded, "plain mppi: {r:?}");
-    assert_eq!(r.contacts, 0);
-    let mut sim = at(rpp(), None);
-    let r = run(&mut sim, 2400, None);
-    assert_eq!(sim.state(), NavState::Following, "plain rpp: {r:?}");
-    assert!(r.stops > 1000, "plain rpp: {r:?}");
-    assert_eq!(r.contacts, 0);
-    let q = sim.pose();
-    assert!(
-        (q.x_m + 1.23).hypot(q.y_m - 0.45) < 0.3,
-        "plain rpp held at {q:?}"
-    );
-    // The navigator ends RPP's goal.
-    let mut sim = at(rpp(), Some(OnBlock::Recover));
-    let r = run(&mut sim, 1200, None);
-    eprintln!("navigated rpp, recover: {:?} {r:?}", sim.state());
-    assert_eq!(
-        sim.state(),
-        NavState::Aborted(AbortReason::GuardHeld),
-        "{r:?}"
-    );
-    assert_eq!(r.contacts, 0);
-    let mut sim = at(rpp(), Some(OnBlock::Ask));
-    let r = run(&mut sim, 1200, None);
-    eprintln!(
-        "navigated rpp, ask: {:?} {:?} {r:?}",
-        sim.state(),
-        sim.report().map(|x| x.cause)
-    );
-    assert!(
-        sim.state() == NavState::Succeeded
-            || (sim.state() == NavState::Blocked
-                && matches!(
-                    sim.report().map(|x| x.cause),
-                    Some(BlockCause::GuardHeld(_))
-                )),
-        "{:?} {r:?}",
-        sim.state()
-    );
+        let r = run(&mut sim, 1200, None);
+        assert_eq!(sim.state(), NavState::Succeeded, "case {i}: {r:?}");
+        assert_eq!(r.contacts, 0, "case {i}");
+    }
 }
 
 /// Two rooms joined by a door, the east one half split by a short wall, with outer walls.

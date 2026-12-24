@@ -1,5 +1,6 @@
-//! Where to look next: the [`Strategy`] trait and the two the crate has.
+//! Where to look next: the [`Strategy`] trait, the two the crate has, and [`Toward`] places.
 
+use std::collections::VecDeque;
 use std::f64::consts::{FRAC_PI_4, PI, TAU};
 
 use super::{FRONTIER_REACH_M, Known, facing, largest_first, nearest_where, roomy};
@@ -32,6 +33,16 @@ pub trait Strategy {
     fn same_rad(&self) -> f64 {
         0.35
     }
+
+    /// The place the exploration is for, if there is one: see [`Toward`].
+    fn target(&self) -> Option<(f64, f64)> {
+        None
+    }
+
+    /// The base is at the target. Sets the next one; false if there is none, and nothing changes.
+    fn next_target(&mut self) -> bool {
+        false
+    }
 }
 
 /// So a strategy can be picked at run time.
@@ -46,6 +57,59 @@ impl<S: Strategy + ?Sized> Strategy for Box<S> {
 
     fn same_rad(&self) -> f64 {
         (**self).same_rad()
+    }
+
+    fn target(&self) -> Option<(f64, f64)> {
+        (**self).target()
+    }
+
+    fn next_target(&mut self) -> bool {
+        (**self).next_target()
+    }
+}
+
+/// The goals of `inner` on the way to places, one after the other, which may lie in floor nobody
+/// has seen.
+///
+/// The [`super::Explorer`] takes goals nearer the target than the base first, and the others when
+/// no way leads to any of those: the way may lead round. Once the target is seen floor it is the
+/// goal, if a path reaches it. The base passes it without a stop, and the run ends at the last one
+/// with [`super::End::Reached`]. A target never seen as floor or never reached leaves the ends of
+/// `inner` alone. Without a target it is `inner`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Toward<S> {
+    pub inner: S,
+    /// x and y on the map, m: those still ahead.
+    pub targets: VecDeque<(f64, f64)>,
+}
+
+impl<S: Strategy> Strategy for Toward<S> {
+    fn offers(&mut self, known: &Known, from: Pose2, clearance_m: f64) -> Vec<Offer> {
+        self.inner.offers(known, from, clearance_m)
+    }
+
+    fn validate(&self) -> Result<(), String> {
+        let finite = |t: &&(f64, f64)| t.0.is_finite() && t.1.is_finite();
+        if let Some((x, y)) = self.targets.iter().find(|t| !finite(t)) {
+            return Err(format!("targets must be finite, got ({x}, {y})"));
+        }
+        self.inner.validate()
+    }
+
+    fn same_rad(&self) -> f64 {
+        self.inner.same_rad()
+    }
+
+    fn target(&self) -> Option<(f64, f64)> {
+        self.targets.front().copied()
+    }
+
+    fn next_target(&mut self) -> bool {
+        let more = self.targets.len() > 1;
+        if more {
+            self.targets.pop_front();
+        }
+        more
     }
 }
 
@@ -506,6 +570,29 @@ mod tests {
             let apart = TAU / (TAU / half_angle_rad).ceil();
             assert!(v.same_rad() < apart, "{half_angle_rad}");
         }
+    }
+
+    #[test]
+    fn toward_a_place_refuses_and_tells_views_apart_as_its_inner_strategy_does() {
+        let inner = Views::new(Cone {
+            half_angle_rad: 0.2,
+            ..CONE
+        });
+        let toward = |targets: &[(f64, f64)]| Toward {
+            inner: inner.clone().unwrap(),
+            targets: targets.iter().copied().collect(),
+        };
+        assert_eq!(toward(&[]).same_rad(), 0.1);
+        assert!(toward(&[(-9.0, 9.0)]).validate().is_ok());
+        for bad in [(f64::NAN, 0.0), (0.0, f64::INFINITY)] {
+            assert!(toward(&[(1.0, 1.0), bad]).validate().is_err(), "{bad:?}");
+        }
+        let inner = Frontiers {
+            reached_m: f64::NAN,
+            ..Frontiers::default()
+        };
+        let targets = VecDeque::new();
+        assert!(Toward { inner, targets }.validate().is_err());
     }
 
     #[test]

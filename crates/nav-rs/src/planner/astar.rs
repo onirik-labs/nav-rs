@@ -341,29 +341,57 @@ pub fn plan(
     Ok(path)
 }
 
-/// String-pull: replace runs of points with straight segments that stay clear AND never cross a
-/// cell costlier than the run they replace, so the shortcut does not hug what A* stayed off. A
-/// box outline must clear every sample of a shortcut at its own heading.
+/// String-pull: replace runs of points with straight segments that stay clear and either cross no cell
+/// costlier than the run they replace, or cost no more than it as [`plan`] counts it with the default
+/// weight of [`PlanOpts`]. The first keeps a shortcut from hugging what A* stayed off; the second
+/// takes the search's 45 degree steps out along a slope of cost. A box outline must clear every
+/// sample of a shortcut at its own heading.
 pub fn simplify(path: &[(f64, f64)], cost: &Grid<u8>, fp: &Footprint) -> Vec<(f64, f64)> {
+    pull(path, cost, fp, PlanOpts::default().cost_weight)
+}
+
+/// [`simplify`] with the weight that the path was searched with.
+pub(super) fn pull(
+    path: &[(f64, f64)],
+    cost: &Grid<u8>,
+    fp: &Footprint,
+    cost_weight: f64,
+) -> Vec<(f64, f64)> {
     if path.len() <= 2 {
         return path.to_vec();
     }
-    let cell_cost = |p: (f64, f64)| cost.at_xy(p.0, p.1).unwrap_or(0);
+    // Its cost, the mean multiplier over the samples by the length, and its costliest cell; `None`
+    // where the centre may not go.
+    let price = |a: (f64, f64), b: (f64, f64)| -> Option<(f64, u8)> {
+        let (mut sum, mut n, mut most) = (0.0, 0.0, 0);
+        for c in segment_cells(cost, a, b).flatten() {
+            if !clear(c) {
+                return None;
+            }
+            sum += 1.0 + cost_weight * f64::from(c) / f64::from(MAX_NON_INSCRIBED);
+            n += 1.0;
+            most = most.max(c);
+        }
+        let len = (b.0 - a.0).hypot(b.1 - a.1);
+        Some((if n > 0.0 { len * sum / n } else { len }, most))
+    };
+    // A step that may not be judged, as from a start pressed to a wall, joins no run.
+    let steps: Vec<Option<(f64, u8)>> = path.windows(2).map(|s| price(s[0], s[1])).collect();
     let mut out = vec![path[0]];
     let mut i = 0;
     while i < path.len() - 1 {
+        let mut run = steps[i];
         let mut best = i + 1;
-        let mut run_max = cell_cost(path[i]).max(cell_cost(path[i + 1]));
         for j in i + 2..path.len() {
-            run_max = run_max.max(cell_cost(path[j]));
-            let ok = segment_cells(cost, path[i], path[j])
-                .flatten()
-                .all(|c| clear(c) && c <= run_max)
-                && segment_box_clear(cost, fp, path[i], path[j]);
-            if !ok {
-                break;
+            run = run
+                .zip(steps[j - 1])
+                .map(|(a, b)| (a.0 + b.0, a.1.max(b.1)));
+            let Some(run) = run else { break };
+            if price(path[i], path[j]).is_some_and(|p| p.1 <= run.1 || p.0 <= run.0 + 1e-9)
+                && segment_box_clear(cost, fp, path[i], path[j])
+            {
+                best = j;
             }
-            best = j;
         }
         out.push(path[best]);
         i = best;
@@ -562,6 +590,59 @@ mod tests {
         assert_eq!(simplify(&p, &c, &FP), vec![(0.5, 1.0), (3.5, 1.0)]);
     }
 
+    fn is_straight(p: &[(f64, f64)]) -> bool {
+        p.len() == 2
+    }
+
+    /// Cost by `of(x, y)` over 4 m by 2 m.
+    fn slope(of: impl Fn(f64, f64) -> u8) -> Grid<u8> {
+        let mut c = Grid::new(0.0, 0.0, 0.05, 80, 40, 0);
+        for i in 0..c.data.len() {
+            let (x, y) = c.center(i % c.width, i / c.width);
+            c.data[i] = of(x, y);
+        }
+        c
+    }
+
+    /// The search goes along a slope of cost in steps of 45 degrees. The line across dips into a cell
+    /// a little costlier than any of the run, and still costs less.
+    #[test]
+    fn a_bowed_run_on_a_cost_slope_pulls_straight_when_the_line_costs_no_more() {
+        let c = slope(|x, y| 90 + 3 * u8::from((x - 2.0).abs() < 0.5 && y < 1.2));
+        let bow = [(0.5, 1.0), (1.0, 1.5), (3.0, 1.5), (3.5, 1.0)];
+        assert!(is_straight(&simplify(&bow, &c, &FP)));
+    }
+
+    #[test]
+    fn a_pull_does_not_cross_what_its_run_went_round() {
+        // A costly patch in the middle, and a run round it.
+        let c = slope(|x, y| {
+            if (x - 2.0).hypot(y - 0.8) < 0.4 {
+                200
+            } else {
+                0
+            }
+        });
+        let round = [(0.5, 0.8), (1.5, 1.3), (2.5, 1.3), (3.5, 0.8)];
+        assert!(!is_straight(&simplify(&round, &c, &FP)));
+        // To a base that minds cost less the way through is the cheaper one.
+        assert!(is_straight(&pull(&round, &c, &FP, 0.01)));
+    }
+
+    /// The nearest points of a run may lie behind a patch that a later one can be seen past.
+    #[test]
+    fn a_point_in_sight_past_one_that_is_not_is_taken() {
+        let c = slope(|x, y| {
+            if (x - 1.0).abs() < 0.1 && y > 1.1 {
+                LETHAL
+            } else {
+                0
+            }
+        });
+        let run = [(0.5, 1.0), (1.3, 1.0), (1.3, 1.6), (3.5, 1.0)];
+        assert!(is_straight(&simplify(&run, &c, &FP)));
+    }
+
     /// A start inside the ring (an obstacle within the radius) is not NoPath: the plan leaves
     /// through cells no closer to the wall, then goes on as usual.
     #[test]
@@ -713,8 +794,8 @@ mod tests {
         assert_eq!(go(bx), Err(PlanError::NoPath));
     }
 
-    /// The string-pull keeps a detour whose shortcut would put the box's side on a speck: the
-    /// run's cost (a vertex 0.15 m from a post) is high enough that cost alone would take it.
+    /// The string-pull keeps a detour whose shortcut would put the box's side on a speck, though by
+    /// the length, with no weight on cost, the shortcut is the cheaper one.
     #[test]
     fn simplify_keeps_a_detour_the_box_needs() {
         let mut g = room();
@@ -734,11 +815,11 @@ mod tests {
         );
         let tiny = Footprint::Circle { radius_m: 0.1107 };
         assert_eq!(
-            simplify(&path, &c, &tiny),
+            pull(&path, &c, &tiny, 0.0),
             vec![path[0], path[2]],
-            "cost alone takes it"
+            "the length alone takes it"
         );
-        assert_eq!(simplify(&path, &c, &bx), path.to_vec());
+        assert_eq!(pull(&path, &c, &bx, 0.0), path.to_vec());
     }
 
     /// Posts 0.2 m either side of the goal: its centre is clear (past the 0.1107 m ring) but the
