@@ -417,7 +417,7 @@ fn turn_clear_at_end(
     true
 }
 
-/// [`plan`] then [`simplify`] for a base that turns in place as RPP does (`t`): a box may turn
+/// [`plan`] then [`simplify`](super::simplify) for a base that turns in place as RPP does (`t`): a box may turn
 /// only where its corner circle (the circumscribed radius) is clear of occupied cells or the
 /// outline swept over the turn's own arc is (`turn_arc_hit`), as the guard rules
 /// (`guard_aimed`). A start that must turn and may not first drives a straight lead-out along
