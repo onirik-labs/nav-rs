@@ -7,8 +7,9 @@ use crate::footprint::Footprint;
 use crate::guard::{TRIM_MARGIN_RAD, arc_hit};
 use crate::{Grid, wrap};
 
+use super::astar::pull;
 use super::check::{box_hits, segment_box_clear, segment_cells, segment_samples};
-use super::{PlanError, PlanOpts, clear, plan, simplify};
+use super::{PlanError, PlanOpts, clear, plan};
 
 /// The longest straight lead-out [`plan_turning`] tries ahead of a start that may not turn: about
 /// a body length and a half, so the lead-out stays near the start.
@@ -268,7 +269,7 @@ fn route(
     with_approach: bool,
 ) -> Result<Vec<(f64, f64)>, PlanError> {
     let fp = &opts.footprint;
-    let path = simplify(&plan(cost, start, goal, opts)?, cost, fp);
+    let path = pull(&plan(cost, start, goal, opts)?, cost, fp, opts.cost_weight);
     if !ends_with_turn(&path, yaw, t) || !final_turn_hit(cost, fp, &path, yaw, t) {
         return Ok(path);
     }
@@ -302,7 +303,7 @@ fn route(
         .into_iter()
         .take(GOAL_TRIES)
         .find_map(|(_, q)| plan(cost, start, q, &exact).ok())
-        .map(|p| simplify(&p, cost, fp))
+        .map(|p| pull(&p, cost, fp, opts.cost_weight))
         .or_else(|| {
             with_approach
                 .then(|| approach(cost, start, goal, &exact, t))
@@ -338,7 +339,12 @@ fn approach(
                 && segment_box_clear(cost, fp, a, goal)
         })
         .find_map(|a| {
-            let mut p = simplify(&plan(cost, start, a, exact).ok()?, cost, fp);
+            let mut p = pull(
+                &plan(cost, start, a, exact).ok()?,
+                cost,
+                fp,
+                exact.cost_weight,
+            );
             if *p.last()? != a
                 || !turn_clear_at_end(cost, fp, &p, window, t.goal_yaw, t.start_yaw, t)
             {
@@ -441,7 +447,7 @@ pub fn plan_turning(
     }
     let fp = opts.footprint;
     if fp.is_circle() {
-        return plan(cost, start, goal, opts).map(|p| simplify(&p, cost, &fp));
+        return plan(cost, start, goal, opts).map(|p| pull(&p, cost, &fp, opts.cost_weight));
     }
     let direct = route(cost, start, t.start_yaw, goal, opts, t, true);
     let free_here = fp.turn_hit(cost, start.0, start.1).is_none();
@@ -616,7 +622,7 @@ mod tests {
             theta_rad: 0.0,
         };
         let goal_yaw = std::f64::consts::PI;
-        let plain = simplify(
+        let plain = crate::planner::simplify(
             &plan(&c, start, goal, &box_opts()).unwrap(),
             &c,
             &box_opts().footprint,
