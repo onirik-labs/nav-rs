@@ -134,12 +134,12 @@ pub enum ControllerSpec {
     Legs(FollowParams),
 }
 
-/// The controller nav holds. MPPI is boxed: its scratch and params dwarf the follower.
+/// The controller nav holds. What dwarfs the follower is boxed.
 #[derive(Clone, Debug)]
 pub enum LocalController {
     Rpp(Follower),
     Mppi(Box<MppiFollower>),
-    Legs(LegFollower),
+    Legs(Box<LegFollower>),
 }
 
 impl LocalController {
@@ -149,7 +149,7 @@ impl LocalController {
             ControllerSpec::Mppi { follow, mppi } => {
                 Self::Mppi(Box::new(MppiFollower::new(mppi, follow)))
             }
-            ControllerSpec::Legs(follow) => Self::Legs(LegFollower::new(follow)),
+            ControllerSpec::Legs(follow) => Self::Legs(Box::new(LegFollower::new(follow))),
         }
     }
 
