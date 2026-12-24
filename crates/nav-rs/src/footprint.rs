@@ -129,7 +129,7 @@ impl Footprint {
 
     /// Whether a point in the base frame is inside the outline grown by `grow` on every side (a
     /// circle: its radius plus `grow`). With `grow` 0 it is [`Footprint::contains_local`].
-    fn contains_grown(&self, x: f64, y: f64, grow: f64) -> bool {
+    pub(crate) fn contains_grown(&self, x: f64, y: f64, grow: f64) -> bool {
         match *self {
             Footprint::Circle { radius_m } => x.hypot(y) <= radius_m + grow,
             Footprint::Rect {

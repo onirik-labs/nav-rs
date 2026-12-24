@@ -12,6 +12,7 @@ mod astar;
 mod check;
 #[cfg(test)]
 mod fixtures;
+mod spin;
 mod turning;
 mod zones;
 
