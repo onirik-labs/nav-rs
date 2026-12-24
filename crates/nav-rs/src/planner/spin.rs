@@ -10,9 +10,9 @@ use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 
 use crate::costmap::centre_blocked;
-use crate::follow::Limits;
+use crate::follow::{FollowParams, Limits};
 use crate::footprint::Footprint;
-use crate::guard::{TRIM_MARGIN_RAD, arc_hit};
+use crate::guard::{GuardParams, TRIM_MARGIN_RAD, arc_hit};
 use crate::{Grid, Pose2, wrap};
 
 use super::astar::{price, snap_goal};
@@ -20,7 +20,8 @@ use super::check::{box_hits, escape_ok, segment_cells};
 use super::turning::LEAD_MAX_M;
 use super::{PlanError, PlanOpts, Planner, clear, plan, simplify};
 use cells::{Cells, HEADINGS, Prices, STEPS, ToGoal, entry, gap_rad, heading_rad};
-use mask::{BIN_RAD, Bins, blocked_at, both_ways};
+pub(crate) use mask::both_ways;
+use mask::{BIN_RAD, Bins, blocked_at};
 
 /// A leg this close to the heading the base already holds needs no turn on the spot. Half the
 /// margin a turn is swept with ([`TRIM_MARGIN_RAD`]).
@@ -166,12 +167,14 @@ impl SpinAStar {
         if !(to.0.is_finite() && to.1.is_finite()) {
             return Err(none(PlanError::GoalOffGrid));
         }
-        let map = read(&mut self.map, cost, &self.opts);
+        let legs_fp = with_run_on(fp, &self.limits);
+        let map = read(&mut self.map, cost, legs_fp, self.opts.cost_weight);
         self.work.clear(cost.data.len());
         let mut run = Run {
             start,
             goal,
             fp,
+            legs_fp,
             opts: self.opts,
             turn_rate_m: self.limits.v_max / self.limits.w_max,
             // Braking to a stop and speeding up again, and the same for the turn itself.
@@ -225,6 +228,27 @@ impl Planner for SpinAStar {
     }
 }
 
+/// `fp` with its nose out as far as the guard sweeps a base at a crawl ahead of where its leg
+/// ends: what is as near as that ahead of a stop would hold the base short of it.
+fn with_run_on(fp: Footprint, limits: &Limits) -> Footprint {
+    let (guard, v) = (GuardParams::default(), FollowParams::default().v_min);
+    let run_on_m = v * (v / limits.a_lin + guard.extra_horizon_s + guard.sample_s);
+    match fp {
+        Footprint::Rect {
+            x_min_m,
+            x_max_m,
+            y_min_m,
+            y_max_m,
+        } => Footprint::Rect {
+            x_min_m,
+            x_max_m: x_max_m + run_on_m,
+            y_min_m,
+            y_max_m,
+        },
+        circle @ Footprint::Circle { .. } => circle,
+    }
+}
+
 /// Whether a box driven straight from `a` to `b`, facing along it, stays off every occupied cell.
 /// Looked at once per box length and at the end, so nothing passes under it unseen.
 fn drive_clear(cost: &Grid<u8>, fp: &Footprint, a: (f64, f64), b: (f64, f64)) -> bool {
@@ -253,10 +277,15 @@ fn drive_clear(cost: &Grid<u8>, fp: &Footprint, a: (f64, f64), b: (f64, f64)) ->
     })
 }
 
-/// Take the map and the options, keeping what still holds.
-fn read<'a>(held: &'a mut Option<Map>, cost: &Grid<u8>, opts: &PlanOpts) -> &'a mut Map {
-    let (fp, res) = (opts.footprint, cost.res);
-    let prices = Prices::new(res, opts.cost_weight);
+/// Take the map, the outline and the price of cost, keeping what still holds.
+fn read<'a>(
+    held: &'a mut Option<Map>,
+    cost: &Grid<u8>,
+    fp: Footprint,
+    cost_weight: f64,
+) -> &'a mut Map {
+    let res = cost.res;
+    let prices = Prices::new(res, cost_weight);
     if held
         .as_ref()
         .is_none_or(|m| m.cells.table.fp != fp || m.cells.table.res != res)
@@ -308,6 +337,8 @@ struct Run<'a> {
     start: Pose2,
     goal: Pose2,
     fp: Footprint,
+    /// What a leg is driven with: [`with_run_on`].
+    legs_fp: Footprint,
     opts: PlanOpts,
     /// Metres driven in the time of a radian turned...
     turn_rate_m: f64,
@@ -331,7 +362,7 @@ impl Run<'_> {
     /// [`plan`] does.
     fn join(&mut self) {
         let (at, yaw) = ((self.start.x_m, self.start.y_m), self.start.theta_rad);
-        let fp = self.fp;
+        let (fp, legs_fp) = (self.fp, self.legs_fp);
         let (cost, rate) = (&self.cells.cost, &self.prices.rate);
         let (cx, cy) = cost.cell_of(at.0, at.1).expect("the start is on the grid");
         let blocked = blocked_at(&fp, cost, at.0, at.1);
@@ -358,12 +389,12 @@ impl Run<'_> {
             let ok = if pressed {
                 let on = fp.pressed(cost, at.0, at.1, bearing);
                 clear(cost.at(x, y))
-                    && !box_hits(cost, &fp, q.0, q.1, bearing)
+                    && !box_hits(cost, &legs_fp, q.0, q.1, bearing)
                     && segment_cells(cost, at, q).all(|c| c.is_some_and(|c| !centre_blocked(c)))
                     && escape_ok(cost, &fp, &on, at, q, bearing)
             } else {
                 segment_cells(cost, at, q).all(|c| c.is_some_and(clear))
-                    && drive_clear(cost, &fp, at, q)
+                    && drive_clear(cost, &legs_fp, at, q)
             };
             if !ok {
                 // Farther on, a base on an obstacle may have left it.
@@ -588,7 +619,7 @@ impl Run<'_> {
             };
             if cell == target && (!onto_heading || self.arrives(&blocked, yaw)) {
                 self.path_to(state);
-                return Some(self.smooth(target, onto_heading));
+                return Some(self.smooth(onto_heading));
             }
             if state < nodes {
                 self.expand(cell, state % HEADINGS, g);
@@ -722,12 +753,11 @@ impl Run<'_> {
     }
 
     /// The path found with straight legs over its corners where they are clear, by the rule of
-    /// [`simplify`], and so are the turns at both their ends. It ends on the goal itself, not on
-    /// the centre of its cell, where that is as clear.
-    fn smooth(&self, target: usize, onto_heading: bool) -> Vec<(f64, f64)> {
+    /// [`simplify`], and so are the turns at both their ends. One `to_goal` ends on the goal
+    /// itself, not on a cell's centre by it, where that is as clear.
+    fn smooth(&self, to_goal: bool) -> Vec<(f64, f64)> {
         let (cost, fp, path) = (&self.cells.cost, &self.fp, &self.work.path);
         let goal = (self.goal.x_m, self.goal.y_m);
-        let exact = cost.cell_of(goal.0, goal.1) == Some(self.cells.xy(target));
         let last = path.len() - 1;
         let price = |a, b| price(cost, self.opts.cost_weight, a, b);
         let add = |a: Option<(f64, u8)>, b: Option<(f64, u8)>| {
@@ -751,19 +781,19 @@ impl Run<'_> {
             let mut run = Some((0.0, 0));
             for j in i + 1..=last {
                 run = add(run, price(path[j - 1], path[j]));
-                let whole = (j == last && exact).then(|| (goal, add(run, price(path[j], goal))));
+                let whole = (j == last && to_goal).then(|| (goal, add(run, price(path[j], goal))));
                 let corner = (j > i + 1).then_some((path[j], run));
                 for (b, run) in [whole, corner].into_iter().flatten() {
                     let to = bearing(a, b);
                     let next = match path.get(j + 1) {
                         Some(&n) => bearing(b, n),
-                        None if onto_heading => self.goal.theta_rad,
+                        None if to_goal => self.goal.theta_rad,
                         None => f64::NAN,
                     };
                     if price(a, b)
                         .zip(run)
                         .is_some_and(|(p, run)| p.1 <= run.1 || p.0 <= run.0 + 1e-9)
-                        && drive_clear(cost, fp, a, b)
+                        && drive_clear(cost, &self.legs_fp, a, b)
                         && turns(a, yaw, to)
                         && turns(b, to, next)
                     {

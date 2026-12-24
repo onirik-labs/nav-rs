@@ -326,7 +326,9 @@ impl SimParams {
     /// The follower's parameters, whichever controller drives.
     pub fn follow(&self) -> FollowParams {
         match self.controller {
-            ControllerSpec::Rpp(follow) | ControllerSpec::Mppi { follow, .. } => follow,
+            ControllerSpec::Rpp(follow)
+            | ControllerSpec::Mppi { follow, .. }
+            | ControllerSpec::Legs(follow) => follow,
         }
     }
 

@@ -225,6 +225,57 @@ impl FollowParams {
         }
         Ok(())
     }
+
+    /// The carrot's distance at speed `v`.
+    pub(crate) fn lookahead_m(&self, v: f64) -> f64 {
+        (v.abs() * self.lookahead_time_s).clamp(self.lookahead_min_m, self.lookahead_max_m)
+    }
+
+    /// What the speed is scaled by with this cost under the robot.
+    pub(crate) fn cost_scale(&self, cost_here: u8) -> f64 {
+        if cost_here > self.cost_slow_start && cost_here < INSCRIBED {
+            let f = f64::from(cost_here - self.cost_slow_start)
+                / f64::from(INSCRIBED - 1 - self.cost_slow_start).max(1.0);
+            1.0 - f.min(1.0) * (1.0 - self.cost_slow_min_frac)
+        } else {
+            1.0
+        }
+    }
+
+    /// The rate of a turn in place with `err` left of it.
+    pub(crate) fn turn_rate(&self, err: f64, w_max: f64) -> f64 {
+        let w = (self.k_rot * err).clamp(-w_max, w_max);
+        if w.abs() < self.w_min_rot {
+            self.w_min_rot.copysign(err)
+        } else {
+            w
+        }
+    }
+}
+
+/// Where the turn in place `cmd` stops, `by` left of it (signed), from heading `theta`: what the
+/// guard sweeps a blocked turn to. `None` for a twist the guard does not judge as a turn in
+/// place. The target is always ahead of its turn: one behind is swept the long way round. Winding
+/// down (to rest, or reversing), or faster than `by` allows, the turn runs on as far as this tick
+/// and braking take it.
+pub(crate) fn turn_end(
+    theta: f64,
+    by: f64,
+    cmd: DiffTwist,
+    dt: f64,
+    limits: &Limits,
+) -> Option<f64> {
+    let DiffTwist { v, w } = cmd;
+    if v.abs() >= SPIN_V_EPS || w == 0.0 {
+        return None;
+    }
+    let brake = (w.abs() * dt + w * w / (2.0 * limits.a_ang.max(1e-9))).copysign(w);
+    let by = if by * w > 0.0 && by.abs() > brake.abs() {
+        by
+    } else {
+        brake
+    };
+    Some(wrap(theta + by))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -315,9 +366,7 @@ impl Follower {
             return (a, dist_goal);
         }
         let (seg, t) = self.project(pose, path);
-        let la =
-            (self.prev.v.abs() * p.lookahead_time_s).clamp(p.lookahead_min_m, p.lookahead_max_m);
-        let c = Self::carrot(path, seg, t, la);
+        let c = Self::carrot(path, seg, t, p.lookahead_m(self.prev.v));
         let a = wrap((c.1 - pose.y_m).atan2(c.0 - pose.x_m) - pose.theta_rad);
         (a, (c.0 - pose.x_m).hypot(c.1 - pose.y_m))
     }
@@ -408,16 +457,6 @@ impl Follower {
         path[path.len() - 1]
     }
 
-    fn turn(&self, err: f64, w_max: f64) -> f64 {
-        let p = &self.params;
-        let w = (p.k_rot * err).clamp(-w_max, w_max);
-        if w.abs() < p.w_min_rot {
-            p.w_min_rot.copysign(err)
-        } else {
-            w
-        }
-    }
-
     /// One control step. `cost_here` is the cost under the robot (0 unknown to the caller).
     #[must_use]
     pub fn step(
@@ -433,22 +472,8 @@ impl Follower {
         // Acceleration limits, both ways, so the command is one the base can follow.
         let d = (limits.a_lin * dt, limits.a_ang * dt);
         self.prev = ramp(self.prev, want, d, limits);
-        let DiffTwist { v, w } = self.prev;
-        // A target only for a twist the guard judges as a turn in place, and always ahead of its
-        // turn: one behind is swept the long way round. Winding down (to rest, or reversing), or
-        // faster than the target allows, the turn runs on as far as this tick and braking take it.
-        self.turn_to = if v.abs() >= SPIN_V_EPS || w == 0.0 {
-            None
-        } else {
-            let brake = (w.abs() * dt + w * w / (2.0 * limits.a_ang.max(1e-9))).copysign(w);
-            let by = aim.map_or(0.0, |a| wrap(a - pose.theta_rad));
-            let by = if by * w > 0.0 && by.abs() > brake.abs() {
-                by
-            } else {
-                brake
-            };
-            Some(wrap(pose.theta_rad + by))
-        };
+        let by = aim.map_or(0.0, |a| wrap(a - pose.theta_rad));
+        self.turn_to = turn_end(pose.theta_rad, by, self.prev, dt, limits);
         self.prev
     }
 
@@ -491,7 +516,7 @@ impl Follower {
                 self.phase = Phase::Done;
                 return (DiffTwist::ZERO, None);
             }
-            let w = self.turn(err, limits.w_max);
+            let w = p.turn_rate(err, limits.w_max);
             return (DiffTwist { v: 0.0, w }, Some(goal_yaw));
         }
         let (alpha, l) = self.bearing(pose, path, goal, dist_goal);
@@ -501,7 +526,7 @@ impl Follower {
         if self.phase == Phase::Align {
             if alpha.abs() > p.aligned_rad {
                 // It stops `aligned_rad` short of the carrot's bearing: the bearing bounds it.
-                let w = self.turn(alpha, limits.w_max);
+                let w = p.turn_rate(alpha, limits.w_max);
                 return (DiffTwist { v: 0.0, w }, Some(wrap(pose.theta_rad + alpha)));
             }
             self.phase = Phase::Track;
@@ -511,11 +536,7 @@ impl Follower {
         if curvature.abs() * p.min_turn_radius_m > 1.0 {
             v /= curvature.abs() * p.min_turn_radius_m;
         }
-        if cost_here > p.cost_slow_start && cost_here < INSCRIBED {
-            let f = f64::from(cost_here - p.cost_slow_start)
-                / f64::from(INSCRIBED - 1 - p.cost_slow_start).max(1.0);
-            v *= 1.0 - f.min(1.0) * (1.0 - p.cost_slow_min_frac);
-        }
+        v *= p.cost_scale(cost_here);
         if dist_goal < p.approach_dist_m {
             v *= dist_goal / p.approach_dist_m;
         }
@@ -530,7 +551,7 @@ impl Follower {
 }
 
 /// The foot of `pose` on segment `a`-`b`: its fraction along the segment, and the point.
-fn project_on_segment(pose: Pose2, a: (f64, f64), b: (f64, f64)) -> (f64, (f64, f64)) {
+pub(crate) fn project_on_segment(pose: Pose2, a: (f64, f64), b: (f64, f64)) -> (f64, (f64, f64)) {
     let (dx, dy) = (b.0 - a.0, b.1 - a.1);
     let l2 = dx * dx + dy * dy;
     let t = if l2 > 0.0 {

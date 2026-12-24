@@ -206,7 +206,7 @@ impl Table {
 }
 
 /// `by`, a turn the short way, and the turn to the same heading the other way round.
-pub(super) fn both_ways(from: f64, to: f64) -> [f64; 2] {
+pub(crate) fn both_ways(from: f64, to: f64) -> [f64; 2] {
     let by = wrap(to - from);
     [by, by - TAU.copysign(by)]
 }

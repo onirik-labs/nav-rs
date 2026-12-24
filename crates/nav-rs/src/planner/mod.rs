@@ -19,6 +19,7 @@ mod zones;
 pub(crate) use astar::near_occupied;
 pub use astar::{plan, simplify};
 pub use check::{first_blocked, path_length, plan_valid};
+pub(crate) use spin::{LEG_YAW_TOL_RAD, both_ways};
 pub use spin::{Nearest, SpinAStar, Unreached};
 pub use turning::{Turns, plan_turning};
 pub use zones::plan_with_zones;

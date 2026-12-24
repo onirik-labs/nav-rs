@@ -1,8 +1,9 @@
-//! The local controller behind one trait: regulated pure pursuit ([`Follower`]) or MPPI
-//! ([`MppiFollower`]), chosen once from config as a [`ControllerSpec`] and held as a
+//! The local controller behind one trait: regulated pure pursuit ([`Follower`]), MPPI
+//! ([`MppiFollower`]) or straight legs with turns on the spot ([`LegFollower`]), chosen once from config as a [`ControllerSpec`] and held as a
 //! [`LocalController`], an enum, so the per-tick call is a match and never a `dyn`.
 
 use crate::follow::{Base, DiffTwist, FollowParams, Follower};
+use crate::follow_legs::LegFollower;
 use crate::footprint::Footprint;
 use crate::mppi::{MppiFollower, MppiParams};
 use crate::{Grid, Pose2};
@@ -128,6 +129,9 @@ pub enum ControllerSpec {
         follow: FollowParams,
         mppi: MppiParams,
     },
+    /// Straight legs with turns on the spot, for a path whose corners are where the base turns
+    /// ([`SpinAStar`](crate::planner::SpinAStar)'s).
+    Legs(FollowParams),
 }
 
 /// The controller nav holds. MPPI is boxed: its scratch and params dwarf the follower.
@@ -135,6 +139,7 @@ pub enum ControllerSpec {
 pub enum LocalController {
     Rpp(Follower),
     Mppi(Box<MppiFollower>),
+    Legs(LegFollower),
 }
 
 impl LocalController {
@@ -144,14 +149,16 @@ impl LocalController {
             ControllerSpec::Mppi { follow, mppi } => {
                 Self::Mppi(Box::new(MppiFollower::new(mppi, follow)))
             }
+            ControllerSpec::Legs(follow) => Self::Legs(LegFollower::new(follow)),
         }
     }
 
-    /// The config spelling of the controller: `rpp` or `mppi`.
+    /// The config spelling of the controller: `rpp`, `mppi` or `legs`.
     pub fn name(&self) -> &'static str {
         match self {
             Self::Rpp(_) => "rpp",
             Self::Mppi(_) => "mppi",
+            Self::Legs(_) => "legs",
         }
     }
 }
@@ -161,6 +168,7 @@ impl Controller for LocalController {
         match self {
             Self::Rpp(f) => f.new_path(),
             Self::Mppi(m) => m.new_path(),
+            Self::Legs(l) => l.new_path(),
         }
     }
 
@@ -168,6 +176,7 @@ impl Controller for LocalController {
         match self {
             Self::Rpp(f) => Controller::note_stopped(f),
             Self::Mppi(m) => m.note_stopped(),
+            Self::Legs(l) => l.note_stopped(),
         }
     }
 
@@ -175,6 +184,7 @@ impl Controller for LocalController {
         match self {
             Self::Rpp(f) => Controller::done(f),
             Self::Mppi(m) => m.done(),
+            Self::Legs(l) => l.done(),
         }
     }
 
@@ -182,6 +192,7 @@ impl Controller for LocalController {
         match self {
             Self::Rpp(f) => Controller::remaining(f, pose, path),
             Self::Mppi(m) => m.remaining(pose, path),
+            Self::Legs(l) => l.remaining(pose, path),
         }
     }
 
@@ -189,6 +200,7 @@ impl Controller for LocalController {
         match self {
             Self::Rpp(f) => f.turning_to(),
             Self::Mppi(m) => m.turning_to(),
+            Self::Legs(l) => l.turning_to(),
         }
     }
 
@@ -196,6 +208,7 @@ impl Controller for LocalController {
         match self {
             Self::Rpp(f) => Controller::step(f, base, input),
             Self::Mppi(m) => m.step(base, input),
+            Self::Legs(l) => l.step(base, input),
         }
     }
 
@@ -209,6 +222,7 @@ impl Controller for LocalController {
         match self {
             Self::Rpp(f) => Controller::avoids(f),
             Self::Mppi(m) => m.avoids(),
+            Self::Legs(l) => l.avoids(),
         }
     }
 }

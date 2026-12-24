@@ -36,6 +36,7 @@ use nav_rs::explore::{
     occupied_within as explore_occupied_within, unknown_m,
 };
 use nav_rs::follow::{Base, DiffDriveBase, DiffTwist, FollowParams, Follower, Limits, Phase};
+use nav_rs::follow_legs::LegFollower;
 use nav_rs::footprint::{
     Footprint, Hit, Pressed, REFERENCE_BOX, REFERENCE_BOX_M, REFERENCE_PADDING_M, lethal_within,
 };
