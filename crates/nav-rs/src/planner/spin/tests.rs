@@ -182,6 +182,22 @@ fn a_goal_in_a_wall_is_an_error_with_a_nearest_spot() {
     }
 }
 
+/// Where a cell of the grid would do for a goal just off it, the goal is refused all the same.
+#[test]
+fn a_goal_just_off_an_open_edge_is_off_the_grid() {
+    let mut g = walled(6.0, 0.05, &[]);
+    g.data.fill(0);
+    let c = cost_of(&g, LONG);
+    let mut p = planner(LONG);
+    let (start, edge) = (pose(1.0, 0.0, 0.0), g.origin_x + g.width as f64 * g.res);
+    let at = |x: f64| pose(x, 0.0, f64::NAN);
+    assert!(p.plan(&c, start, at(edge - 0.1)).is_ok());
+    let u = p.plan_or_nearest(&c, start, at(edge + 0.1)).unwrap_err();
+    assert_eq!(u.error, PlanError::GoalOffGrid);
+    let end = *u.nearest.expect("a spot").path.last().unwrap();
+    assert!(end.0 < edge && end.0 > edge - 0.3, "{end:?}");
+}
+
 /// Along a strip 0.8 m wide, where no box of either size turns round: straight through facing
 /// along it, and refused facing the other way.
 #[test]
@@ -244,7 +260,10 @@ fn a_circle_a_start_at_the_goal_and_a_bad_start() {
     assert_eq!(p.plan(&c, s, e), Ok(plain));
     let c = costmap(&room(), &box_params());
     let mut p = SpinAStar::new(box_opts(), Limits::default());
-    assert_eq!(p.plan(&c, s, pose(0.51, 1.01, 0.0)), Ok(vec![(0.5, 1.0); 2]));
+    assert_eq!(
+        p.plan(&c, s, pose(0.51, 1.01, 0.0)),
+        Ok(vec![(0.5, 1.0); 2])
+    );
     for (bad, error) in [
         (pose(0.02, 1.0, 0.0), PlanError::StartInLethal),
         (pose(-1.0, 1.0, 0.0), PlanError::StartOffGrid),

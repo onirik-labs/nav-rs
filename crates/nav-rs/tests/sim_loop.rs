@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use nav_rs::controller::{ControlInput, Controller, ControllerSpec};
 use nav_rs::costmap::{CostParams, UnknownPolicy, costmap};
-use nav_rs::follow::{Base, DiffDriveBase, DiffTwist, FollowParams};
+use nav_rs::follow::{Base, DiffDriveBase, DiffTwist, FollowParams, Limits};
 use nav_rs::follow_legs::LegFollower;
 use nav_rs::footprint::{Footprint, REFERENCE_BOX, REFERENCE_BOX_M, lethal_within};
 use nav_rs::guard::{Aimed, GuardParams, StopReason, Verdict, guard_aimed};
@@ -153,13 +153,78 @@ struct Drive {
     spins: usize,
 }
 
-/// `path` driven by [`LegFollower`] through the box guard on `c`, 0.05 s ticks, from `start`.
-fn drive_legs(c: &Grid<u8>, path: &[(f64, f64)], start: Pose2, goal_yaw: f64) -> Drive {
-    let base = DiffDriveBase { limits: LIMITS };
-    let gp = GuardParams {
-        footprint: LONG,
-        ..GuardParams::default()
+/// A base, how far ahead its guard looks past the stopping time, and its tick.
+#[derive(Clone, Copy)]
+struct Body {
+    footprint: Footprint,
+    limits: Limits,
+    extra_horizon_s: f64,
+    dt: f64,
+}
+
+const LONG_BODY: Body = Body {
+    footprint: LONG,
+    limits: LIMITS,
+    extra_horizon_s: 0.3,
+    dt: 0.05,
+};
+
+/// Slow, with most of it behind the turn centre, and a guard that allows for late sensors.
+const SLOW_BODY: Body = Body {
+    footprint: Footprint::Rect {
+        x_min_m: -0.528,
+        x_max_m: 0.247,
+        y_min_m: -0.327,
+        y_max_m: 0.327,
+    },
+    limits: Limits {
+        v_max: 0.1,
+        w_max: 0.1 / 0.53,
+        a_lin: 0.28,
+        a_ang: 1.0,
+    },
+    extra_horizon_s: 0.6,
+    dt: 0.1,
+};
+
+impl Body {
+    fn guard(&self) -> GuardParams {
+        GuardParams {
+            footprint: self.footprint,
+            extra_horizon_s: self.extra_horizon_s,
+            ..GuardParams::default()
+        }
+    }
+
+    fn cost(&self, walls: &[(f64, f64, f64, f64)]) -> Grid<u8> {
+        let cost = CostParams {
+            footprint: self.footprint,
+            ..CostParams::default()
+        };
+        costmap(&room(6.0, 0.05, walls), &cost)
+    }
+
+    fn planner(&self) -> SpinAStar {
+        let opts = PlanOpts {
+            footprint: self.footprint,
+            ..PlanOpts::default()
+        };
+        SpinAStar::new(opts, self.limits).guarded_by(&self.guard(), &follow())
+    }
+}
+
+/// `path` driven by [`LegFollower`] through the box guard on `c` from `start`.
+fn drive_legs(
+    body: &Body,
+    c: &Grid<u8>,
+    path: &[(f64, f64)],
+    start: Pose2,
+    goal_yaw: f64,
+) -> Drive {
+    let base = DiffDriveBase {
+        limits: body.limits,
     };
+    let (gp, fp, dt) = (body.guard(), body.footprint, body.dt);
     let mut legs = LegFollower::new(follow());
     legs.new_path();
     let mut d = Drive {
@@ -167,7 +232,7 @@ fn drive_legs(c: &Grid<u8>, path: &[(f64, f64)], start: Pose2, goal_yaw: f64) ->
         ..Drive::default()
     };
     // The corners it may drive round, by the follower's own rule, are not legs: a metre about each.
-    let reach = LONG.circumscribed_m() + follow().lookahead_min_m;
+    let reach = fp.circumscribed_m() + follow().lookahead_min_m;
     let corners = path.iter().skip(1).take(path.len().saturating_sub(2));
     let open: Vec<_> = corners
         .filter(|v| lethal_within(c, v.0, v.1, reach).is_none())
@@ -184,8 +249,8 @@ fn drive_legs(c: &Grid<u8>, path: &[(f64, f64)], start: Pose2, goal_yaw: f64) ->
             goal_yaw,
             crop: Some(c),
             movers: &[],
-            dt: 0.05,
-            footprint: LONG,
+            dt,
+            footprint: fp,
         };
         let cmd = legs.step(&base, &input).cmd;
         if legs.done() {
@@ -218,37 +283,31 @@ fn drive_legs(c: &Grid<u8>, path: &[(f64, f64)], start: Pose2, goal_yaw: f64) ->
         let spin = out.v == 0.0 && out.w != 0.0;
         d.spins += usize::from(spin && !spinning);
         spinning = spin;
-        d.end = base.step(d.end, out, 0.05);
+        d.end = base.step(d.end, out, dt);
         let q = d.end;
-        d.contacts += usize::from(LONG.first_hit(c, q.x_m, q.y_m, q.theta_rad).is_some());
+        d.contacts += usize::from(fp.first_hit(c, q.x_m, q.y_m, q.theta_rad).is_some());
     }
     d
-}
-
-fn long_cost(walls: &[(f64, f64, f64, f64)]) -> Grid<u8> {
-    let cost = CostParams {
-        footprint: LONG,
-        ..CostParams::default()
-    };
-    costmap(&room(6.0, 0.05, walls), &cost)
-}
-
-fn spin_planner() -> SpinAStar {
-    let opts = PlanOpts {
-        footprint: LONG,
-        ..PlanOpts::default()
-    };
-    SpinAStar::new(opts, LIMITS)
 }
 
 /// Plans of [`SpinAStar`] in tight rooms, driven to their ends: the guard stops none of them, and
 /// while it moves the base faces along its leg.
 #[test]
 fn the_guard_never_stops_a_spin_plan_driven_by_its_legs() {
-    let mut rnd = Noise::new(17);
-    let mut p = spin_planner();
+    std::thread::scope(|s| {
+        for seed in 17..21 {
+            for body in [LONG_BODY, SLOW_BODY] {
+                s.spawn(move || drives_spin_plans(&body, seed));
+            }
+        }
+    });
+}
+
+fn drives_spin_plans(body: &Body, seed: u64) {
+    let mut rnd = Noise::new(seed);
+    let mut p = body.planner();
     let (mut driven, mut spins, mut moved, mut on_legs) = (0, 0, 0, 0);
-    for _ in 0..5 {
+    for _ in 0..6 {
         let mut draw = |lo: f64, hi: f64| lo + (hi - lo) * rnd.uniform();
         // A wall with a door in it, and boxes strewn about.
         let mut walls = vec![(-3.0, 0.0, -0.5, 0.05), (0.4, 0.0, 3.0, 0.05)];
@@ -256,11 +315,12 @@ fn the_guard_never_stops_a_spin_plan_driven_by_its_legs() {
             let (x, y) = (draw(-3.0, 3.0), draw(-3.0, 3.0));
             walls.push((x, y, x + draw(0.05, 0.5), y + draw(0.05, 0.5)));
         }
-        let c = long_cost(&walls);
+        let c = body.cost(&walls);
         for _ in 0..8 {
             let start = pose(draw(-2.8, 2.8), draw(-2.8, 2.8), draw(-180.0, 180.0));
             let goal = pose(draw(-2.8, 2.8), draw(-2.8, 2.8), draw(-180.0, 180.0));
-            if LONG
+            if body
+                .footprint
                 .first_hit(&c, start.x_m, start.y_m, start.theta_rad)
                 .is_some()
             {
@@ -269,7 +329,7 @@ fn the_guard_never_stops_a_spin_plan_driven_by_its_legs() {
             let Ok(path) = p.plan(&c, start, goal) else {
                 continue;
             };
-            let d = drive_legs(&c, &path, start, goal.theta_rad);
+            let d = drive_legs(body, &c, &path, start, goal.theta_rad);
             let end = *path.last().expect("a path has an end");
             let who = format!("{d:?} from {start:?} along {path:?}");
             assert!(d.done, "never arrived: {who}");
@@ -292,16 +352,41 @@ fn the_guard_never_stops_a_spin_plan_driven_by_its_legs() {
     assert!(2 * on_legs > moved, "{on_legs} of {moved} ticks on a leg");
 }
 
+/// Up to a wall, as near as the planner lets a goal be: it leaves the guard its room at the end
+/// too, however far ahead that one looks.
+#[test]
+fn the_guard_lets_a_leg_end_as_near_to_a_wall_as_it_is_planned() {
+    for body in [LONG_BODY, SLOW_BODY] {
+        let Footprint::Rect { x_max_m, .. } = body.footprint else {
+            unreachable!()
+        };
+        let c = body.cost(&[(1.0, -3.0, 3.0, 3.0)]);
+        let mut p = body.planner();
+        let start = pose(-0.5, 0.025, 0.0);
+        let mut driven = 0;
+        for mm in 0..90 {
+            let goal = pose(1.0 - x_max_m - f64::from(mm) * 1e-3, 0.025, f64::NAN);
+            let Ok(path) = p.plan(&c, start, goal) else {
+                continue;
+            };
+            let d = drive_legs(&body, &c, &path, start, f64::NAN);
+            assert!(d.done && d.stops == 0, "{mm} mm: {d:?} along {path:?}");
+            driven += 1;
+        }
+        assert!(driven > 60, "{driven}");
+    }
+}
+
 /// On open floor the corner is driven round without a stop; with a wall by it the base turns
 /// there on the spot.
 #[test]
 fn a_corner_with_room_is_driven_round_and_a_tight_one_turned_at() {
     let path = [(-1.5, -1.0), (0.0, -1.0), (1.5, 0.5)];
     let start = pose(-1.5, -1.0, 0.0);
-    let open = drive_legs(&long_cost(&[]), &path, start, f64::NAN);
+    let open = drive_legs(&LONG_BODY, &LONG_BODY.cost(&[]), &path, start, f64::NAN);
     assert!(open.done && open.spins == 0 && open.stops == 0, "{open:?}");
-    let by_a_wall = long_cost(&[(-1.0, -1.7, 1.0, -1.6)]);
-    let tight = drive_legs(&by_a_wall, &path, start, f64::NAN);
+    let by_a_wall = LONG_BODY.cost(&[(-1.0, -1.7, 1.0, -1.6)]);
+    let tight = drive_legs(&LONG_BODY, &by_a_wall, &path, start, f64::NAN);
     assert!(
         tight.done && tight.spins == 1 && tight.stops == 0,
         "{tight:?}"

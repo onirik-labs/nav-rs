@@ -238,7 +238,10 @@ mod tests {
     fn floor_beside_an_unsure_cell_stays_floor() {
         for (sight, beside) in [(Sight::Unsure, true), (Sight::Never, false)] {
             let k = Known::new(&with(&square(5), FloorCell { sight, ..blank() }), 0.10);
-            assert_eq!(k.floor.at(7, 10), if beside { FREE_CELL } else { GRID_UNKNOWN });
+            assert_eq!(
+                k.floor.at(7, 10),
+                if beside { FREE_CELL } else { GRID_UNKNOWN }
+            );
             assert_eq!(k.floor.at(10, 10), GRID_UNKNOWN, "{sight:?}");
         }
     }

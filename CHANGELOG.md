@@ -38,6 +38,8 @@ The three crates share one version; `nav-rs` is the one published to crates.io.
   does not fit, also to a goal behind the base. `SpinAStar::plan_or_nearest` returns
   `planner::Unreached` on a refusal: the error and, as `planner::Nearest`, the reachable spot
   nearest to the goal with the way there.
+  `SpinAStar::guarded_by` takes the guard's and the follower's parameters where they are not the
+  defaults, so that no leg ends where that guard would hold the base short of it.
 - `follow_legs::LegFollower` and `ControllerSpec::Legs`: a controller that drives a path's legs
   straight and turns on the spot at its corners, for the paths of `SpinAStar`.
 - `explore::Explorer`: goal after goal until nothing is left to see or a budget of time and metres

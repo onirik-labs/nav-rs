@@ -9,7 +9,7 @@ use crate::follow::{
     Base, DiffTwist, FollowParams, Follower, Limits, project_on_segment, ramp, turn_end,
 };
 use crate::footprint::lethal_within;
-use crate::guard::{TRIM_MARGIN_RAD, turn_clear};
+use crate::guard::{TRIM_MARGIN_RAD, spare, turn_clear};
 use crate::planner::{LEG_YAW_TOL_RAD, both_ways};
 use crate::{Pose2, wrap};
 
@@ -44,6 +44,8 @@ pub struct LegFollower {
     /// Drives round the corners with room.
     corner: Follower,
     prev: DiffTwist,
+    /// After a stop that was not this controller's: how fast the base may still roll.
+    rolls_mps: f64,
     turn_to: Option<f64>,
 }
 
@@ -57,6 +59,7 @@ impl LegFollower {
             from: (0.0, 0.0),
             corner: Follower::new(params),
             prev: DiffTwist::ZERO,
+            rolls_mps: 0.0,
             turn_to: None,
         }
     }
@@ -205,7 +208,7 @@ impl LegFollower {
         last: bool,
     ) -> (DiffTwist, f64) {
         self.doing = Doing::Turn { to, left, last };
-        if self.prev.v != 0.0 {
+        if self.prev.v != 0.0 || self.rolls_mps > 0.0 {
             return (DiffTwist::ZERO, 0.0);
         }
         let pose = input.pose;
@@ -215,15 +218,15 @@ impl LegFollower {
             Some(l) if (l - short).abs() > (l - long).abs() => long,
             Some(_) => short,
             None => {
-                let clear = |by: f64| {
-                    let crop = input.crop.filter(|_| !input.footprint.is_circle());
-                    crop.is_none_or(|c| turn_clear(&input.footprint, c, pose, by, by))
-                };
-                if !clear(short) && clear(long) {
-                    long
-                } else {
-                    short
-                }
+                let crop = input.crop.filter(|_| !input.footprint.is_circle());
+                // With some room to spare first, so that the guard lets the whole turn pass.
+                let ways = crop.and_then(|c| {
+                    [spare(input.footprint, c), input.footprint]
+                        .into_iter()
+                        .flat_map(|fp| [(fp, short), (fp, long)])
+                        .find(|(fp, by)| turn_clear(fp, c, pose, *by, *by))
+                });
+                ways.map_or(short, |(_, by)| by)
             }
         };
         let tol = if last {
@@ -288,6 +291,7 @@ impl Controller for LegFollower {
     }
 
     fn note_stopped(&mut self) {
+        self.rolls_mps = self.rolls_mps.max(self.prev.v.abs());
         self.prev = DiffTwist::ZERO;
         self.corner.note_stopped();
         self.turn_to = None;
@@ -318,8 +322,9 @@ impl Controller for LegFollower {
 
     fn step<B: Base>(&mut self, base: &B, input: &ControlInput) -> ControlStep {
         let limits = base.limits();
-        let (want, left) = self.aimed(input, &limits);
         let d = (limits.a_lin * input.dt, limits.a_ang * input.dt);
+        let (want, left) = self.aimed(input, &limits);
+        self.rolls_mps = (self.rolls_mps - d.0).max(0.0);
         self.prev = ramp(self.prev, want, d, &limits);
         self.turn_to = turn_end(input.pose.theta_rad, left, self.prev, input.dt, &limits);
         ControlStep {
@@ -394,7 +399,7 @@ mod tests {
             dt: 0.05,
             footprint: REFERENCE_BOX,
         };
-        for _ in 0..3 {
+        for _ in 0..12 {
             let cmd = legs.step(&BASE, &input).cmd;
             if !cmd.is_zero() {
                 return (cmd, legs.turning_to());
@@ -437,5 +442,32 @@ mod tests {
         let (cmd, target) = sets_off(&mut legs, &c, pose(0.1, 0.0, 3.1), &path);
         assert!(cmd.v == 0.0 && cmd.w < 0.0, "{cmd:?}");
         assert!(target.unwrap().abs() < 1e-9);
+    }
+
+    /// Stopped by something else at speed, it lets the base come to rest before it turns.
+    #[test]
+    fn no_turn_begins_while_the_base_may_still_roll() {
+        let c = floor(&[]);
+        let mut legs = LegFollower::new(FollowParams::default());
+        let input = |path| ControlInput {
+            pose: pose(0.0, 0.0, 0.0),
+            path,
+            goal_yaw: f64::NAN,
+            crop: Some(&c),
+            movers: &[],
+            dt: 0.05,
+            footprint: REFERENCE_BOX,
+        };
+        let ahead = [(0.0, 0.0), (1.5, 0.0)];
+        let speed = (0..20)
+            .map(|_| legs.step(&BASE, &input(&ahead)).cmd.v)
+            .last();
+        assert!(speed.unwrap() > 0.19);
+        legs.note_stopped();
+        legs.new_path();
+        let left = [(0.0, 0.0), (0.0, 1.5)];
+        let rests = (0..100).take_while(|_| legs.step(&BASE, &input(&left)).cmd.is_zero());
+        // 0.2 m/s at 0.4 m/s2.
+        assert!((10..=11).contains(&rests.count()));
     }
 }

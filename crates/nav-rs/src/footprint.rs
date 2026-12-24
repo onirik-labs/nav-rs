@@ -395,6 +395,26 @@ impl Footprint {
         lethal_within(cost, x, y, self.circumscribed_m())
     }
 
+    /// The outline with `by_m` more on every side.
+    pub(crate) fn grown(self, by_m: f64) -> Self {
+        match self {
+            Self::Rect {
+                x_min_m,
+                x_max_m,
+                y_min_m,
+                y_max_m,
+            } => Self::Rect {
+                x_min_m: x_min_m - by_m,
+                x_max_m: x_max_m + by_m,
+                y_min_m: y_min_m - by_m,
+                y_max_m: y_max_m + by_m,
+            },
+            Self::Circle { radius_m } => Self::Circle {
+                radius_m: radius_m + by_m,
+            },
+        }
+    }
+
     /// The first occupied cell the outline covers turning in place at `(x, y)` from `from`
     /// through `by` radians (signed), sampled so a corner moves at most a quarter cell between
     /// headings: inside the padding ([`REFERENCE_PADDING_M`]). The arc only, not the full circle.

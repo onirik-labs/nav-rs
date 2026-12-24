@@ -12,7 +12,7 @@ use std::collections::BinaryHeap;
 use crate::costmap::centre_blocked;
 use crate::follow::{FollowParams, Limits};
 use crate::footprint::Footprint;
-use crate::guard::{GuardParams, TRIM_MARGIN_RAD, arc_hit};
+use crate::guard::{GuardParams, TRIM_MARGIN_RAD, arc_hit, spare};
 use crate::{Grid, Pose2, wrap};
 
 use super::astar::{price, snap_goal};
@@ -54,6 +54,8 @@ pub struct SpinAStar {
     pub opts: PlanOpts,
     /// What a turn costs beside a metre: the time it takes, at the top speed.
     pub limits: Limits,
+    /// Kept free ahead of where a leg ends, metres: see [`SpinAStar::guarded_by`].
+    run_on_m: f64,
     map: Option<Map>,
     work: Work,
 }
@@ -132,9 +134,20 @@ impl SpinAStar {
         Self {
             opts,
             limits,
+            run_on_m: 0.0,
             map: None,
             work: Work::default(),
         }
+        .guarded_by(&GuardParams::default(), &FollowParams::default())
+    }
+
+    /// For a base that `guard` judges and a follower with `follow` drives, where those are not the
+    /// defaults. The guard sweeps a base at a crawl so far ahead that what is nearer to the end of
+    /// a leg would hold it short of there, so no leg ends as near to anything.
+    pub fn guarded_by(mut self, guard: &GuardParams, follow: &FollowParams) -> Self {
+        let v = follow.v_min;
+        self.run_on_m = v * (v / self.limits.a_lin + guard.extra_horizon_s + guard.sample_s);
+        self
     }
 
     /// [`Planner::plan`], which on a refusal also says how near to the goal the base can get. The
@@ -167,13 +180,14 @@ impl SpinAStar {
         if !(to.0.is_finite() && to.1.is_finite()) {
             return Err(none(PlanError::GoalOffGrid));
         }
-        let legs_fp = with_run_on(fp, &self.limits);
+        let legs_fp = with_run_on(fp, self.run_on_m);
         let map = read(&mut self.map, cost, legs_fp, self.opts.cost_weight);
         self.work.clear(cost.data.len());
         let mut run = Run {
             start,
             goal,
             fp,
+            turns_fp: spare(fp, cost),
             legs_fp,
             opts: self.opts,
             turn_rate_m: self.limits.v_max / self.limits.w_max,
@@ -188,6 +202,8 @@ impl SpinAStar {
         };
         run.join();
         let (nearest, spot) = run.reachable();
+        // A spot on the grid may do for a goal off it, but nothing is known of the way on from there.
+        let spot = spot.filter(|_| cost.cell_of(to.0, to.1).is_some());
         if let Some(spot) = spot {
             return run
                 .way_to(spot, true)
@@ -228,11 +244,8 @@ impl Planner for SpinAStar {
     }
 }
 
-/// `fp` with its nose out as far as the guard sweeps a base at a crawl ahead of where its leg
-/// ends: what is as near as that ahead of a stop would hold the base short of it.
-fn with_run_on(fp: Footprint, limits: &Limits) -> Footprint {
-    let (guard, v) = (GuardParams::default(), FollowParams::default().v_min);
-    let run_on_m = v * (v / limits.a_lin + guard.extra_horizon_s + guard.sample_s);
+/// `fp` with its nose out by `run_on_m`.
+fn with_run_on(fp: Footprint, run_on_m: f64) -> Footprint {
     match fp {
         Footprint::Rect {
             x_min_m,
@@ -337,6 +350,8 @@ struct Run<'a> {
     start: Pose2,
     goal: Pose2,
     fp: Footprint,
+    /// What a turn is swept with: [`spare`].
+    turns_fp: Footprint,
     /// What a leg is driven with: [`with_run_on`].
     legs_fp: Footprint,
     opts: PlanOpts,
@@ -362,7 +377,7 @@ impl Run<'_> {
     /// [`plan`] does.
     fn join(&mut self) {
         let (at, yaw) = ((self.start.x_m, self.start.y_m), self.start.theta_rad);
-        let (fp, legs_fp) = (self.fp, self.legs_fp);
+        let (fp, turns_fp, legs_fp) = (self.fp, self.turns_fp, self.legs_fp);
         let (cost, rate) = (&self.cells.cost, &self.prices.rate);
         let (cx, cy) = cost.cell_of(at.0, at.1).expect("the start is on the grid");
         let blocked = blocked_at(&fp, cost, at.0, at.1);
@@ -371,7 +386,7 @@ impl Run<'_> {
         let turns = |by: f64| {
             !blocked.meets(&Bins::turn(yaw, by, TRIM_MARGIN_RAD))
                 || !blocked.meets(&Bins::turn(yaw, by, TRIM_MARGIN_RAD - 2.0 * BIN_RAD))
-                    && arc_hit(&fp, cost, at.0, at.1, yaw, by, by).is_none()
+                    && arc_hit(&turns_fp, cost, at.0, at.1, yaw, by, by).is_none()
         };
         // `None`: the straight way to that cell is blocked, not only the turn.
         let mut join = |x: usize, y: usize, turn: bool| -> Option<()> {
@@ -756,7 +771,7 @@ impl Run<'_> {
     /// [`simplify`], and so are the turns at both their ends. One `to_goal` ends on the goal
     /// itself, not on a cell's centre by it, where that is as clear.
     fn smooth(&self, to_goal: bool) -> Vec<(f64, f64)> {
-        let (cost, fp, path) = (&self.cells.cost, &self.fp, &self.work.path);
+        let (cost, fp, path) = (&self.cells.cost, &self.turns_fp, &self.work.path);
         let goal = (self.goal.x_m, self.goal.y_m);
         let last = path.len() - 1;
         let price = |a, b| price(cost, self.opts.cost_weight, a, b);
