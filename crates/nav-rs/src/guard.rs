@@ -667,7 +667,7 @@ pub(crate) fn arc_hit(
 }
 
 /// Whether [`arc_hit`]'s sweep covers any of `cells`, of a grid of `res` metres a cell.
-fn arc_held(
+pub(crate) fn arc_held(
     fp: &Footprint,
     cells: &[Cell],
     res: f64,

@@ -121,6 +121,13 @@ struct Work {
     path: Vec<(f64, f64)>,
 }
 
+/// Every spot and heading the base can drive to from one start.
+#[derive(Clone, Debug)]
+pub(super) struct Reached {
+    joins: Vec<Join>,
+    reach: Vec<u32>,
+}
+
 /// The state a search goes to and its distance to the goal.
 #[derive(Clone, Copy, Debug)]
 struct Spot {
@@ -148,6 +155,42 @@ impl SpinAStar {
         let v = follow.v_min;
         self.run_on_m = v * (v / self.limits.a_lin + guard.extra_horizon_s + guard.sample_s);
         self
+    }
+
+    /// The outline a leg is driven with: what may stand no nearer to its end is ahead of its nose.
+    pub(super) fn legs_outline(&self) -> Footprint {
+        with_run_on(self.opts.footprint, self.run_on_m)
+    }
+
+    /// Searches begun so far.
+    #[cfg(test)]
+    pub(super) fn searches(&self) -> u32 {
+        self.work.plan
+    }
+
+    /// Where a plan just refused with [`PlanError::NoPath`] looked, which was everywhere. Taken:
+    /// the next plan writes over it.
+    pub(super) fn take_reached(&mut self) -> Reached {
+        Reached {
+            joins: std::mem::take(&mut self.work.joins),
+            reach: std::mem::take(&mut self.work.reach),
+        }
+    }
+
+    /// Whether a plan from the same start on the same map drives to the cell of `to` and turns onto
+    /// its heading there.
+    pub(super) fn gets_to(&self, reached: &Reached, to: Pose2) -> bool {
+        let Some(cells) = self.map.as_ref().map(|m| &m.cells) else {
+            return false;
+        };
+        let Some((x, y)) = cells.cost.cell_of(to.x_m, to.y_m) else {
+            return false;
+        };
+        let i = y * cells.cost.width + x;
+        let blocked = cells.blocked(i);
+        let onto = |yaw| arrives(&blocked, yaw, to.theta_rad);
+        (0..HEADINGS).any(|k| reached.reach[i] >> k & 1 == 1 && onto(heading_rad(k)))
+            || reached.joins.iter().any(|j| j.cell == i && onto(j.bearing))
     }
 
     /// [`Planner::plan`], which on a refusal also says how near to the goal the base can get. The
@@ -180,7 +223,7 @@ impl SpinAStar {
         if !(to.0.is_finite() && to.1.is_finite()) {
             return Err(none(PlanError::GoalOffGrid));
         }
-        let legs_fp = with_run_on(fp, self.run_on_m);
+        let legs_fp = self.legs_outline();
         let map = read(&mut self.map, cost, legs_fp, self.opts.cost_weight);
         self.work.clear(cost.data.len());
         let mut run = Run {
@@ -288,6 +331,16 @@ fn drive_clear(cost: &Grid<u8>, fp: &Footprint, a: (f64, f64), b: (f64, f64)) ->
         let (x, y) = (a.0 + t * dx, a.1 + t * dy);
         sure.first_hit(cost, x, y, dy.atan2(dx)).is_none()
     })
+}
+
+/// Whether a base facing `yaw` where `blocked` are the headings it may not hold may turn onto `to`,
+/// NaN for any.
+fn arrives(blocked: &Bins, yaw: f64, to: f64) -> bool {
+    to.is_nan()
+        || wrap(to - yaw).abs() <= LEG_YAW_TOL_RAD
+        || both_ways(yaw, to)
+            .into_iter()
+            .any(|by| !blocked.meets(&Bins::turn(yaw, by, TRIM_MARGIN_RAD)))
 }
 
 /// Take the map, the outline and the price of cost, keeping what still holds.
@@ -458,12 +511,7 @@ impl Run<'_> {
     /// Whether the base, facing `yaw` where `blocked` are the headings it may not hold, may turn
     /// onto the goal's.
     fn arrives(&self, blocked: &Bins, yaw: f64) -> bool {
-        let to = self.goal.theta_rad;
-        to.is_nan()
-            || wrap(to - yaw).abs() <= LEG_YAW_TOL_RAD
-            || both_ways(yaw, to)
-                .into_iter()
-                .any(|by| !blocked.meets(&Bins::turn(yaw, by, TRIM_MARGIN_RAD)))
+        arrives(blocked, yaw, self.goal.theta_rad)
     }
 
     /// Whether a spot this far from the goal, in `cell`, will do for it.

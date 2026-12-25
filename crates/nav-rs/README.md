@@ -80,7 +80,7 @@ sentinel. These numbers are frozen: map writers encode cells with them.
 | `denoise`, `zones` | remove speckle, paint keep-out polygons as occupied: they edit the grid before it is costed |
 | `costmap` | `i8` log-odds to `u8` costs, inflated by the footprint; `UnknownPolicy` is `Traverse` or `Forbid` |
 | `footprint` | the base's outline and the checks against it |
-| `planner` | A* on the costmap (`plan`, `plan_turning`, `plan_with_zones`), over cells and headings (`SpinAStar`), the `Planner` trait, path checks |
+| `planner` | A* on the costmap (`plan`, `plan_turning`, `plan_with_zones`), over cells and headings (`SpinAStar`), through a tight gap (`Through`), the `Planner` trait, path checks |
 | `follow`, `follow_legs`, `mppi`, `controller` | regulated pure pursuit, straight legs with turns on the spot, MPPI, and the `Controller` trait the loop holds |
 | `guard` | sweeps the outline along a command to a stop: admit, slow, limit to a speed zone, or stop |
 | `mux` | one owner of the base: estop, then a fresh operator stick, then autonomy |
@@ -102,6 +102,9 @@ sentinel. These numbers are frozen: map writers encode cells with them.
   `ControllerSpec::Legs`. Keep the planner from one plan to the next: it keeps its working memory.
   `SpinAStar::plan_or_nearest` says, when the goal is out of reach, how near the base can get and
   the way there; whether to go is the caller's choice.
+- **`Through`** is a `SpinAStar` for doors that leave the base a few centimetres. Where that has no
+  path it fits one straight leg to the points the sensors see. Give the guard the same points
+  (`guard::Areas::points`), or it stops the base at the cells.
 
 ## Choosing a controller
 

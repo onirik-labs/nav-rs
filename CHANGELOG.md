@@ -49,6 +49,12 @@ The three crates share one version; `nav-rs` is the one published to crates.io.
   nearest to the goal with the way there.
   `SpinAStar::guarded_by` takes the guard's and the follower's parameters where they are not the
   defaults, so that no leg ends where that guard would hold the base short of it.
+- `planner::Through`: a `SpinAStar` that, where that finds no path, crosses a gap without room to
+  turn on one straight leg, its heading and place fitted to the points the sensors see. The leg is
+  checked with the outline grown by how far off its line the base may be and by what a scan may
+  miss between two beams. A plan of `SpinAStar` is returned as it is. A refusal
+  (`planner::Refused`) names the tightest place (`planner::Tight`): where it is, the room there,
+  the room needed and what else is missing (`planner::TightWhy`).
 - `follow_legs::LegFollower` and `ControllerSpec::Legs`: a controller that drives a path's legs
   straight and turns on the spot at its corners, for the paths of `SpinAStar`.
   A corner whose bend, driven ahead of time, keeps the outline clear is taken without a stop.

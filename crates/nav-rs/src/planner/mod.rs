@@ -4,8 +4,9 @@
 //! obstacle is within its circumscribed radius; [`first_blocked`] runs the same check, so a
 //! path check never refuses a path its planner made.
 //!
-//! Five parts: [`plan`] and [`simplify`] (plain A*), [`plan_turning`] (where the base may turn in
-//! place), [`SpinAStar`] (cells and headings), [`plan_with_zones`] (keep-out attribution) and the path checks [`plan_valid`] and
+//! Six parts: [`plan`] and [`simplify`] (plain A*), [`plan_turning`] (where the base may turn in
+//! place), [`SpinAStar`] (cells and headings), [`Through`] (a straight leg through a gap that
+//! leaves nothing to spare), [`plan_with_zones`] (keep-out attribution) and the path checks [`plan_valid`] and
 //! [`first_blocked`]; the [`Planner`] trait and its wrappers are here.
 
 mod astar;
@@ -13,6 +14,7 @@ mod check;
 #[cfg(test)]
 mod fixtures;
 mod spin;
+mod through;
 mod turning;
 mod zones;
 
@@ -21,6 +23,7 @@ pub use astar::{plan, simplify};
 pub use check::{first_blocked, path_length, plan_valid};
 pub(crate) use spin::{LEG_YAW_TOL_RAD, both_ways};
 pub use spin::{Nearest, SpinAStar, Unreached};
+pub use through::{Refused, SCAN_STEP_RAD, Through, Tight, TightWhy};
 pub use turning::{Turns, plan_turning};
 pub use zones::plan_with_zones;
 
