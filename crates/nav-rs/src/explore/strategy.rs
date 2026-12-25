@@ -173,7 +173,8 @@ impl Strategy for Frontiers {
                 [Some(f.goal), near]
                     .into_iter()
                     .flatten()
-                    .filter(far)
+                    // The middle of an edge that runs round the base can be far from all of it.
+                    .filter(|p| far(p) && self.still_shows(known, *p))
                     .map(move |goal| Offer { goal, gain_m2 })
             })
             .collect()
@@ -584,6 +585,28 @@ mod tests {
         assert_eq!(offers.len(), 1, "{offers:?}");
         let goal = offers[0].goal;
         assert!((goal.x_m - 2.0).hypot(goal.y_m - 2.0) > 0.5, "{goal:?}");
+    }
+
+    #[test]
+    fn a_goal_to_be_dropped_at_once_is_not_offered() {
+        // Seen 3 m round (5, 5): the middle of that edge is where nothing is left to see.
+        let mut g = Grid::new(0.0, 0.0, 0.05, 200, 200, GRID_UNKNOWN);
+        for i in 0..g.data.len() {
+            let (x, y) = g.center(i % 200, i / 200);
+            if (x - 5.0).hypot(y - 5.0) < 3.0 {
+                g.data[i] = SEEN_FREE;
+            }
+        }
+        let known = Known::of_floor(g);
+        for (drop_seen, goals) in [(false, 2), (true, 1)] {
+            let mut s = Frontiers {
+                drop_seen,
+                ..Frontiers::default()
+            };
+            let offers = s.offers(&known, pose(6.0, 5.0, 0.0), 0.5);
+            assert_eq!(offers.len(), goals, "{offers:?}");
+            assert!(offers.iter().all(|o| s.still_shows(&known, o.goal)));
+        }
     }
 
     #[test]

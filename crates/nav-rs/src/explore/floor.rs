@@ -147,7 +147,7 @@ impl Known {
     pub fn without_gaps(mut self, r_m: f64) -> Self {
         let g = &self.floor;
         let (w, h) = (g.width as i64, g.height as i64);
-        let n = ((r_m / g.res) as i64).min(w.max(h));
+        let n = ((r_m / g.res) as i64).clamp(0, w.max(h));
         let disc: Vec<(i64, i64)> = (-n..=n)
             .flat_map(|dy| (-n..=n).map(move |dx| (dx, dy)))
             .filter(|(dx, dy)| dx * dx + dy * dy <= n * n)
@@ -312,7 +312,7 @@ mod tests {
         };
         assert!(edge(&known, 1.4..1.7) && !edge(&wide, 1.4..1.7));
         assert!(edge(&known, 2.9..4.1) && edge(&wide, 2.9..4.1));
-        for r_m in [0.0, -1.0, f64::NAN] {
+        for r_m in [0.0, -1.0, f64::NEG_INFINITY, f64::NAN] {
             assert_eq!(known.clone().without_gaps(r_m), known, "{r_m}");
         }
         assert!(
