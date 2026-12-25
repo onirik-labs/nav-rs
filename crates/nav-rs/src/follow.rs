@@ -403,6 +403,10 @@ impl Follower {
         self.project(pose, path)
     }
 
+    pub(crate) fn prev(&self) -> DiffTwist {
+        self.prev
+    }
+
     /// The twist the base is taken to be at: another controller drove the last step.
     pub(crate) fn set_prev(&mut self, t: DiffTwist) {
         self.prev = t;

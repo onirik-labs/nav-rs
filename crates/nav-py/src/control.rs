@@ -190,6 +190,7 @@ pub fn guard(
     let areas = Areas {
         keepouts: &keepouts,
         speed: speed_zones.as_ref().map(|z| &z.zones),
+        points: None,
     };
     let (out, verdict) = guard_zoned(
         aimed,

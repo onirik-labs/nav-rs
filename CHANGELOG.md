@@ -6,7 +6,7 @@ All notable changes to the nav-rs crates. The format follows
 change bumps the minor number and a patch release never removes or changes a public item.
 The three crates share one version; `nav-rs` is the one published to crates.io.
 
-## [Unreleased]
+## [0.3.0] - 2026-12-25
 
 ### Breaking
 
@@ -30,9 +30,18 @@ The three crates share one version; `nav-rs` is the one published to crates.io.
   origin farther than 1e5 m; `plan(turning=False)` on a `LogitGrid` raises it.
 - `controller::ControllerSpec` and `controller::LocalController` have a new variant, `Legs`: a
   `match` on them needs an arm for it.
+- `guard::Areas` has a new field, `points`: a literal that names every field needs it, or
+  `..Areas::default()`.
 
 ### Added
 
+- `footprint::Points` and `guard::Areas::points`: with the points the sensors see now, by the crop's
+  cells, the guard judges the outline at them instead of at the centres of their cells. A gap that
+  the base fits is not closed by the grid, and what stands nearer than its cell's centre stops the
+  base sooner. A point in a cell the crop has not marked, or off the crop, blocks too. Without
+  points every command is judged as before.
+- `explore::ExplorerParams::patience_s`: with no way left the explorer waits (`Step::Wait`) and
+  asks anew for this long before it ends. 0, the default, ends at once as before.
 - `planner::SpinAStar`: a `Planner` over cells and sixteen headings for a box that turns on the
   spot and drives straight. It finds a way made of short legs and part turns where a whole turn
   does not fit, also to a goal behind the base. `SpinAStar::plan_or_nearest` returns
@@ -40,8 +49,18 @@ The three crates share one version; `nav-rs` is the one published to crates.io.
   nearest to the goal with the way there.
   `SpinAStar::guarded_by` takes the guard's and the follower's parameters where they are not the
   defaults, so that no leg ends where that guard would hold the base short of it.
+- `planner::Through`: a `SpinAStar` that, where that finds no path, crosses a gap without room to
+  turn on one straight leg, its heading and place fitted to the points the sensors see. The leg is
+  checked with the outline grown by how far off its line the base may be and by what a scan may
+  miss between two beams. A plan of `SpinAStar` is returned as it is. A refusal
+  (`planner::Refused`) names the tightest place (`planner::Tight`): where it is, the room there,
+  the room needed and what else is missing (`planner::TightWhy`).
+- `gap::steer`: the turn rate that keeps the outline farthest from the points seen ahead on a
+  straight leg, with the room it leaves; no room means the caller must stop. `gap::Drift` learns
+  the turn rate a base adds by itself, to be taken off what is sent.
 - `follow_legs::LegFollower` and `ControllerSpec::Legs`: a controller that drives a path's legs
   straight and turns on the spot at its corners, for the paths of `SpinAStar`.
+  A corner whose bend, driven ahead of time, keeps the outline clear is taken without a stop.
 - `explore::Explorer`: goal after goal until nothing is left to see or a budget of time and metres
   is spent. It waits until the base has seen enough floor round it to turn, takes the goal with
   the most gain for the time of its path and does not repeat one that showed nothing. A step
@@ -54,6 +73,12 @@ The three crates share one version; `nav-rs` is the one published to crates.io.
   reaches it, it is the goal. The base passes it without a stop, and the run ends at the last one
   with `End::Reached`. A strategy names the place in `Strategy::target` and moves on in
   `next_target`; `Explorer::strategy` shows those still ahead.
+- `explore::Ways` and `Explorer::step_by`: a planner that also knows of ways over floor nobody has
+  seen (`Ways::ahead`) takes the base toward a place along the part of such a way that has been
+  seen, and the next goal is set before the one in hand is reached. `explore::seen_part` works that
+  part out. Where no way leads there, the base goes to the nearest spot (`Ways::nearest`) and the
+  run ends with `End::Nearest`. A closure is a `Ways` with neither, and `Explorer::step` is as
+  before.
 - `planner::Turns::goal_yaw` may be NaN: any heading will do at the goal.
 - `explore::Known`: the floor a base may drive on, from a range sensor, a sensor that sees the
   floor and where the base has driven; small blanks between seen floor are filled. Read with
@@ -301,6 +326,7 @@ For code written against an untagged revision, these are the public changes that
   On a grid from `explore::decode` the answers are the same.
 - `explore::Frontier::goal` is a `Pose2` with its heading in radians.
 
+[0.3.0]: https://github.com/onirik-labs/nav-rs/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/onirik-labs/nav-rs/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/onirik-labs/nav-rs/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/onirik-labs/nav-rs/releases/tag/v0.1.0

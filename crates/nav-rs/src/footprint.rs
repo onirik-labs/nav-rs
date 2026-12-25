@@ -8,7 +8,8 @@ use crate::costmap::LETHAL;
 /// What a footprint check found in the way: the occupied cell's centre.
 pub type Hit = (f64, f64);
 
-/// An occupied cell: its index into `cost.data` and its centre.
+/// An occupied cell: its index into `cost.data` and its centre, or a point seen in it
+/// ([`Points`]).
 pub(crate) type Cell = (usize, f64, f64);
 
 /// The base outline in its own frame (x forward, y left, origin on the axle midpoint, the turn
@@ -419,10 +420,48 @@ impl Footprint {
     /// through `by` radians (signed), sampled so a corner moves at most a quarter cell between
     /// headings: inside the padding ([`REFERENCE_PADDING_M`]). The arc only, not the full circle.
     pub fn sweep_hit(&self, cost: &Grid<u8>, x: f64, y: f64, from: f64, by: f64) -> Option<Hit> {
-        let n = (by.abs() * self.circumscribed_m() / (SWEEP_STEP_CELLS * cost.res))
+        self.sweep_headings(cost.res, from, by)
+            .find_map(|th| self.first_hit(cost, x, y, th))
+    }
+
+    /// [`Footprint::sweep_hit`] judged on `cells`, of a grid of `res` metres a cell.
+    pub(crate) fn sweep_holds(
+        &self,
+        cells: &[Cell],
+        res: f64,
+        (x, y): (f64, f64),
+        from: f64,
+        by: f64,
+    ) -> bool {
+        self.sweep_headings(res, from, by)
+            .any(|th| self.holds_any(cells, x, y, th, 0.0))
+    }
+
+    fn sweep_headings(&self, res: f64, from: f64, by: f64) -> impl Iterator<Item = f64> + use<> {
+        let n = (by.abs() * self.circumscribed_m() / (SWEEP_STEP_CELLS * res))
             .ceil()
             .max(1.0) as usize;
-        (0..=n).find_map(|k| self.first_hit(cost, x, y, from + by * k as f64 / n as f64))
+        (0..=n).map(move |k| from + by * k as f64 / n as f64)
+    }
+
+    /// Add the points of `seen` under the outline at `(x, y, theta)`, where `pressed` was taken,
+    /// to it: none may go deeper. Returned as cells numbered from `first`, past every cell's index.
+    pub(crate) fn press_points(
+        &self,
+        pressed: &mut Pressed,
+        seen: &Points,
+        first: usize,
+        (x, y, theta): (f64, f64, f64),
+    ) -> Vec<Cell> {
+        self.held(&seen.at, x, y, theta, 0.0)
+            .enumerate()
+            .map(|(k, ((_, px, py), lx, ly))| {
+                let d = self.depth_local(lx, ly).unwrap_or(0.0);
+                let sides = self.side_depths(lx, ly);
+                pressed.cells.push((first + k, d, sides));
+                (first + k, px, py)
+            })
+            .collect()
     }
 }
 
@@ -456,10 +495,130 @@ impl Pressed {
     }
 }
 
+/// What the range sensors see now, bucketed by the cells of one cost grid. A [`LETHAL`] cell that
+/// holds such points is judged at them, not at its centre, which may be 0.7 of a cell off what
+/// stands in it. A point in any other cell blocks too: the grid has not caught up with it.
+///
+/// Leave no sensor out that marks the grid: what it alone sees in a cell where another one has a
+/// point is not judged. And leave no point out: a cell is judged only where it was seen.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Points {
+    /// Per cell, where its points start in `at` and how many they are.
+    cells: Grid<(usize, usize)>,
+    /// By cell; those off the grid last, under [`OFF_GRID`].
+    at: Vec<Cell>,
+}
+
+/// The index of a point in no cell.
+const OFF_GRID: usize = usize::MAX;
+
+impl Points {
+    /// The points `seen`, in the frame of `cost`, by its cells. One that is not finite, a ray with
+    /// no return, is no point.
+    pub fn new<T: Copy>(cost: &Grid<T>, seen: impl IntoIterator<Item = (f64, f64)>) -> Self {
+        let mut cells = Grid::new(
+            cost.origin_x,
+            cost.origin_y,
+            cost.res,
+            cost.width,
+            cost.height,
+            (0, 0),
+        );
+        let mut at: Vec<Cell> = seen
+            .into_iter()
+            .filter(|(x, y)| x.is_finite() && y.is_finite())
+            .map(|(x, y)| {
+                let cell = cells.cell_of(x, y);
+                (
+                    cell.map_or(OFF_GRID, |(ix, iy)| iy * cells.width + ix),
+                    x,
+                    y,
+                )
+            })
+            .collect();
+        at.sort_by_key(|p| p.0);
+        for (k, p) in at.iter().enumerate() {
+            if let Some((first, n)) = cells.data.get_mut(p.0) {
+                if *n == 0 {
+                    *first = k;
+                }
+                *n += 1;
+            }
+        }
+        Self { cells, at }
+    }
+
+    /// Whether they are bucketed by the cells of `cost`.
+    pub fn fits<T>(&self, cost: &Grid<T>) -> bool {
+        let c = &self.cells;
+        (c.origin_x, c.origin_y, c.res) == (cost.origin_x, cost.origin_y, cost.res)
+            && (c.width, c.height) == (cost.width, cost.height)
+    }
+
+    fn in_cell(&self, i: usize) -> &[Cell] {
+        let (first, n) = self.cells.data[i];
+        &self.at[first..first + n]
+    }
+
+    /// The points on no cell of the grid.
+    pub(crate) fn off_grid(&self) -> &[Cell] {
+        &self.at[self.at.partition_point(|p| p.0 != OFF_GRID)..]
+    }
+
+    /// The points that no [`LETHAL`] cell of `cost` stands for.
+    pub(crate) fn unmarked<'a>(&'a self, cost: &'a Grid<u8>) -> impl Iterator<Item = Cell> + 'a {
+        let marked = |i: usize| cost.data.get(i) == Some(&LETHAL);
+        self.at.iter().copied().filter(move |p| !marked(p.0))
+    }
+
+    /// `cost` with every cell that holds a point occupied.
+    pub(crate) fn marked(&self, cost: &Grid<u8>) -> Grid<u8> {
+        let mut out = cost.clone();
+        for p in &self.at {
+            if let Some(c) = out.data.get_mut(p.0) {
+                *c = LETHAL;
+            }
+        }
+        out
+    }
+}
+
+/// [`lethal_in`], with the points of `seen`, which must fit `cost`, in place of the centre of a cell
+/// that holds any, whatever its cost, and those off the grid.
+pub(crate) fn obstacles_in(cost: &Grid<u8>, seen: Option<&Points>, bounds: [f64; 4]) -> Vec<Cell> {
+    let Some(seen) = seen else {
+        return lethal_in(cost, bounds);
+    };
+    let mut out = Vec::new();
+    for_cells_in(cost, bounds, |ix, iy| {
+        let i = iy * cost.width + ix;
+        let points = seen.in_cell(i);
+        if points.is_empty() && cost.data[i] == LETHAL {
+            let (px, py) = cost.center(ix, iy);
+            out.push((i, px, py));
+        }
+        out.extend_from_slice(points);
+    });
+    out.extend_from_slice(seen.off_grid());
+    out
+}
+
 /// Every [`LETHAL`] cell of `cost` whose column spans `x0..=x1` and row `y0..=y1` (by the cell
 /// each bound falls in), row by row, clipped to the grid. A NaN or infinite bound reads to the
 /// grid's edge.
-pub(crate) fn lethal_in(cost: &Grid<u8>, [x0, x1, y0, y1]: [f64; 4]) -> Vec<Cell> {
+pub(crate) fn lethal_in(cost: &Grid<u8>, bounds: [f64; 4]) -> Vec<Cell> {
+    let mut out = Vec::new();
+    for_cells_in(cost, bounds, |ix, iy| {
+        if cost.at(ix, iy) == LETHAL {
+            let (px, py) = cost.center(ix, iy);
+            out.push((iy * cost.width + ix, px, py));
+        }
+    });
+    out
+}
+
+/// Call `f` with each cell of `cost` in the bounds of [`lethal_in`], row by row.
+fn for_cells_in(cost: &Grid<u8>, [x0, x1, y0, y1]: [f64; 4], mut f: impl FnMut(usize, usize)) {
     // Clamped in f64 before the cast: a bound far off the grid saturates, a NaN one reads it all.
     let span = |lo: f64, hi: f64, origin: f64, n: usize| {
         let n = n as f64;
@@ -473,16 +632,11 @@ pub(crate) fn lethal_in(cost: &Grid<u8>, [x0, x1, y0, y1]: [f64; 4]) -> Vec<Cell
         let last = if last.is_nan() { n } else { last.clamp(0.0, n) };
         first as usize..last as usize
     };
-    let mut out = Vec::new();
     for iy in span(y0, y1, cost.origin_y, cost.height) {
         for ix in span(x0, x1, cost.origin_x, cost.width) {
-            if cost.at(ix, iy) == LETHAL {
-                let (px, py) = cost.center(ix, iy);
-                out.push((iy * cost.width + ix, px, py));
-            }
+            f(ix, iy);
         }
     }
-    out
 }
 
 /// The first [`LETHAL`] cell whose centre is within `r` of `(x, y)`.

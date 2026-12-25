@@ -63,7 +63,7 @@ base model.
 
 ```toml
 [dependencies]
-nav-rs = "0.2"
+nav-rs = "0.3"
 ```
 
 The simulator runs the whole loop:

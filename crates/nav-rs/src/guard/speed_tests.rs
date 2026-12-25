@@ -29,8 +29,8 @@ fn zoned(
     speed: Option<&SpeedZones>,
 ) -> (DiffTwist, Verdict) {
     let areas = Areas {
-        keepouts: &[],
         speed,
+        ..Areas::default()
     };
     let aimed = Aimed { cmd, turn_to: None };
     guard_zoned(
