@@ -33,6 +33,8 @@ The three crates share one version; `nav-rs` is the one published to crates.io.
 
 ### Added
 
+- `explore::ExplorerParams::patience_s`: with no way left the explorer waits (`Step::Wait`) and
+  asks anew for this long before it ends. 0, the default, ends at once as before.
 - `planner::SpinAStar`: a `Planner` over cells and sixteen headings for a box that turns on the
   spot and drives straight. It finds a way made of short legs and part turns where a whole turn
   does not fit, also to a goal behind the base. `SpinAStar::plan_or_nearest` returns
@@ -42,6 +44,7 @@ The three crates share one version; `nav-rs` is the one published to crates.io.
   defaults, so that no leg ends where that guard would hold the base short of it.
 - `follow_legs::LegFollower` and `ControllerSpec::Legs`: a controller that drives a path's legs
   straight and turns on the spot at its corners, for the paths of `SpinAStar`.
+  A corner whose bend, driven ahead of time, keeps the outline clear is taken without a stop.
 - `explore::Explorer`: goal after goal until nothing is left to see or a budget of time and metres
   is spent. It waits until the base has seen enough floor round it to turn, takes the goal with
   the most gain for the time of its path and does not repeat one that showed nothing. A step
@@ -54,6 +57,12 @@ The three crates share one version; `nav-rs` is the one published to crates.io.
   reaches it, it is the goal. The base passes it without a stop, and the run ends at the last one
   with `End::Reached`. A strategy names the place in `Strategy::target` and moves on in
   `next_target`; `Explorer::strategy` shows those still ahead.
+- `explore::Ways` and `Explorer::step_by`: a planner that also knows of ways over floor nobody has
+  seen (`Ways::ahead`) takes the base toward a place along the part of such a way that has been
+  seen, and the next goal is set before the one in hand is reached. `explore::seen_part` works that
+  part out. Where no way leads there, the base goes to the nearest spot (`Ways::nearest`) and the
+  run ends with `End::Nearest`. A closure is a `Ways` with neither, and `Explorer::step` is as
+  before.
 - `planner::Turns::goal_yaw` may be NaN: any heading will do at the goal.
 - `explore::Known`: the floor a base may drive on, from a range sensor, a sensor that sees the
   floor and where the base has driven; small blanks between seen floor are filled. Read with
