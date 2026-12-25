@@ -15,7 +15,7 @@ range scans when you hand them in (`mapping`), and otherwise reads the occupancy
 
 ```toml
 [dependencies]
-nav-rs = "0.2"
+nav-rs = "0.3"
 ```
 
 ## Start here
