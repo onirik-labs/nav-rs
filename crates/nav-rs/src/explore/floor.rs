@@ -139,6 +139,41 @@ impl Known {
         Self { floor, unseen }
     }
 
+    /// Without the floor that no disc of `r_m` on seen floor covers: it counts as occupied. A range
+    /// sensor sees floor through gaps too narrow for the base, the slits between the pallets of a
+    /// rack, and nobody can explore what lies in them. `r_m` is at most half the base's width.
+    /// Floor seen so far only as a narrow strip goes too: call it on the whole of what is known,
+    /// with every new map.
+    pub fn without_gaps(mut self, r_m: f64) -> Self {
+        let g = &self.floor;
+        let (w, h) = (g.width as i64, g.height as i64);
+        let n = ((r_m / g.res) as i64).clamp(0, w.max(h));
+        let disc: Vec<(i64, i64)> = (-n..=n)
+            .flat_map(|dy| (-n..=n).map(move |dx| (dx, dy)))
+            .filter(|(dx, dy)| dx * dx + dy * dy <= n * n)
+            .collect();
+        // Past the map's window nothing is in the way.
+        let near = |i: usize| {
+            let (x, y) = (i as i64 % w, i as i64 / w);
+            disc.iter()
+                .map(move |(dx, dy)| (x + dx, y + dy))
+                .filter(move |(x, y)| (0..w).contains(x) && (0..h).contains(y))
+                .map(move |(x, y)| (y * w + x) as usize)
+        };
+        // An opening: where the disc's middle fits, then what it covers from there.
+        let free: Vec<bool> = g.data.iter().map(|&c| is_free(c)).collect();
+        let fits: Vec<bool> = (0..free.len())
+            .map(|i| free[i] && near(i).all(|j| free[j]))
+            .collect();
+        let gaps: Vec<usize> = (0..free.len())
+            .filter(|&i| free[i] && !fits[i] && !near(i).any(|j| fits[j]))
+            .collect();
+        for i in gaps {
+            self.floor.data[i] = OCCUPIED_CELL;
+        }
+        self
+    }
+
     /// From two grids of the caller's own, [`Self::floor`] and [`Self::unseen`]. Refuses two that
     /// do not lie cell on cell, or that lack cells.
     pub fn from_grids(floor: Grid<i8>, unseen: Grid<bool>) -> Result<Self, String> {
@@ -244,6 +279,49 @@ mod tests {
             );
             assert_eq!(k.floor.at(10, 10), GRID_UNKNOWN, "{sight:?}");
         }
+    }
+
+    /// Through the slits between the pallets of a rack a range sensor sees floor. That is none to
+    /// explore; what lies behind a door is.
+    #[test]
+    fn floor_in_a_gap_the_base_does_not_fit_is_none() {
+        let mut g = Grid::new(0.0, 0.0, 0.05, 100, 100, GRID_UNKNOWN);
+        let mut fill = |x: std::ops::Range<usize>, y: std::ops::Range<usize>, c: i8| {
+            y.for_each(|iy| g.data[iy * 100..][x.clone()].fill(c));
+        };
+        fill(5..95, 5..50, FREE_CELL);
+        fill(5..95, 50..52, OCCUPIED_CELL);
+        fill(30..32, 50..80, FREE_CELL); // A slit, 0.1 m wide,
+        fill(60..80, 50..80, FREE_CELL); // and a door, 1 m wide.
+        let known = Known::of_floor(g.clone());
+        let wide = known.clone().without_gaps(0.327);
+        assert!(is_free(wide.floor.at(31, 30)), "the aisle");
+        assert!((52..80).all(|y| (30..32).all(|x| is_occupied(wide.floor.at(x, y)))));
+        assert!((52..78).all(|y| is_free(wide.floor.at(70, y))));
+        assert_eq!(wide.unseen, known.unseen);
+        // The edge in the slit is no frontier any more, that behind the door is.
+        let from = crate::Pose2 {
+            x_m: 2.5,
+            y_m: 1.5,
+            theta_rad: 0.0,
+        };
+        let edge = |k: &Known, x: std::ops::Range<f64>| {
+            crate::explore::frontiers(&k.floor, from, 0.05, 8)
+                .iter()
+                .any(|f| f.y > 2.6 && x.contains(&f.x))
+        };
+        assert!(edge(&known, 1.4..1.7) && !edge(&wide, 1.4..1.7));
+        assert!(edge(&known, 2.9..4.1) && edge(&wide, 2.9..4.1));
+        for r_m in [0.0, -1.0, f64::NEG_INFINITY, f64::NAN] {
+            assert_eq!(known.clone().without_gaps(r_m), known, "{r_m}");
+        }
+        assert!(
+            !known
+                .without_gaps(f64::INFINITY)
+                .floor
+                .data
+                .contains(&FREE_CELL)
+        );
     }
 
     #[test]

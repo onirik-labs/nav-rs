@@ -274,7 +274,11 @@ impl<S: Strategy> Explorer<S> {
         if let Some(c) = &self.current
             && !passed
         {
-            if active && elapsed_s(c.since_ns) < p.goal_max_s {
+            // A target, and a way to it over unseen floor, are not there to show an edge.
+            let shows = c.target_m.is_some()
+                || c.rolls_ns.is_some()
+                || self.strategy.still_shows(known, c.goal);
+            if active && shows && elapsed_s(c.since_ns) < p.goal_max_s {
                 return self.roll(now_ns, at, known, ways);
             }
             match c.target_m {
@@ -995,6 +999,49 @@ mod tests {
             e.step(S, at, false, &seen(), straight),
             Step::Go(offers[0].goal)
         );
+    }
+
+    #[test]
+    fn a_goal_whose_edge_was_seen_from_afar_is_left_for_the_next() {
+        // 12 x 4 m, seen up to `to` m.
+        let seen_to = |to: usize| {
+            let mut g = Grid::new(0.0, 0.0, 0.05, 240, 80, GRID_UNKNOWN);
+            for row in g.data.chunks_mut(240) {
+                row[..to * 20].fill(SEEN_FREE);
+            }
+            Known::of_floor(g)
+        };
+        let at = pose(1.0, 2.0, 0.0);
+        for (drop_seen, toward) in [(false, false), (true, false), (true, true)] {
+            let edges = Frontiers {
+                drop_seen,
+                ..Frontiers::default()
+            };
+            let mut s: Box<dyn Strategy> = Box::new(edges);
+            if toward {
+                s = Box::new(Toward {
+                    inner: edges,
+                    targets: [(11.8, 2.0)].into(),
+                });
+            }
+            let mut e = Explorer::new(ExplorerParams::default(), s).unwrap();
+            let Step::Go(first) = e.step(0, at, false, &seen_to(4), straight) else {
+                panic!("no first goal");
+            };
+            // The edge a little on is the goal's own still.
+            let mut step = |s: u64, to| e.step(s * S, at, true, &seen_to(to), straight);
+            assert_eq!(step(1, 4), Step::Keep);
+            assert_eq!(step(2, 5), Step::Keep);
+            match step(3, 9) {
+                Step::Go(next) => assert!(drop_seen && next.x_m > first.x_m + 3.0),
+                step => assert!(!drop_seen && step == Step::Keep),
+            }
+            assert_eq!(step(4, 9), Step::Keep);
+            // With all seen there is nothing left, whether or not the last goal was reached.
+            if drop_seen && !toward {
+                assert_eq!(step(5, 12), Step::Done(End::NothingLeft));
+            }
+        }
     }
 
     #[test]
