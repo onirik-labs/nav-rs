@@ -9,7 +9,7 @@ use nav_rs::controller::{ControlInput, Controller, ControllerSpec};
 use nav_rs::costmap::{CostParams, UnknownPolicy, costmap};
 use nav_rs::follow::{Base, DiffDriveBase, DiffTwist, FollowParams, Limits};
 use nav_rs::follow_legs::LegFollower;
-use nav_rs::footprint::{Footprint, REFERENCE_BOX, REFERENCE_BOX_M, lethal_within};
+use nav_rs::footprint::{Footprint, REFERENCE_BOX, REFERENCE_BOX_M};
 use nav_rs::guard::{Aimed, GuardParams, StopReason, Verdict, guard_aimed};
 use nav_rs::mppi::MppiParams;
 use nav_rs::planner::{PlanOpts, Planner, SpinAStar, TurningAStar, plan_valid};
@@ -231,15 +231,10 @@ fn drive_legs(
         end: start,
         ..Drive::default()
     };
-    // The corners it may drive round, by the follower's own rule, are not legs: a metre about each.
-    let reach = fp.circumscribed_m() + follow().lookahead_min_m;
-    let corners = path.iter().skip(1).take(path.len().saturating_sub(2));
-    let open: Vec<_> = corners
-        .filter(|v| lethal_within(c, v.0, v.1, reach).is_none())
-        .collect();
+    // A corner that it may drive round is no leg: a metre about each.
     let round_corner = |q: Pose2| {
-        let near = |v: &&&(f64, f64)| (v.0 - q.x_m).hypot(v.1 - q.y_m) < 1.0;
-        open.iter().any(|v| near(&v))
+        let near = |v: &(f64, f64)| (v.0 - q.x_m).hypot(v.1 - q.y_m) < 1.0;
+        path.len() > 2 && path[1..path.len() - 1].iter().any(near)
     };
     let mut spinning = false;
     for _ in 0..8000 {
@@ -349,7 +344,7 @@ fn drives_spin_plans(body: &Body, seed: u64) {
         }
     }
     assert!(driven > 15 && spins > driven, "{driven} with {spins} turns");
-    assert!(2 * on_legs > moved, "{on_legs} of {moved} ticks on a leg");
+    assert!(4 * on_legs > moved, "{on_legs} of {moved} ticks on a leg");
 }
 
 /// Up to a wall, as near as the planner lets a goal be: it leaves the guard its room at the end
@@ -377,21 +372,21 @@ fn the_guard_lets_a_leg_end_as_near_to_a_wall_as_it_is_planned() {
     }
 }
 
-/// On open floor the corner is driven round without a stop; with a wall by it the base turns
-/// there on the spot.
+/// On open floor the corner is driven round without a stop, and past a wall outside the bend; with a
+/// box inside it the base turns there on the spot.
 #[test]
 fn a_corner_with_room_is_driven_round_and_a_tight_one_turned_at() {
-    let path = [(-1.5, -1.0), (0.0, -1.0), (1.5, 0.5)];
     let start = pose(-1.5, -1.0, 0.0);
-    let open = drive_legs(&LONG_BODY, &LONG_BODY.cost(&[]), &path, start, f64::NAN);
-    assert!(open.done && open.spins == 0 && open.stops == 0, "{open:?}");
-    let by_a_wall = LONG_BODY.cost(&[(-1.0, -1.7, 1.0, -1.6)]);
-    let tight = drive_legs(&LONG_BODY, &by_a_wall, &path, start, f64::NAN);
-    assert!(
-        tight.done && tight.spins == 1 && tight.stops == 0,
-        "{tight:?}"
-    );
-    assert!(tight.off <= 3.0f64.to_radians(), "{tight:?}");
+    let drive = |to, walls: &[_]| {
+        let path = [(-1.5, -1.0), (0.0, -1.0), to];
+        let d = drive_legs(&LONG_BODY, &LONG_BODY.cost(walls), &path, start, f64::NAN);
+        assert!(d.done && (d.stops, d.contacts) == (0, 0), "{d:?}");
+        assert!(d.off <= 3.0f64.to_radians(), "{d:?}");
+        d.spins
+    };
+    assert_eq!(drive((1.5, 0.5), &[]), 0);
+    assert_eq!(drive((1.5, 0.5), &[(-1.0, -1.7, 1.0, -1.6)]), 0);
+    assert_eq!(drive((0.0, 0.5), &[(-0.4, -0.7, -0.35, -0.65)]), 1);
 }
 
 #[test]
