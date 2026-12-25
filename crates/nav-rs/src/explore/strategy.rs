@@ -3,7 +3,7 @@
 use std::collections::VecDeque;
 use std::f64::consts::{FRAC_PI_4, PI, TAU};
 
-use super::{FRONTIER_REACH_M, Known, facing, largest_first, nearest_where, roomy};
+use super::{FRONTIER_REACH_M, Known, edge_within, facing, largest_first, nearest_where, roomy};
 use crate::cells::is_occupied;
 use crate::check::{non_negative, positive};
 use crate::{Grid, Pose2, wrap};
@@ -34,6 +34,12 @@ pub trait Strategy {
         0.35
     }
 
+    /// Whether `goal`, set earlier and still running, has something left to show. When it says
+    /// false the [`super::Explorer`] takes the next goal without driving to the end of this one.
+    fn still_shows(&self, _known: &Known, _goal: Pose2) -> bool {
+        true
+    }
+
     /// The place the exploration is for, if there is one: see [`Toward`].
     fn target(&self) -> Option<(f64, f64)> {
         None
@@ -57,6 +63,10 @@ impl<S: Strategy + ?Sized> Strategy for Box<S> {
 
     fn same_rad(&self) -> f64 {
         (**self).same_rad()
+    }
+
+    fn still_shows(&self, known: &Known, goal: Pose2) -> bool {
+        (**self).still_shows(known, goal)
     }
 
     fn target(&self) -> Option<(f64, f64)> {
@@ -100,6 +110,10 @@ impl<S: Strategy> Strategy for Toward<S> {
         self.inner.same_rad()
     }
 
+    fn still_shows(&self, known: &Known, goal: Pose2) -> bool {
+        self.inner.still_shows(known, goal)
+    }
+
     fn target(&self) -> Option<(f64, f64)> {
         self.targets.front().copied()
     }
@@ -122,13 +136,21 @@ pub struct Frontiers {
     pub min_cells: usize,
     /// A goal this near the base is left out: it would be reached at once and show nothing, m.
     pub reached_m: f64,
+    /// Leave a goal for the next one as soon as no edge is left near it: a sensor with a long sight
+    /// has seen from afar what the goal was to show.
+    pub drop_seen: bool,
 }
+
+/// An edge moves on while the base drives up to it: one this much farther from the goal than
+/// [`FRONTIER_REACH_M`] is still the goal's own, m.
+const EDGE_SPARE_M: f64 = 0.5;
 
 impl Default for Frontiers {
     fn default() -> Self {
         Self {
             min_cells: 8,
             reached_m: 0.25,
+            drop_seen: false,
         }
     }
 }
@@ -155,6 +177,11 @@ impl Strategy for Frontiers {
                     .map(move |goal| Offer { goal, gain_m2 })
             })
             .collect()
+    }
+
+    fn still_shows(&self, known: &Known, goal: Pose2) -> bool {
+        let reach_m = FRONTIER_REACH_M + EDGE_SPARE_M;
+        !self.drop_seen || edge_within(known.floor(), goal.x_m, goal.y_m, reach_m)
     }
 
     fn validate(&self) -> Result<(), String> {

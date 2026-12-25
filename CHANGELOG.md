@@ -83,6 +83,11 @@ The three crates share one version; `nav-rs` is the one published to crates.io.
 - `explore::Known`: the floor a base may drive on, from a range sensor, a sensor that sees the
   floor and where the base has driven; small blanks between seen floor are filled. Read with
   `floor` and `unseen`; `Known::from_grids` takes two grids of the caller's own.
+- `explore::Known::without_gaps`: floor seen through gaps narrower than the base, such as the slits
+  between the pallets of a rack, counts as occupied, so that nobody explores it.
+- `explore::Frontiers::drop_seen`: the explorer leaves a goal for the next one once the edge it was
+  to look at has been seen from afar. Off by default. A strategy of the caller's own says so in
+  `Strategy::still_shows`.
 - `Circle::is_valid`: a finite centre and a finite, positive radius.
 - `mcp::backend::MAX_KEEPOUTS`.
 - `follow::Limits::validate`, `follow::FollowParams::validate`, `planner::PlanOpts::validate` and

@@ -217,6 +217,26 @@ pub fn frontiers(g: &Grid<i8>, from: Pose2, clearance: f64, min_cells: usize) ->
     out
 }
 
+/// Whether cell `(ix, iy)` is free and beside unknown (4-neighbour). Off the grid is past the map's
+/// window, not a frontier: it would ring every border.
+fn on_edge(g: &Grid<i8>, ix: i64, iy: i64) -> bool {
+    cell(g, ix, iy).is_some_and(is_free)
+        && [(1, 0), (-1, 0), (0, 1), (0, -1)]
+            .iter()
+            .any(|(dx, dy)| cell(g, ix + dx, iy + dy) == Some(GRID_UNKNOWN))
+}
+
+/// Whether a cell in the square out to `reach` metres each way of `(x, y)` is [`on_edge`]. False
+/// from off the grid.
+fn edge_within(g: &Grid<i8>, x: f64, y: f64, reach: f64) -> bool {
+    let Some((cx, cy)) = g.cell_of(x, y) else {
+        return false;
+    };
+    let (cx, cy) = (cx as i64, cy as i64);
+    let n = ((reach / g.res) as i64).min(g.width.max(g.height) as i64);
+    (cy - n..=cy + n).any(|iy| (cx - n..=cx + n).any(|ix| on_edge(g, ix, iy)))
+}
+
 /// Every frontier [`frontiers`] picks from, largest first. `free` is the spot to look from
 /// nearest a point.
 fn largest_first(
@@ -226,16 +246,8 @@ fn largest_first(
     free: impl Fn(f64, f64) -> Option<(f64, f64)>,
 ) -> impl Iterator<Item = Frontier> {
     let (w, h) = (g.width, g.height);
-    // Off the grid is past the map's window, not a frontier: it would ring every border.
-    let unknown = |ix: i64, iy: i64| cell(g, ix, iy) == Some(GRID_UNKNOWN);
     let edge: Vec<bool> = (0..w * h)
-        .map(|i| {
-            let (ix, iy) = ((i % w) as i64, (i / w) as i64);
-            is_free(g.data[i])
-                && [(1, 0), (-1, 0), (0, 1), (0, -1)]
-                    .iter()
-                    .any(|(dx, dy)| unknown(ix + dx, iy + dy))
-        })
+        .map(|i| on_edge(g, (i % w) as i64, (i / w) as i64))
         .collect();
     let mut seen = vec![false; w * h];
     let mut groups: Vec<Vec<usize>> = Vec::new();
