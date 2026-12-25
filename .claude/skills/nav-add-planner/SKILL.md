@@ -14,7 +14,7 @@ pub trait Planner<Map: ?Sized = Grid<u8>> {
 }
 ```
 
-Existing: `AStar`, `TurningAStar`, `SpinAStar`, `ZonedAStar` (map is `Grid<i8>` logits).
+Existing: `AStar`, `TurningAStar`, `SpinAStar`, `Through`, `ZonedAStar` (map is `Grid<i8>` logits).
 
 Steps:
 1. Implement the trait on a params struct (derive `serde` under `cfg_attr(feature = "serde")`, add `validate()` if it has knobs).

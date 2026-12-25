@@ -16,6 +16,12 @@
 //! over that arc alone.
 //! A circle footprint is judged on the crop's inscribed cells alone.
 //!
+//! Given the points seen now ([`Areas::points`]), an occupied cell that holds any is judged at
+//! them: a cell's centre may be 0.7 of a cell nearer than what stands in it, which closes a gap the
+//! base fits, or as much farther. A box already on something is judged on cells again, one with a
+//! point in it counting as occupied, as a contact is followed by cells; the points under it may go
+//! no deeper either. The ring of inscribed cells round an obstacle stays, points or not.
+//!
 //! A command that cannot be swept stops the base: see [`StopReason::Unsweepable`].
 
 use crate::check::{non_negative, positive};
@@ -23,7 +29,7 @@ use crate::costmap::{
     Circle, INSCRIBED, MAX_NON_INSCRIBED, UnknownPolicy, centre_blocked, nearest_lethal_m,
 };
 use crate::follow::{Base, DiffTwist};
-use crate::footprint::{Cell, Footprint, Pressed, SWEEP_STEP_CELLS, lethal_in};
+use crate::footprint::{Cell, Footprint, Points, Pressed, SWEEP_STEP_CELLS, obstacles_in};
 use crate::zones::SpeedZones;
 use crate::{Grid, Pose2};
 
@@ -118,8 +124,8 @@ pub enum StopReason {
     Keepout,
     /// The command cannot be swept: the twist or the pose is not finite, a keep-out is not
     /// [`Circle::is_valid`], the base gives no stop time (a negative or NaN one: an acceleration
-    /// limit that is not positive), the sweep is too long to sample, or the parameters are a set
-    /// [`GuardParams::validate`] refuses.
+    /// limit that is not positive), the sweep is too long to sample, the points are bucketed by
+    /// another grid than the crop, or the parameters are a set [`GuardParams::validate`] refuses.
     Unsweepable,
 }
 
@@ -142,6 +148,9 @@ pub struct Areas<'a> {
     pub keepouts: &'a [Circle],
     /// Top speeds by area; `None` or empty: nothing is limited.
     pub speed: Option<&'a SpeedZones>,
+    /// What the sensors see now, bucketed by the crop's own cells and no older than it: see the
+    /// [module doc](crate::guard). `None`: every occupied cell is judged at its centre.
+    pub points: Option<&'a Points>,
 }
 
 /// A twist and, for a turn in place, the heading it stops at (`Controller::turning_to`).
@@ -185,7 +194,7 @@ pub fn guard_aimed(
 ) -> (DiffTwist, Verdict) {
     let areas = Areas {
         keepouts,
-        speed: None,
+        ..Areas::default()
     };
     guard_zoned(aimed, pose, crop, age_ms, areas, base, p)
 }
@@ -229,6 +238,10 @@ pub fn guard_zoned(
     if !keepouts.iter().all(Circle::is_valid) {
         return stop(StopReason::Unsweepable);
     }
+    // Nor can points be found by the cells of another grid.
+    if areas.points.is_some_and(|seen| !seen.fits(crop)) {
+        return stop(StopReason::Unsweepable);
+    }
     // Nor can a set `validate` refuses: a sample period that is not positive samples once, or
     // backwards; a negative horizon cuts the sweep short; a slow-down outside 0..=1 grows or
     // reverses a command after its sweep.
@@ -254,14 +267,23 @@ pub fn guard_zoned(
             }
         }
     }
-    // Off the crop is unknown: free under Traverse (as always), a stop under Forbid (checked in
-    // the sweep below).
-    let cost_at = |q: Pose2| crop.at_xy(q.x_m, q.y_m).unwrap_or(0);
     let fp = &p.footprint;
     let boxed = !fp.is_circle();
-    if boxed && cmd.v.abs() < SPIN_V_EPS && fp.turn_hit(crop, pose.x_m, pose.y_m).is_some() {
+    let (r, at) = (fp.circumscribed_m(), (pose.x_m, pose.y_m, pose.theta_rad));
+    let spins = cmd.v.abs() < SPIN_V_EPS;
+    // What stands within the corner circle, the outline's reach at any heading.
+    let round: Vec<Cell> = if boxed && (spins || areas.points.is_some()) {
+        let bounds = [at.0 - r, at.0 + r, at.1 - r, at.1 + r];
+        let mut round = obstacles_in(crop, areas.points, bounds);
+        round.retain(|c| (c.1 - at.0).hypot(c.2 - at.1) <= r);
+        round
+    } else {
+        Vec::new()
+    };
+    if spins && !round.is_empty() {
         let trim_clear = aimed.turn_to.filter(|to| to.is_finite()).is_some_and(|to| {
-            turn_clear(fp, crop, pose, turn_arc(pose.theta_rad, to, cmd.w), cmd.w)
+            let by = turn_arc(at.2, to, cmd.w);
+            !arc_held(fp, &round, crop.res, (at.0, at.1), at.2, by, cmd.w)
         });
         if !trim_clear {
             return stop(StopReason::TurnBlocked);
@@ -269,11 +291,29 @@ pub fn guard_zoned(
     }
     // A box judges each cell it is already on: none may go deeper, and a new one may come under
     // it only along the left or right side where a contact runs, no deeper ([`Footprint::keeps_off`]).
-    let pressed = if boxed {
-        fp.pressed(crop, pose.x_m, pose.y_m, pose.theta_rad)
-    } else {
-        Default::default()
+    let marked;
+    let mut points = areas.points;
+    let mut crop = crop;
+    // The points a box on something is judged on beside the cells.
+    let mut beside: Vec<Cell> = Vec::new();
+    let pressed = match points {
+        _ if !boxed => Pressed::default(),
+        None => fp.pressed(crop, at.0, at.1, at.2),
+        Some(_) if !fp.holds_any(&round, at.0, at.1, at.2, 0.0) => Pressed::default(),
+        Some(seen) => {
+            marked = seen.marked(crop);
+            (crop, points) = (&marked, None);
+            let mut pressed = fp.pressed(crop, at.0, at.1, at.2);
+            beside = fp.press_points(&mut pressed, seen, crop.data.len(), at);
+            // No cell stands for these; one under the box is among those above, and may stay.
+            let off = |c: &&Cell| !fp.holds_any(&[**c], at.0, at.1, at.2, 0.0);
+            beside.extend(seen.off_grid().iter().filter(off));
+            pressed
+        }
     };
+    // Off the crop is unknown: free under Traverse (as always), a stop under Forbid (checked in
+    // the sweep below).
+    let cost_at = |q: Pose2| crop.at_xy(q.x_m, q.y_m).unwrap_or(0);
     // Inside the ring every cell reads INSCRIBED, so cost cannot tell toward from away: from
     // there a circle's sample may not bring the centre closer to the nearest obstacle.
     let inside = cost_at(pose) >= INSCRIBED || !pressed.is_empty();
@@ -286,7 +326,7 @@ pub fn guard_zoned(
         return stop(StopReason::Unsweepable);
     };
     // A box in contact past the cap is slowed until it fits: see the module doc.
-    let fitted = fit.1 > 0.0 && in_contact(fp, crop, pose, &pressed, fit.1);
+    let fitted = fit.1 > 0.0 && in_contact(fp, crop, points, pose, &pressed, fit.1);
     let (parts, grow) = if fitted {
         let Some((slowed, fit)) = fit_contact(cmd, fp, crop.res, p) else {
             return stop(StopReason::Unsweepable);
@@ -300,12 +340,6 @@ pub fn guard_zoned(
     let Some(n) = sweep_samples(cmd, base, p) else {
         return stop(StopReason::Unsweepable);
     };
-    // In collision at the sample `q`: the centre in the inscribed ring, or the outline on an
-    // occupied cell of the crop. Exact, so a box has left what it starts on as soon as nothing is
-    // under it, whatever is still within `grow` of it.
-    let hit = |q: Pose2, c: u8| {
-        c >= INSCRIBED || (boxed && fp.first_hit(crop, q.x_m, q.y_m, q.theta_rad).is_some())
-    };
     let e = near_reach(cmd, fp, grow, p);
     // A reach that is not finite picks no cell near the outline (a NaN one matches none), so
     // nothing would be judged between samples.
@@ -316,9 +350,38 @@ pub fn guard_zoned(
     // circle reads none: the crop's cost is its whole check.
     let cells = if boxed {
         let pad = fp.circumscribed_m() + 2.0 * e;
-        lethal_in(crop, sweep_box(cmd, pose, n, base, p, pad))
+        let mut cells = obstacles_in(crop, points, sweep_box(cmd, pose, n, base, p, pad));
+        cells.append(&mut beside);
+        cells
     } else {
         Vec::new()
+    };
+    // A circle has the crop's cost for the cells; a point none of them stands for it may not
+    // close on.
+    let loose: Vec<Cell> = match points {
+        Some(seen) if !boxed => seen.unmarked(crop).collect(),
+        _ => Vec::new(),
+    };
+    // The crop knows no points; `cells` holds all that the outline reaches at any sample.
+    let listed = areas.points.is_some();
+    // In collision at the sample `q`: the centre in the inscribed ring, or the outline on an
+    // obstacle. Exact, so a box has left what it starts on as soon as nothing is under it,
+    // whatever is still within `grow` of it.
+    let hit = |q: Pose2, c: u8| {
+        c >= INSCRIBED
+            || boxed
+                && if listed {
+                    fp.holds_any(&cells, q.x_m, q.y_m, q.theta_rad, 0.0)
+                } else {
+                    fp.first_hit(crop, q.x_m, q.y_m, q.theta_rad).is_some()
+                }
+    };
+    let keeps_off = |q: Pose2| {
+        if listed {
+            fp.keeps_off_among(&pressed, &cells, q.x_m, q.y_m, q.theta_rad)
+        } else {
+            fp.keeps_off(&pressed, crop, q.x_m, q.y_m, q.theta_rad)
+        }
     };
     let mut under: Vec<Cell> = Vec::new();
     let mut near: Vec<Cell> = Vec::new();
@@ -372,11 +435,15 @@ pub fn guard_zoned(
             left_ring = true;
             grown_q
         } else if boxed {
-            centre_blocked(c) || !fp.keeps_off(&pressed, crop, q.x_m, q.y_m, q.theta_rad) || grown_q
+            centre_blocked(c) || !keeps_off(q) || grown_q
         } else {
             centre_blocked(c) || nearest_lethal_m(crop, q.x_m, q.y_m, d0 + 0.1) < d0 - SHRINK_EPS_M
         };
-        if blocked {
+        let closes = |&(_, x, y): &Cell| {
+            let d = (x - q.x_m).hypot(y - q.y_m);
+            d <= r && d < (x - at.0).hypot(y - at.1) - SHRINK_EPS_M
+        };
+        if blocked || loose.iter().any(closes) {
             return stop(StopReason::Collision);
         }
         worst = worst.max(c);
@@ -410,10 +477,17 @@ pub fn guard_zoned(
 }
 
 /// Whether a box at `pose` is on a cell (`pressed` holds those under it) or within `grow` of one.
-fn in_contact(fp: &Footprint, crop: &Grid<u8>, pose: Pose2, pressed: &Pressed, grow: f64) -> bool {
+fn in_contact(
+    fp: &Footprint,
+    crop: &Grid<u8>,
+    points: Option<&Points>,
+    pose: Pose2,
+    pressed: &Pressed,
+    grow: f64,
+) -> bool {
     let pad = fp.circumscribed_m() + grow;
     let (x, y) = (pose.x_m, pose.y_m);
-    let around = lethal_in(crop, [x - pad, x + pad, y - pad, y + pad]);
+    let around = obstacles_in(crop, points, [x - pad, x + pad, y - pad, y + pad]);
     !pressed.is_empty() || fp.holds_any(&around, x, y, pose.theta_rad, grow)
 }
 
@@ -588,8 +662,28 @@ pub(crate) fn arc_hit(
     by: f64,
     w: f64,
 ) -> Option<crate::footprint::Hit> {
+    let (from, by) = with_margin(from, by, w);
+    fp.sweep_hit(cost, x, y, from, by)
+}
+
+/// Whether [`arc_hit`]'s sweep covers any of `cells`, of a grid of `res` metres a cell.
+pub(crate) fn arc_held(
+    fp: &Footprint,
+    cells: &[Cell],
+    res: f64,
+    at: (f64, f64),
+    from: f64,
+    by: f64,
+    w: f64,
+) -> bool {
+    let (from, by) = with_margin(from, by, w);
+    fp.sweep_holds(cells, res, at, from, by)
+}
+
+/// The turn `(from, by)` run [`TRIM_MARGIN_RAD`] past both ends.
+fn with_margin(from: f64, by: f64, w: f64) -> (f64, f64) {
     let m = TRIM_MARGIN_RAD.copysign(if by == 0.0 { w } else { by });
-    fp.sweep_hit(cost, x, y, from - m, by + 2.0 * m)
+    (from - m, by + 2.0 * m)
 }
 
 /// Whether a turn in place at `pose` through `by` radians (`w` says which way a zero turn goes)

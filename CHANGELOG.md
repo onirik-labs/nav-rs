@@ -30,9 +30,16 @@ The three crates share one version; `nav-rs` is the one published to crates.io.
   origin farther than 1e5 m; `plan(turning=False)` on a `LogitGrid` raises it.
 - `controller::ControllerSpec` and `controller::LocalController` have a new variant, `Legs`: a
   `match` on them needs an arm for it.
+- `guard::Areas` has a new field, `points`: a literal that names every field needs it, or
+  `..Areas::default()`.
 
 ### Added
 
+- `footprint::Points` and `guard::Areas::points`: with the points the sensors see now, by the crop's
+  cells, the guard judges the outline at them instead of at the centres of their cells. A gap that
+  the base fits is not closed by the grid, and what stands nearer than its cell's centre stops the
+  base sooner. A point in a cell the crop has not marked, or off the crop, blocks too. Without
+  points every command is judged as before.
 - `explore::ExplorerParams::patience_s`: with no way left the explorer waits (`Step::Wait`) and
   asks anew for this long before it ends. 0, the default, ends at once as before.
 - `planner::SpinAStar`: a `Planner` over cells and sixteen headings for a box that turns on the
@@ -42,6 +49,15 @@ The three crates share one version; `nav-rs` is the one published to crates.io.
   nearest to the goal with the way there.
   `SpinAStar::guarded_by` takes the guard's and the follower's parameters where they are not the
   defaults, so that no leg ends where that guard would hold the base short of it.
+- `planner::Through`: a `SpinAStar` that, where that finds no path, crosses a gap without room to
+  turn on one straight leg, its heading and place fitted to the points the sensors see. The leg is
+  checked with the outline grown by how far off its line the base may be and by what a scan may
+  miss between two beams. A plan of `SpinAStar` is returned as it is. A refusal
+  (`planner::Refused`) names the tightest place (`planner::Tight`): where it is, the room there,
+  the room needed and what else is missing (`planner::TightWhy`).
+- `gap::steer`: the turn rate that keeps the outline farthest from the points seen ahead on a
+  straight leg, with the room it leaves; no room means the caller must stop. `gap::Drift` learns
+  the turn rate a base adds by itself, to be taken off what is sent.
 - `follow_legs::LegFollower` and `ControllerSpec::Legs`: a controller that drives a path's legs
   straight and turns on the spot at its corners, for the paths of `SpinAStar`.
   A corner whose bend, driven ahead of time, keeps the outline clear is taken without a stop.

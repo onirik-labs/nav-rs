@@ -925,6 +925,7 @@ impl Sim {
         let areas = Areas {
             keepouts: &self.keepouts,
             speed: Some(&self.speed_zones),
+            points: None,
         };
         let at = self.believed();
         let age_ms = ((self.ticks - self.crop_tick) as f64 * p.dt_s * 1e3).round() as u64;

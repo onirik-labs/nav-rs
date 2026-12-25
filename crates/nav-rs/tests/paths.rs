@@ -38,8 +38,10 @@ use nav_rs::explore::{
 use nav_rs::follow::{Base, DiffDriveBase, DiffTwist, FollowParams, Follower, Limits, Phase};
 use nav_rs::follow_legs::LegFollower;
 use nav_rs::footprint::{
-    Footprint, Hit, Pressed, REFERENCE_BOX, REFERENCE_BOX_M, REFERENCE_PADDING_M, lethal_within,
+    Footprint, Hit, Points, Pressed, REFERENCE_BOX, REFERENCE_BOX_M, REFERENCE_PADDING_M,
+    lethal_within,
 };
+use nav_rs::gap::{Drift, GapParams, Steered, steer};
 use nav_rs::goals::mission::{
     Leg, LegEnd, LegRecord, Mission, MissionCmd, MissionParams, MissionPhase, OnFailure,
 };
@@ -71,9 +73,9 @@ use nav_rs::navigator::{
     Planned, Proposal, ResolveError, View, choice_from_name, choice_name, clear_around,
 };
 use nav_rs::planner::{
-    AStar, Nearest, PlanError, PlanOpts, Planner, SpinAStar, TurningAStar, Turns, Unreached,
-    ZonedAStar, first_blocked, path_length, plan, plan_turning, plan_valid, plan_with_zones,
-    simplify,
+    AStar, Nearest, PlanError, PlanOpts, Planner, Refused, SCAN_STEP_RAD, SpinAStar, Through,
+    Tight, TightWhy, TurningAStar, Turns, Unreached, ZonedAStar, first_blocked, path_length, plan,
+    plan_turning, plan_valid, plan_with_zones, simplify,
 };
 use nav_rs::sim::{
     FLOOR_LOGIT, Noise, RangeSensor, Rect, Sim, SimParams, Slip, Tick, WALL_LOGIT, room, room_where,
