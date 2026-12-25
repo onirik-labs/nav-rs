@@ -1,6 +1,8 @@
 use super::*;
 use crate::costmap::{CostParams, costmap};
 use crate::follow::{DiffDriveBase, Limits};
+use crate::footprint::{REFERENCE_BOX, lethal_in};
+use crate::sim::Noise;
 use crate::test_support::base;
 
 /// 4 x 4 m at 0.05, centred on the origin, with a wall cell at `(x, 0)`.
@@ -1900,4 +1902,264 @@ fn a_turn_target_that_is_not_finite_is_no_target() {
             "turn_to {to}"
         );
     }
+}
+
+/// A body 0.705 m by 0.584 m, most of it behind the axle, padded.
+const TAIL: Footprint = Footprint::Rect {
+    x_min_m: -0.528,
+    x_max_m: 0.247,
+    y_min_m: -0.327,
+    y_max_m: 0.327,
+};
+
+/// A 4 m crop whose cells split at 0.32 and 0.37 m left of the origin, occupied where `seen` is,
+/// and `seen` by its cells.
+fn seen_crop(fp: Footprint, seen: &[(f64, f64)]) -> (Grid<u8>, Points) {
+    let mut g = Grid::new(-2.0, -2.03, 0.05, 80, 80, -10i8);
+    for &(x, y) in seen {
+        let (ix, iy) = g.cell_of(x, y).unwrap();
+        g.data[iy * 80 + ix] = 54;
+    }
+    let params = CostParams {
+        footprint: fp,
+        ..CostParams::default()
+    };
+    let points = Points::new(&g, seen.iter().copied());
+    (costmap(&g, &params), points)
+}
+
+/// The faces of a wall 0.1 m thick across the way at x 0.6, seen every 5 mm, with a gap from
+/// y -0.365 to 0.365.
+fn seen_gap() -> Vec<(f64, f64)> {
+    let mut out = Vec::new();
+    for side in [-1.0, 1.0] {
+        for k in 0..200 {
+            let y = side * (0.365 + 0.005 * f64::from(k));
+            out.extend([(0.6, y), (0.7, y)]);
+        }
+        out.extend((0..=20).map(|k| (0.6 + 0.005 * f64::from(k), side * 0.365)));
+    }
+    out
+}
+
+fn guard_seen(
+    fp: Footprint,
+    aimed: Aimed,
+    pose: Pose2,
+    crop: &Grid<u8>,
+    points: Option<&Points>,
+) -> (DiffTwist, Verdict) {
+    let p = GuardParams {
+        footprint: fp,
+        ..GuardParams::default()
+    };
+    let areas = Areas {
+        points,
+        ..Areas::default()
+    };
+    guard_zoned(aimed, pose, Some(crop), 0, areas, &base(), &p)
+}
+
+/// Closed loop at 0.05 s: where `cmd` carries a [`TAIL`] base in 20 s, or until it is held.
+fn drive_seen(cmd: DiffTwist, mut pose: Pose2, crop: &Grid<u8>, points: Option<&Points>) -> Pose2 {
+    let aimed = Aimed { cmd, turn_to: None };
+    for _ in 0..400 {
+        let (out, _) = guard_seen(TAIL, aimed, pose, crop, points);
+        if out.is_zero() {
+            break;
+        }
+        pose = base().step(pose, out, 0.05);
+    }
+    pose
+}
+
+fn under(fp: Footprint, q: Pose2, points: &[(f64, f64)]) -> bool {
+    let cells: Vec<Cell> = points.iter().map(|&(x, y)| (0, x, y)).collect();
+    fp.holds_any(&cells, q.x_m, q.y_m, q.theta_rad, 0.0)
+}
+
+/// The corner of a jamb 3 cm nearer than its cell's centre, driven at: held before the corner is
+/// under the box, where the cell alone lets it come 2 cm under and more.
+#[test]
+fn a_point_nearer_than_its_cells_centre_stops() {
+    let jamb = [(1.025 - 0.0212, 0.995 - 0.0212)];
+    let (crop, points) = seen_crop(TAIL, &jamb);
+    let start = Pose2 {
+        x_m: 0.75,
+        y_m: 0.72,
+        theta_rad: std::f64::consts::FRAC_PI_4,
+    };
+    let fwd = DiffTwist { v: 0.02, w: 0.0 };
+    let q = drive_seen(fwd, start, &crop, Some(&points));
+    assert!(q.x_m > 0.8 && !under(TAIL, q, &jamb), "{q:?}");
+    let q = drive_seen(fwd, start, &crop, None);
+    assert!(under(TAIL.grown(-0.02), q, &jamb), "{q:?}");
+}
+
+/// Through a gap of 0.73 m, 2.5 cm off its middle: the box passes the wall as seen with 1 cm to
+/// spare, and one of its cells has the centre 7 mm under the side.
+#[test]
+fn a_gap_the_points_leave_open_is_passed_where_its_cells_stop() {
+    let wall = seen_gap();
+    let (crop, points) = seen_crop(TAIL, &wall);
+    let start = Pose2 {
+        y_m: 0.025,
+        ..Pose2::default()
+    };
+    let fwd = DiffTwist { v: 0.2, w: 0.0 };
+    let q = drive_seen(fwd, start, &crop, Some(&points));
+    assert!(q.x_m > 1.25, "the tail is past the wall: {q:?}");
+    let q = drive_seen(fwd, start, &crop, None);
+    assert!(q.x_m < 0.4, "before the wall: {q:?}");
+    // A trim between the jambs is judged the same way.
+    let inside = Pose2 { x_m: 0.7, ..start };
+    let trim = Aimed {
+        cmd: DiffTwist { v: 0.0, w: 0.2 },
+        turn_to: Some(0.01),
+    };
+    let blocked = Verdict::Stopped(StopReason::TurnBlocked);
+    let v = guard_seen(TAIL, trim, inside, &crop, Some(&points)).1;
+    assert_ne!(v, blocked);
+    assert_eq!(guard_seen(TAIL, trim, inside, &crop, None).1, blocked);
+}
+
+/// A leg 2 cm thick beside the jamb, in a cell that the wall marks too: seen, it stops the box,
+/// which passes the wall and the cell's centre.
+#[test]
+fn a_thin_leg_in_a_walls_cell_stops() {
+    let mut seen = seen_gap();
+    let fwd = DiffTwist { v: 0.2, w: 0.0 };
+    let start = Pose2::default();
+    let (crop, points) = seen_crop(TAIL, &seen);
+    assert!(drive_seen(fwd, start, &crop, Some(&points)).x_m > 1.25);
+    let leg = [(0.64, 0.322), (0.65, 0.322), (0.65, 0.342), (0.64, 0.342)];
+    seen.extend(leg);
+    let (with_leg, points) = seen_crop(TAIL, &seen);
+    assert_eq!(with_leg, crop, "the wall marks its cell already");
+    let q = drive_seen(fwd, start, &with_leg, Some(&points));
+    assert!(q.x_m < 0.4 && !under(TAIL, q, &leg), "{q:?}");
+    assert!(drive_seen(fwd, start, &with_leg, None).x_m > 1.25);
+}
+
+/// A point in a cell the crop calls free, forbidden or has not at all blocks a box and a circle;
+/// one that is not finite is none; and points by another crop's cells stop the base.
+#[test]
+fn a_point_blocks_whatever_its_cell_says() {
+    let fwd = Aimed {
+        cmd: DiffTwist { v: 0.2, w: 0.0 },
+        turn_to: None,
+    };
+    let collision = Verdict::Stopped(StopReason::Collision);
+    let free = Grid::new(-2.0, -2.03, 0.05, 80, 80, 0u8);
+    let circle = Footprint::Circle { radius_m: 0.3 };
+    for fp in [TAIL, REFERENCE_BOX, circle] {
+        let nose = match fp {
+            Footprint::Rect { x_max_m, .. } => x_max_m,
+            Footprint::Circle { radius_m } => radius_m,
+        };
+        let at = Pose2::default();
+        let run = |crop: &Grid<u8>, at: Pose2, seen: &[(f64, f64)]| {
+            let points = Points::new(crop, seen.iter().copied());
+            guard_seen(fp, fwd, at, crop, Some(&points)).1
+        };
+        let ahead = (nose + 0.05, 0.0);
+        assert_eq!(run(&free, at, &[ahead]), collision, "{fp:?}");
+        assert_eq!(run(&free, at, &[(f64::INFINITY, 0.0)]), Verdict::Admit);
+        let mut unseen = free.clone();
+        let (ix, iy) = unseen.cell_of(ahead.0, ahead.1).unwrap();
+        unseen.data[iy * 80 + ix] = crate::costmap::NO_INFORMATION;
+        assert_eq!(run(&unseen, at, &[ahead]), collision, "{fp:?}");
+        // The nose just inside the crop, the point 1 cm past its edge.
+        let edge = Pose2 {
+            x_m: 1.99 - nose,
+            ..at
+        };
+        assert_eq!(run(&free, edge, &[]), Verdict::Admit, "{fp:?}");
+        assert_eq!(run(&free, edge, &[(2.01, 0.0)]), collision, "{fp:?}");
+        let moved = Grid::new(-2.05, -2.03, 0.05, 80, 80, 0u8);
+        let points = Points::new(&moved, []);
+        assert_eq!(guard_seen(fp, fwd, at, &free, Some(&points)), STOPPED);
+    }
+}
+
+/// With a point under the nose the box may back off it and go no further onto it, whether its
+/// cell's centre is under the nose too, is not, or there is no cell.
+#[test]
+fn a_box_on_a_point_may_only_leave_it() {
+    let free = Grid::new(-2.0, -2.03, 0.05, 80, 80, 0u8);
+    let nose = 0.247;
+    // The centres of the points' cells are at 0.225, 0.275 and past the crop's edge.
+    for (x, point) in [(0.0, 0.24), (0.0201, 0.2501), (2.02 - nose, 2.01)] {
+        let at = Pose2 {
+            x_m: x,
+            ..Pose2::default()
+        };
+        assert!(under(TAIL, at, &[(point, 0.0)]));
+        let points = Points::new(&free, [(point, 0.0)]);
+        let run = |v: f64| {
+            let cmd = DiffTwist { v, w: 0.0 };
+            guard_seen(TAIL, Aimed { cmd, turn_to: None }, at, &free, Some(&points)).1
+        };
+        assert_eq!(run(0.005), Verdict::Stopped(StopReason::Collision), "{x}");
+        assert_eq!(run(-0.1), Verdict::Slowed, "{x}");
+    }
+    // On a point at its side it drives on, but not onto another, on the crop or off it.
+    let cmd = DiffTwist { v: 0.1, w: 0.0 };
+    for x in [0.0, 1.99 - nose] {
+        let at = Pose2 {
+            x_m: x,
+            ..Pose2::default()
+        };
+        let (side, ahead) = ((x, 0.325), (x + nose + 0.02, 0.0));
+        let run = |seen: &[(f64, f64)]| {
+            let points = Points::new(&free, seen.iter().copied());
+            guard_seen(TAIL, Aimed { cmd, turn_to: None }, at, &free, Some(&points)).1
+        };
+        assert_eq!(run(&[side]), Verdict::Slowed, "{x}");
+        assert_eq!(
+            run(&[side, ahead]),
+            Verdict::Stopped(StopReason::Collision),
+            "{x}"
+        );
+    }
+}
+
+/// Random twists among random cells: an index of no points judges every one as no index does.
+#[test]
+fn no_points_change_nothing() {
+    let mut rnd = Noise::new(3);
+    let mut draw = |lo: f64, hi: f64| lo + (hi - lo) * rnd.uniform();
+    let (mut held, mut moved) = (0, 0);
+    for fp in [TAIL, REFERENCE_BOX, Footprint::Circle { radius_m: 0.3 }] {
+        for _ in 0..60 {
+            let cells: Vec<_> = (0..6).map(|_| (draw(-0.9, 0.9), draw(-0.9, 0.9))).collect();
+            let crop = seen_crop(fp, &cells).0;
+            let none = Points::new(&crop, []);
+            for _ in 0..20 {
+                let at = Pose2 {
+                    x_m: draw(-0.3, 0.3),
+                    y_m: draw(-0.3, 0.3),
+                    theta_rad: draw(-3.0, 3.0),
+                };
+                let spins = draw(0.0, 1.0) < 0.3;
+                let cmd = DiffTwist {
+                    v: if spins { 0.0 } else { draw(-0.3, 0.3) },
+                    w: draw(-0.6, 0.6),
+                };
+                let to = at.theta_rad + draw(0.0, 0.6).copysign(cmd.w);
+                let aimed = Aimed {
+                    cmd,
+                    turn_to: spins.then_some(to),
+                };
+                let out = guard_seen(fp, aimed, at, &crop, None);
+                assert_eq!(guard_seen(fp, aimed, at, &crop, Some(&none)), out);
+                if stopped(out.1) {
+                    held += 1;
+                } else {
+                    moved += 1;
+                }
+            }
+        }
+    }
+    assert!(held > 500 && moved > 500, "{held} held, {moved} not");
 }

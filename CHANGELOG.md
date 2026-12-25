@@ -30,9 +30,16 @@ The three crates share one version; `nav-rs` is the one published to crates.io.
   origin farther than 1e5 m; `plan(turning=False)` on a `LogitGrid` raises it.
 - `controller::ControllerSpec` and `controller::LocalController` have a new variant, `Legs`: a
   `match` on them needs an arm for it.
+- `guard::Areas` has a new field, `points`: a literal that names every field needs it, or
+  `..Areas::default()`.
 
 ### Added
 
+- `footprint::Points` and `guard::Areas::points`: with the points the sensors see now, by the crop's
+  cells, the guard judges the outline at them instead of at the centres of their cells. A gap that
+  the base fits is not closed by the grid, and what stands nearer than its cell's centre stops the
+  base sooner. A point in a cell the crop has not marked, or off the crop, blocks too. Without
+  points every command is judged as before.
 - `explore::ExplorerParams::patience_s`: with no way left the explorer waits (`Step::Wait`) and
   asks anew for this long before it ends. 0, the default, ends at once as before.
 - `planner::SpinAStar`: a `Planner` over cells and sixteen headings for a box that turns on the
