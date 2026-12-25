@@ -41,6 +41,7 @@ use nav_rs::footprint::{
     Footprint, Hit, Points, Pressed, REFERENCE_BOX, REFERENCE_BOX_M, REFERENCE_PADDING_M,
     lethal_within,
 };
+use nav_rs::gap::{Drift, GapParams, Steered, steer};
 use nav_rs::goals::mission::{
     Leg, LegEnd, LegRecord, Mission, MissionCmd, MissionParams, MissionPhase, OnFailure,
 };

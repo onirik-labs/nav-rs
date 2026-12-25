@@ -82,6 +82,7 @@ sentinel. These numbers are frozen: map writers encode cells with them.
 | `footprint` | the base's outline and the checks against it |
 | `planner` | A* on the costmap (`plan`, `plan_turning`, `plan_with_zones`), over cells and headings (`SpinAStar`), through a tight gap (`Through`), the `Planner` trait, path checks |
 | `follow`, `follow_legs`, `mppi`, `controller` | regulated pure pursuit, straight legs with turns on the spot, MPPI, and the `Controller` trait the loop holds |
+| `gap` | steering by the points seen now through a gap with centimetres to spare, and the turn rate the base adds by itself |
 | `guard` | sweeps the outline along a command to a stop: admit, slow, limit to a speed zone, or stop |
 | `mux` | one owner of the base: estop, then a fresh operator stick, then autonomy |
 | `state` | the goal lifecycle and its transition function |
@@ -104,7 +105,8 @@ sentinel. These numbers are frozen: map writers encode cells with them.
   the way there; whether to go is the caller's choice.
 - **`Through`** is a `SpinAStar` for doors that leave the base a few centimetres. Where that has no
   path it fits one straight leg to the points the sensors see. Give the guard the same points
-  (`guard::Areas::points`), or it stops the base at the cells.
+  (`guard::Areas::points`), or it stops the base at the cells. On the leg, `gap::steer` holds the
+  middle of the gap where the map or the pose is off by more than the room there is.
 
 ## Choosing a controller
 

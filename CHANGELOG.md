@@ -55,6 +55,9 @@ The three crates share one version; `nav-rs` is the one published to crates.io.
   miss between two beams. A plan of `SpinAStar` is returned as it is. A refusal
   (`planner::Refused`) names the tightest place (`planner::Tight`): where it is, the room there,
   the room needed and what else is missing (`planner::TightWhy`).
+- `gap::steer`: the turn rate that keeps the outline farthest from the points seen ahead on a
+  straight leg, with the room it leaves; no room means the caller must stop. `gap::Drift` learns
+  the turn rate a base adds by itself, to be taken off what is sent.
 - `follow_legs::LegFollower` and `ControllerSpec::Legs`: a controller that drives a path's legs
   straight and turns on the spot at its corners, for the paths of `SpinAStar`.
   A corner whose bend, driven ahead of time, keeps the outline clear is taken without a stop.
