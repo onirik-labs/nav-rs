@@ -1,17 +1,22 @@
 //! Following a path leg by leg, for a base that needs its corners made where they were planned:
 //! [`LegFollower`] drives each leg straight, stops at the corner and turns on the spot onto the
-//! next one, as [`SpinAStar`](crate::planner::SpinAStar) plans it. Where nothing is near a
-//! corner it goes round by regulated pure pursuit, which stops for a turn only at a sharp one
-//! ([`FollowParams::rotate_to_heading_rad`]).
+//! next one, as [`SpinAStar`](crate::planner::SpinAStar) plans it. Where the outline has room
+//! on the whole way round a corner it goes round by regulated pure pursuit, which stops for a turn
+//! only at a sharp one ([`FollowParams::rotate_to_heading_rad`]).
 
 use crate::controller::{ControlInput, ControlStep, Controller};
 use crate::follow::{
-    Base, DiffTwist, FollowParams, Follower, Limits, project_on_segment, ramp, turn_end,
+    Base, DiffDriveBase, DiffTwist, FollowParams, Follower, Limits, project_on_segment, ramp,
+    turn_end,
 };
 use crate::footprint::lethal_within;
 use crate::guard::{TRIM_MARGIN_RAD, spare, turn_clear};
 use crate::planner::{LEG_YAW_TOL_RAD, both_ways};
 use crate::{Pose2, wrap};
+
+/// The way round a corner is worked out in steps of this, s, and for no longer than this, s.
+const ROUND_DT_S: f64 = 0.1;
+const ROUND_MAX_S: f64 = 20.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Doing {
@@ -64,21 +69,66 @@ impl LegFollower {
         }
     }
 
-    /// Whether the base may go round the corner at `path[next]` without a stop: no occupied cell
-    /// where the outline could reach while it cuts it, and a leg after it long enough to come
-    /// onto before the next corner.
-    fn open(&self, input: &ControlInput, reach_m: f64) -> bool {
+    /// Whether the base may go round the corner at `path[next]` without a stop: it comes onto the
+    /// leg after it before that ends, and no occupied cell is where the outline could reach, or
+    /// else none under it on the way it will drive, begun at `start` with `v`.
+    fn open(
+        &self,
+        input: &ControlInput,
+        limits: &Limits,
+        (start, v): (Pose2, f64),
+        reach_m: f64,
+    ) -> bool {
         let Some(&after) = input.path.get(self.next + 1) else {
             return false;
         };
         let at = input.path[self.next];
         let r = input.footprint.circumscribed_m() + reach_m;
         let seen = |c: &&crate::Grid<u8>| c.cell_of(at.0, at.1).is_some();
-        dist(at, after) >= 2.0 * reach_m
-            && input
-                .crop
-                .filter(seen)
-                .is_some_and(|c| lethal_within(c, at.0, at.1, r).is_none())
+        input.crop.filter(seen).is_some_and(|c| {
+            dist(at, after) >= 2.0 * reach_m
+                && (lethal_within(c, at.0, at.1, r).is_none()
+                    || self.goes_round(input, c, limits, start, v))
+        })
+    }
+
+    /// Drives the corner ahead of time, up to where [`Self::leave_corner`] ends it.
+    fn goes_round(
+        &self,
+        input: &ControlInput,
+        crop: &crate::Grid<u8>,
+        limits: &Limits,
+        start: Pose2,
+        v: f64,
+    ) -> bool {
+        let legs = [self.from, input.path[self.next], input.path[self.next + 1]];
+        // The guard sweeps with a margin; so does this.
+        let outline = spare(input.footprint, crop);
+        let mut corner = Follower::new(self.params);
+        corner.set_prev(DiffTwist { v, w: 0.0 });
+        let mut at = start;
+        for _ in 0..(ROUND_MAX_S / ROUND_DT_S) as usize {
+            if outline
+                .first_hit(crop, at.x_m, at.y_m, at.theta_rad)
+                .is_some()
+            {
+                return false;
+            }
+            let look = self.params.lookahead_m(corner.prev().v);
+            let (left, on) = onto(legs[1], legs[2], at, look);
+            if on || left <= look {
+                return on;
+            }
+            let cost = crop.at_xy(at.x_m, at.y_m).unwrap_or(0);
+            let yaw = bearing(legs[1], legs[2]);
+            let cmd = corner.step(at, &legs, yaw, cost, limits, ROUND_DT_S);
+            // Turned on the spot in the bend, it had better turn at the corner.
+            if cmd.v <= 0.0 {
+                return false;
+            }
+            at = DiffDriveBase { limits: *limits }.step(at, cmd, ROUND_DT_S);
+        }
+        false
     }
 
     /// Set out for `path[next]` from `from`: a turn first where the leg is off the heading.
@@ -173,7 +223,18 @@ impl LegFollower {
         }
         let (left, off) = along(self.from, to, (pose.x_m, pose.y_m));
         let reach = p.lookahead_m(limits.v_max);
-        let open = self.open(input, reach);
+        let start = if left <= reach {
+            (pose, self.prev.v)
+        } else {
+            let before = Pose2 {
+                x_m: to.0 - reach * yaw.cos(),
+                y_m: to.1 - reach * yaw.sin(),
+                theta_rad: yaw,
+            };
+            (before, limits.v_max)
+        };
+        // Farther off nothing hangs on it.
+        let open = left <= reach + p.approach_dist_m && self.open(input, limits, start, reach);
         if open && left <= reach {
             self.doing = Doing::Corner;
             self.corner.reset();
@@ -271,11 +332,8 @@ impl LegFollower {
             return;
         };
         let from = path[self.next];
-        let (left, off) = along(from, to, (pose.x_m, pose.y_m));
         let look = self.params.lookahead_m(self.prev.v);
-        let on = left < dist(from, to)
-            && (off / look).abs() <= LEG_YAW_TOL_RAD
-            && wrap(bearing(from, to) - pose.theta_rad).abs() <= LEG_YAW_TOL_RAD;
+        let (left, on) = onto(from, to, pose, look);
         if on || left <= look {
             self.next += 1;
             self.from = from;
@@ -346,6 +404,16 @@ fn bearing(a: (f64, f64), b: (f64, f64)) -> f64 {
     (b.1 - a.1).atan2(b.0 - a.0)
 }
 
+/// The metres left of the leg `a`-`b`, and whether the base is on it: past its start, in line.
+fn onto(a: (f64, f64), b: (f64, f64), pose: Pose2, look_m: f64) -> (f64, bool) {
+    let (left, off) = along(a, b, (pose.x_m, pose.y_m));
+    let on = left > 0.0
+        && left < dist(a, b)
+        && (off / look_m).abs() <= LEG_YAW_TOL_RAD
+        && wrap(bearing(a, b) - pose.theta_rad).abs() <= LEG_YAW_TOL_RAD;
+    (left, on)
+}
+
 /// Of the leg `a`-`b` seen from `p`: the metres left along it, negative past its end, and how far
 /// `p` is to its left.
 fn along(a: (f64, f64), b: (f64, f64), p: (f64, f64)) -> (f64, f64) {
@@ -362,7 +430,7 @@ mod tests {
     use crate::Grid;
     use crate::costmap::{CostParams, costmap};
     use crate::follow::DiffDriveBase;
-    use crate::footprint::REFERENCE_BOX;
+    use crate::footprint::{Footprint, REFERENCE_BOX, REFERENCE_BOX_M};
     use crate::sim::room;
     use crate::test_support::pose;
 
@@ -442,6 +510,123 @@ mod tests {
         let (cmd, target) = sets_off(&mut legs, &c, pose(0.1, 0.0, 3.1), &path);
         assert!(cmd.v == 0.0 && cmd.w < 0.0, "{cmd:?}");
         assert!(target.unwrap().abs() < 1e-9);
+    }
+
+    /// A thing beside the corner that the outline passes by is no reason to stop; one on the inside
+    /// of the bend is.
+    #[test]
+    fn it_stops_at_a_corner_only_where_the_bend_has_no_room() {
+        let path = [(-1.5, 0.0), (0.0, 0.0), (1.4, 0.7)];
+        let fp = REFERENCE_BOX;
+        let [x_min_m, x_max_m, y_min_m, y_max_m] = REFERENCE_BOX_M;
+        let bare = Footprint::Rect {
+            x_min_m,
+            x_max_m,
+            y_min_m,
+            y_max_m,
+        };
+        // Whether it stops, and whether it touches.
+        let drives = |walls: &[(f64, f64, f64, f64)]| {
+            let c = floor(walls);
+            let mut legs = LegFollower::new(FollowParams::default());
+            let mut at = pose(-1.5, 0.0, 0.0);
+            let (mut fast, mut stops, mut hit) = (false, false, false);
+            for _ in 0..600 {
+                let input = ControlInput {
+                    pose: at,
+                    path: &path,
+                    goal_yaw: f64::NAN,
+                    crop: Some(&c),
+                    movers: &[],
+                    dt: 0.05,
+                    footprint: fp,
+                };
+                let cmd = legs.step(&BASE, &input).cmd;
+                if legs.done() || dist((at.x_m, at.y_m), path[2]) < 0.4 {
+                    return (stops, hit);
+                }
+                fast |= cmd.v > 0.1;
+                stops |= fast && cmd.v == 0.0;
+                at = BASE.step(at, cmd, 0.05);
+                hit |= bare.first_hit(&c, at.x_m, at.y_m, at.theta_rad).is_some();
+            }
+            panic!("it never got there");
+        };
+        assert_eq!(drives(&[]), (false, false));
+        // Within the outline's reach of the corner, and off the bend.
+        let beside = [(0.0, -0.55, 0.1, -0.5)];
+        let r = fp.circumscribed_m() + FollowParams::default().lookahead_min_m;
+        assert!(lethal_within(&floor(&beside), 0.0, 0.0, r).is_some());
+        assert_eq!(drives(&beside), (false, false));
+        // The inside of the bend, clear of both legs.
+        assert_eq!(drives(&[(-0.1, 0.3, -0.05, 0.35)]), (true, false));
+    }
+
+    /// Wherever a post stands beside a corner whose legs and turn have room, the bend it takes has
+    /// room too, and it never stops to turn anywhere but at the corner.
+    #[test]
+    fn no_bend_is_begun_that_it_cannot_drive_to_the_end() {
+        let fp = REFERENCE_BOX;
+        let (mut bends, mut turns) = (0, 0);
+        for (deg, leg) in [(30.0f64, 1.0), (60.0, 1.0), (90.0, 1.0), (90.0, 0.3)] {
+            let yaw = deg.to_radians();
+            let path = [(-1.2, 0.0), (0.0, 0.0), (leg * yaw.cos(), leg * yaw.sin())];
+            for i in 0..120 {
+                let (px, py) = (
+                    -0.6 + 0.1 * f64::from(i % 12),
+                    -0.45 + 0.1 * f64::from(i / 12),
+                );
+                let c = floor(&[(px, py, px + 0.04, py + 0.04)]);
+                let free = |q: Pose2| fp.first_hit(&c, q.x_m, q.y_m, q.theta_rad).is_none();
+                let on_legs = (0..=48).all(|k| free(pose(-1.2 + 0.025 * f64::from(k), 0.0, 0.0)))
+                    && (0..=20).all(|k| {
+                        let d = leg * f64::from(k) / 20.0;
+                        free(pose(d * yaw.cos(), d * yaw.sin(), yaw))
+                    })
+                    && (0..=20).all(|k| free(pose(0.0, 0.0, yaw * f64::from(k) / 20.0)));
+                if !on_legs {
+                    continue;
+                }
+                let mut legs = LegFollower::new(FollowParams::default());
+                let (mut at, mut fast, mut turned) = (pose(-1.2, 0.0, 0.0), false, false);
+                for _ in 0..500 {
+                    let input = ControlInput {
+                        pose: at,
+                        path: &path,
+                        goal_yaw: f64::NAN,
+                        crop: Some(&c),
+                        movers: &[],
+                        dt: 0.05,
+                        footprint: fp,
+                    };
+                    let cmd = legs.step(&BASE, &input).cmd;
+                    if legs.done() || dist((at.x_m, at.y_m), path[2]) < 0.1 {
+                        break;
+                    }
+                    fast |= cmd.v > 0.1;
+                    if fast && cmd.v == 0.0 && cmd.w.abs() > 0.05 {
+                        turned = true;
+                        let off = dist((at.x_m, at.y_m), path[1]);
+                        assert!(
+                            off < 0.05,
+                            "turns {off} m from the corner: {deg} {leg} {px} {py}"
+                        );
+                    }
+                    at = BASE.step(at, cmd, 0.05);
+                    let bare = Footprint::Rect {
+                        x_min_m: REFERENCE_BOX_M[0],
+                        x_max_m: REFERENCE_BOX_M[1],
+                        y_min_m: REFERENCE_BOX_M[2],
+                        y_max_m: REFERENCE_BOX_M[3],
+                    };
+                    let hit = bare.first_hit(&c, at.x_m, at.y_m, at.theta_rad);
+                    // A turn a little short of its corner is for the guard to judge.
+                    assert!(turned || hit.is_none(), "{deg} {leg} {px} {py}");
+                }
+                (bends, turns) = (bends + u32::from(!turned), turns + u32::from(turned));
+            }
+        }
+        assert!(bends > 30 && turns > 30, "{bends} {turns}");
     }
 
     /// Stopped by something else at speed, it lets the base come to rest before it turns.
