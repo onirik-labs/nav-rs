@@ -103,7 +103,7 @@ def test_mppi_sees_the_wall_in_front_of_it(world):
 
 
 def test_the_gil_is_released_while_mppi_solves(open_crop):
-    heavy = nav_rs.Mppi({"samples": 20000, "steps": 80, "budget": 1.0e6}, footprint=BOX)
+    heavy = nav_rs.Mppi({"samples": 60000, "steps": 80, "budget": 1.0e6}, footprint=BOX)
     heavy.step(POSE, straight_path(), 0.0, open_crop)  # the opening tick is RPP's, not a solve
     ticks = [0]
     stop = threading.Event()

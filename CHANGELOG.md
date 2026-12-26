@@ -6,6 +6,8 @@ All notable changes to the nav-rs crates. The format follows
 change bumps the minor number and a patch release never removes or changes a public item.
 The three crates share one version; `nav-rs` is the one published to crates.io.
 
+## [Unreleased]
+
 ## [0.3.0] - 2026-12-25
 
 ### Breaking
@@ -331,6 +333,7 @@ For code written against an untagged revision, these are the public changes that
   On a grid from `explore::decode` the answers are the same.
 - `explore::Frontier::goal` is a `Pose2` with its heading in radians.
 
+[Unreleased]: https://github.com/onirik-labs/nav-rs/compare/v0.3.0...HEAD
 [0.3.0]: https://github.com/onirik-labs/nav-rs/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/onirik-labs/nav-rs/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/onirik-labs/nav-rs/compare/v0.1.0...v0.1.1
