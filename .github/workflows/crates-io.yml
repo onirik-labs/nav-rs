@@ -12,23 +12,38 @@ permissions:
   contents: read
 
 jobs:
-  publish:
+  # No secret here: build scripts of the dependencies run in this job.
+  verify:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    outputs:
+      sha: ${{ steps.tag.outputs.sha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: refs/tags/${{ inputs.tag }}
+          fetch-depth: 0
           persist-credentials: false
-      - name: The tag is the crate's version
+      - name: The tag is on main and is the crate's version
+        id: tag
         env:
           TAG: ${{ inputs.tag }}
         run: |
+          git merge-base --is-ancestor HEAD origin/main
           version=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "nav-rs") | .version')
           test "v$version" = "$TAG"
-      # Compiles the packaged crate without the token: build scripts of dependencies run here.
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
       - run: cargo publish --dry-run --locked -p nav-rs --features mcp
-      # Uploads only (--no-verify), so nothing but cargo itself runs while the token is set.
+
+  # A fresh machine that compiles nothing (--no-verify): only cargo itself runs with the token.
+  publish:
+    needs: verify
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.verify.outputs.sha }}
+          persist-credentials: false
       - run: cargo publish --no-verify --locked -p nav-rs
         env:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CRATES_IO_TOKEN }}
