@@ -40,7 +40,8 @@ publish or push a tag without being asked.
 1. Tag the merge commit on `main`: `git tag -a vX.Y.Z -m "nav-rs X.Y.Z"`, then push the tag.
    The `release` workflow builds the wheels (Linux x86_64 and aarch64, macOS, Windows) and the
    sdist and publishes `pynav-rs` through the PyPI trusted publisher (environment `pypi`).
-2. crates.io: `cargo publish -p nav-rs`.
+2. crates.io: `cargo publish -p nav-rs`, or run the `crates-io` workflow by hand with the tag (it
+   needs the secret `CRATES_IO_TOKEN`; delete the secret after the release).
 3. A GitHub release from the tag, its text copied from the changelog section.
 
 ## 4. After it ships
