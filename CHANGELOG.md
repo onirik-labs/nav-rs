@@ -27,6 +27,11 @@ The three crates share one version; `nav-rs` is the one published to crates.io.
   cell no more than `REFERENCE_PADDING_M` (3.5 cm) under its left or right side may leave by that
   side, where before only a straight move was admitted. It may still go no deeper under the nearest
   side, and a deeper cell is judged as before. So the guard admits arcs that it used to stop.
+- `explore::Explorer` with a `Strategy::target`: when `ExplorerParams::patience_s` is over it tries
+  what it had given up once more from each place where it is stuck, and only then ends. With
+  `patience_s` 0 it ends at once, as before.
+- `explore::Explorer`, on a way over unseen floor, looks for the next goal less and less often while its
+  looks show no more: the pause between two of them doubles each time.
 
 ### Fixed
 
@@ -65,6 +70,8 @@ The three crates share one version; `nav-rs` is the one published to crates.io.
 - `Controller::follows_legs` and `Controller::legs_ahead`, both with a default, and
   `Navigator::legs`: with a controller that follows legs the navigator checks those, not the
   path's points.
+- `planner::SpinAStar::nearest_by_way`: for a goal out of reach, the nearest spot is the one with
+  the shortest way left for a disc as wide as the body, not the shortest line.
 - `planner::CurveAStar`: a search over x, y and heading for a box on a differential drive that
   returns such legs. It finds the way out of a spot with no room for a whole turn and into a door
   beside a wall. The outline (`planner::CurveParams`) is kept clear exactly, all along every leg:

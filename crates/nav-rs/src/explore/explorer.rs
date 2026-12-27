@@ -42,7 +42,9 @@ pub struct ExplorerParams {
     /// A goal still running after this long is given up, s.
     pub goal_max_s: f64,
     /// Before it ends for want of a way it stands and asks anew for this long, s: who blocks it may
-    /// step aside. 0: it ends at once.
+    /// step aside. 0: it ends at once. With a
+    /// [`Strategy::target`] it then tries all that it gave up once more, from each place where it gets
+    /// stuck, and may wait as long again.
     pub patience_s: f64,
     /// The exploration ends after this long, s, and this far, m.
     pub max_s: f64,
@@ -126,6 +128,9 @@ struct Current {
     target_m: Option<f64>,
     /// On a way to the target over unseen floor: when it was last looked on from.
     rolls_ns: Option<u64>,
+    /// And how long until it looks again, s: twice as long after each look that showed no more. A look may take
+    /// so long that the base stands for it.
+    again_s: f64,
 }
 
 /// Goal after goal from a [`Strategy`], within a budget. It moves nothing: the goals go to a
@@ -149,6 +154,8 @@ pub struct Explorer<S> {
     no_way: Vec<Pose2>,
     /// Where the base stood when the target had been its goal and it had come no nearer.
     given_up: Vec<(f64, f64)>,
+    /// Where it forgot what had failed on the way to the target, to try all of it once more.
+    anew: Vec<(f64, f64)>,
     /// The nearest that the base has been to the target.
     closest_m: f64,
     /// The spot nearest to the target, once it was sent there.
@@ -173,6 +180,7 @@ impl<S: Strategy> Explorer<S> {
             empty: Vec::new(),
             no_way: Vec::new(),
             given_up: Vec::new(),
+            anew: Vec::new(),
             closest_m: f64::INFINITY,
             near: None,
             stuck_ns: None,
@@ -238,6 +246,7 @@ impl<S: Strategy> Explorer<S> {
             if self.strategy.next_target() {
                 passed = true;
                 self.given_up.clear();
+                self.anew.clear();
                 (self.closest_m, self.near) = (f64::INFINITY, None);
             } else if active {
                 break;
@@ -306,7 +315,19 @@ impl<S: Strategy> Explorer<S> {
         let since_ns = *self.stuck_ns.get_or_insert(now_ns);
         let for_s = now_ns.saturating_sub(since_ns) as f64 * 1e-9;
         if self.since_ns.is_none() || for_s >= self.params.patience_s {
-            return self.over(end);
+            let here = spot(&self.at);
+            let is_here = |s: &(f64, f64)| (s.0 - here.0).hypot(s.1 - here.1) < SAME_M;
+            let failed = !self.given_up.is_empty() || !self.empty.is_empty();
+            let waited = self.since_ns.is_some() && self.params.patience_s > 0.0;
+            let target = self.strategy.target().is_some();
+            if !(waited && target && failed) || self.anew.iter().any(is_here) {
+                return self.over(end);
+            }
+            // A run begun here would try it, and what was in the way may be gone.
+            self.anew.push(here);
+            self.given_up.clear();
+            self.empty.clear();
+            self.stuck_ns = None;
         }
         self.no_way.clear();
         Step::Wait
@@ -321,6 +342,7 @@ impl<S: Strategy> Explorer<S> {
             known_m2: known.area_m2(),
             target_m,
             rolls_ns: None,
+            again_s: ROLL_S,
         });
         Step::Go(goal)
     }
@@ -372,11 +394,12 @@ impl<S: Strategy> Explorer<S> {
                 .zip(self.strategy.target())
                 .and_then(|(c, place)| {
                     let looked_ns = c.rolls_ns?;
-                    let due = now_ns.saturating_sub(looked_ns) as f64 * 1e-9 >= ROLL_S;
+                    let due = now_ns.saturating_sub(looked_ns) as f64 * 1e-9 >= c.again_s;
                     if !due || off(&c.goal) > ROLL_M {
                         return None;
                     }
                     c.rolls_ns = Some(now_ns);
+                    c.again_s *= 2.0;
                     Some((c.goal, place))
                 })
         else {
@@ -1225,7 +1248,12 @@ mod tests {
             Step::Keep,
             "just looked"
         );
-        assert_eq!(to(7 * S, 2.5, 4.0, &known), go(4.0));
+        assert_eq!(
+            to(7 * S, 2.5, 4.0, &known),
+            Step::Keep,
+            "it waits longer after a look that showed no more"
+        );
+        assert_eq!(to(8 * S, 2.5, 4.0, &known), go(4.0));
         // Seen by now: straight to it.
         let Step::Go(last) = to(9 * S, 3.5, 4.5, &seen()) else {
             panic!("it does not go to the target");
@@ -1255,6 +1283,46 @@ mod tests {
         }
         assert!(e.step_by(60 * S, at, false, &seen(), &mut ways) != Step::Keep);
         assert!(goals <= 3, "{goals}");
+    }
+
+    /// As a person would who sends it there again; a second time from the same spot it is over.
+    #[test]
+    fn a_target_given_up_is_tried_once_more_when_the_patience_is_over() {
+        let patience_s = 5.0;
+        let goals = |patience_s, targets: &[(f64, f64)]| {
+            let toward = Toward {
+                inner: Fixed(vec![offer(4.0, 2.5, 0.0, 50.0)]),
+                targets: targets.iter().copied().collect(),
+            };
+            let params = ExplorerParams {
+                patience_s,
+                ..ExplorerParams::default()
+            };
+            let mut e = Explorer::new(params, toward).unwrap();
+            let at = pose(4.2, 2.0, 0.0);
+            let mut ways = Bold {
+                ahead: Ahead::To(pose(4.7, 2.0, 0.0)),
+                nearest: None,
+                route: straight,
+            };
+            let (mut goals, mut active) = (Vec::new(), false);
+            for t in 0..90 {
+                let runs = active && t % 3 != 0;
+                match e.step_by(t * S, at, runs, &seen(), &mut ways) {
+                    Step::Go(_) => (goals, active) = ([goals, vec![t]].concat(), true),
+                    Step::Done(_) => return goals,
+                    _ => active = runs,
+                }
+            }
+            panic!("no end: {goals:?}");
+        };
+        let place = [(5.025, 2.025)];
+        let (once, twice) = (goals(0.0, &place), goals(patience_s, &place));
+        assert_eq!(twice.len(), 2 * once.len(), "{once:?} {twice:?}");
+        let gap = twice[once.len()] - twice[once.len() - 1];
+        assert!(gap as f64 >= patience_s, "{twice:?}");
+        // What showed nothing on the way to nowhere is not looked at again.
+        assert_eq!(goals(patience_s, &[]).len(), goals(0.0, &[]).len());
     }
 
     /// Somebody steps in front of it, and aside again.

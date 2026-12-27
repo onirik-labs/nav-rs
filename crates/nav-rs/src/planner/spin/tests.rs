@@ -2,7 +2,7 @@ use super::super::fixtures::*;
 use super::super::{Turns, plan_turning, plan_valid};
 use super::*;
 
-use crate::costmap::{CostParams, costmap};
+use crate::costmap::{CostParams, LETHAL, costmap};
 use crate::footprint::REFERENCE_BOX;
 use crate::sim::{Noise, room as walled};
 use crate::test_support::pose;
@@ -180,6 +180,67 @@ fn a_goal_in_a_wall_is_an_error_with_a_nearest_spot() {
         assert!(end.0 > 0.7 && end.0 < 0.85 && end.1.abs() < 0.06, "{end:?}");
         assert!((n.short_m - (goal.x_m - end.0).hypot(end.1)).abs() < 1e-9);
     }
+}
+
+/// A goal beside the wall in the next room, whose only door is too narrow for the outline with its
+/// padding and not for the body: the straight line ends at the wall beside the goal, the way left
+/// at the door. With the door walled up no way is left, and it is the straight line again.
+#[test]
+fn a_place_that_cannot_be_reached_ends_at_the_nearest_spot() {
+    let pads = LONG.grown(0.04);
+    let wall = [(0.0, -3.0, 0.1, 1.3), (0.0, 1.7, 0.1, 3.0)];
+    let c = cost_of(&walled(6.0, 0.05, &wall), pads);
+    let (start, goal) = (pose(-1.5, -1.5, 0.0), pose(0.6, -1.5, f64::NAN));
+    let end = |p: &mut SpinAStar, c: &Grid<u8>| {
+        let u = p.plan_or_nearest(c, start, goal).unwrap_err();
+        assert_eq!(u.error, PlanError::NoPath);
+        let n = u.nearest.expect("a spot");
+        check(&n.path, c, &pads, start, f64::NAN);
+        *n.path.last().unwrap()
+    };
+    let line = end(&mut planner(pads), &c);
+    assert!((line.1 + 1.5).abs() < 0.1, "{line:?}");
+    let mut by_way = planner(pads).nearest_by_way(0.18);
+    let door = end(&mut by_way, &c);
+    assert!(door.0 > -0.7 && (door.1 - 1.5).abs() < 0.3, "{door:?}");
+    let shut = cost_of(&walled(6.0, 0.05, &[(0.0, -3.0, 0.1, 3.0)]), pads);
+    assert_eq!(end(&mut by_way, &shut), end(&mut planner(pads), &shut));
+}
+
+/// The goal nearer to the wall than the disc fits, and in that wall a hole of one cell: the disc
+/// leaves the goal, but not along the wall to the hole, and the way is the one by the door.
+#[test]
+fn a_goal_beside_a_wall_is_not_left_through_a_hole_in_it() {
+    let wall = [
+        (0.0, -3.0, 0.1, -0.2),
+        (0.0, -0.14, 0.1, 1.3),
+        (0.0, 1.7, 0.1, 3.0),
+    ];
+    let c = cost_of(&walled(6.0, 0.05, &wall), LONG);
+    let mut way = way::Way::default();
+    let mut from = |c: &Grid<u8>, x: f64, y: f64, goal| {
+        way.flood(c, goal, 0.18);
+        let (ix, iy) = c.cell_of(x, y).unwrap();
+        way.from(iy * c.width + ix)
+    };
+    let hole = c.cell_of(0.05, -0.175).unwrap();
+    assert!(c.at(hole.0, hole.1) < LETHAL);
+    let m = from(&c, -0.5, -1.5, (0.2, -1.5)).unwrap();
+    assert!(m > 6.0, "{m} m");
+    // A niche too narrow for the disc is left by its mouth, however deep.
+    let niche = [
+        (0.0, 0.0, 1.0, 0.1),
+        (0.0, 0.3, 1.0, 0.4),
+        (1.0, 0.0, 1.1, 0.4),
+    ];
+    let c = cost_of(&walled(6.0, 0.05, &niche), LONG);
+    let m = from(&c, -1.0, 0.2, (0.9, 0.2)).unwrap();
+    assert!((m - 1.9).abs() < 0.1, "{m} m");
+    // Nor between two walls that touch at a corner.
+    let corner = [(-3.0, 0.0, 0.0, 0.05), (0.0, 0.05, 0.05, 3.0)];
+    let c = cost_of(&walled(6.0, 0.05, &corner), LONG);
+    let m = from(&c, -0.5, 0.5, (0.03, 0.02));
+    assert!(m.is_none(), "{m:?}");
 }
 
 /// Where a cell of the grid would do for a goal just off it, the goal is refused all the same.

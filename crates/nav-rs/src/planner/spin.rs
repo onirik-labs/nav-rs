@@ -5,6 +5,7 @@
 
 mod cells;
 mod mask;
+mod way;
 
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
@@ -22,6 +23,7 @@ use super::{PlanError, PlanOpts, Planner, clear, plan, simplify};
 use cells::{Cells, HEADINGS, Prices, STEPS, ToGoal, entry, gap_rad, heading_rad};
 pub(crate) use mask::both_ways;
 use mask::{BIN_RAD, Bins, blocked_at};
+use way::Way;
 
 /// A leg this close to the heading the base already holds needs no turn on the spot. Half the
 /// margin a turn is swept with ([`TRIM_MARGIN_RAD`]).
@@ -56,6 +58,8 @@ pub struct SpinAStar {
     pub limits: Limits,
     /// Kept free ahead of where a leg ends, metres: see [`SpinAStar::guarded_by`].
     run_on_m: f64,
+    /// See [`SpinAStar::nearest_by_way`].
+    half_width_m: Option<f64>,
     map: Option<Map>,
     work: Work,
 }
@@ -69,12 +73,13 @@ pub struct Unreached {
     pub nearest: Option<Nearest>,
 }
 
-/// The spot nearest to a goal, in a straight line, that the base can reach at some heading.
+/// The spot nearest to a goal that the base can reach at some heading: in a straight line, or by the
+/// way left from there ([`SpinAStar::nearest_by_way`]).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Nearest {
     /// The way there, the start twice when the base already stands on it.
     pub path: Vec<(f64, f64)>,
-    /// From its end to the goal, metres.
+    /// From its end to the goal in a straight line, metres.
     pub short_m: f64,
 }
 
@@ -118,6 +123,7 @@ struct Work {
     /// Per cell, the headings the base can reach there, and past [`HEADINGS`] bits those among
     /// them not looked at yet.
     reach: Vec<u32>,
+    way: Way,
     path: Vec<(f64, f64)>,
 }
 
@@ -142,6 +148,7 @@ impl SpinAStar {
             opts,
             limits,
             run_on_m: 0.0,
+            half_width_m: None,
             map: None,
             work: Work::default(),
         }
@@ -154,6 +161,15 @@ impl SpinAStar {
     pub fn guarded_by(mut self, guard: &GuardParams, follow: &FollowParams) -> Self {
         let v = follow.v_min;
         self.run_on_m = v * (v / self.limits.a_lin + guard.extra_horizon_s + guard.sample_s);
+        self
+    }
+
+    /// Take for nearest the spot with the shortest way left to the goal, not the shortest line: the
+    /// way for a disc of `half_width_m`, over floor seen or not, round what is occupied. With the
+    /// body's own half width, no padding, the base ends at the door it cannot plan through and not
+    /// at the wall beside the goal. Where no spot has such a way, it is the straight line again.
+    pub fn nearest_by_way(mut self, half_width_m: f64) -> Self {
+        self.half_width_m = Some(half_width_m);
         self
     }
 
@@ -253,6 +269,10 @@ impl SpinAStar {
                 .ok_or_else(|| none(PlanError::NoPath));
         }
         let tol = self.opts.goal_tolerance_m;
+        let by_way = self
+            .half_width_m
+            .and_then(|r| run.nearest_by_way(r))
+            .unwrap_or(nearest);
         let error = if cost.cell_of(to.0, to.1).is_none() {
             PlanError::GoalOffGrid
         } else if snap_goal(cost, to.0, to.1, tol).is_none() {
@@ -265,7 +285,7 @@ impl SpinAStar {
         };
         Err(Unreached {
             error,
-            nearest: run.way_to(nearest, false).map(|path| {
+            nearest: run.way_to(by_way, false).map(|path| {
                 let end = *path.last().expect("a path has a point");
                 Nearest {
                     path,
@@ -599,6 +619,30 @@ impl Run<'_> {
             }
         }
         (nearest, goal)
+    }
+
+    /// Of the spots [`Run::reachable`] found, the one with the shortest way left to the goal for a
+    /// disc of `half_width_m`; `None` when no way leads there from any.
+    fn nearest_by_way(&mut self, half_width_m: f64) -> Option<Spot> {
+        let cost = &self.cells.cost;
+        let goal = (self.goal.x_m, self.goal.y_m);
+        self.work.way.flood(cost, goal, half_width_m);
+        let at = (self.start.x_m, self.start.y_m);
+        let (sx, sy) = cost.cell_of(at.0, at.1)?;
+        let start = (sy * cost.width + sx, None);
+        let joins = self.work.joins.iter().map(|j| (j.cell, Some(j.cell)));
+        let reach = self.work.reach.iter().enumerate();
+        let reached = reach.filter(|(_, r)| **r != 0).map(|(i, _)| (i, Some(i)));
+        let left = |(i, cell)| Some((self.work.way.from(i)?, i, cell));
+        let (_, i, cell) = std::iter::once(start)
+            .chain(joins)
+            .chain(reached)
+            .filter_map(left)
+            .min_by(|a, b| a.0.total_cmp(&b.0))?;
+        Some(Spot {
+            off_m: self.off_goal(self.cells.center(i)),
+            cell,
+        })
     }
 
     /// Note heading `k` at cell `i` as reached, if the box may hold it there.

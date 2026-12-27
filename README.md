@@ -178,5 +178,5 @@ just media      # re-render docs/media from the simulator
 
 ## Status
 
-Version 0.2: the API is still moving; breaking changes bump the minor version.
+Version 0.x: the API is still moving; breaking changes bump the minor version.
 License: [Apache-2.0](LICENSE). Inspired by Nav2, with none of its code ([NOTICE](NOTICE)).
