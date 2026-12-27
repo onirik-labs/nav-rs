@@ -4,7 +4,7 @@
 //!
 //! A navigation stack as plain functions and small state machines, with no middleware and no
 //! I/O: grid -> [`costmap`] -> [`planner`] -> [`controller`] ([`follow`],
-//! [`follow_legs`] or [`mppi`]) -> [`guard`]
+//! [`follow_legs`], [`follow_curve`] or [`mppi`]) -> [`guard`]
 //! -> [`mux`] -> base. The caller owns timing and transport; everything that can be wrong about
 //! WHERE the robot goes is here and unit-tested.
 //!
@@ -34,6 +34,7 @@ pub mod costmap;
 pub mod denoise;
 pub mod explore;
 pub mod follow;
+pub mod follow_curve;
 pub mod follow_legs;
 pub mod footprint;
 pub mod gap;

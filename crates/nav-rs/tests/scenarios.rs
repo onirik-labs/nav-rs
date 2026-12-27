@@ -347,6 +347,7 @@ fn run_painted(
         let input = ControlInput {
             pose: q,
             path: &path,
+            legs: &[],
             goal_yaw: scene.goal.2,
             crop: Some(&crop),
             movers: &[],
@@ -631,6 +632,7 @@ fn both_open_with_a_turn_beside_a_cell_off_its_arc() {
             &ControlInput {
                 pose: s.start,
                 path: &path,
+                legs: &[],
                 goal_yaw: s.goal.2,
                 crop: Some(&crop),
                 movers: &[],
@@ -806,6 +808,7 @@ fn run_swapped(
         let input = ControlInput {
             pose: q,
             path: &path,
+            legs: &[],
             goal_yaw: if swapped { goal.2 } else { 0.0 },
             crop: Some(&crop),
             movers: &[],

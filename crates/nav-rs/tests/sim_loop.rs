@@ -8,11 +8,15 @@ use std::time::Duration;
 use nav_rs::controller::{ControlInput, Controller, ControllerSpec};
 use nav_rs::costmap::{CostParams, UnknownPolicy, costmap};
 use nav_rs::follow::{Base, DiffDriveBase, DiffTwist, FollowParams, Limits};
+use nav_rs::follow_curve::{CurveFollowParams, CurveFollower};
 use nav_rs::follow_legs::LegFollower;
 use nav_rs::footprint::{Footprint, REFERENCE_BOX, REFERENCE_BOX_M};
 use nav_rs::guard::{Aimed, GuardParams, StopReason, Verdict, guard_aimed};
 use nav_rs::mppi::MppiParams;
-use nav_rs::planner::{PlanOpts, Planner, SpinAStar, TurningAStar, plan_valid};
+use nav_rs::planner::{
+    Gear, Leg, PlanOpts, Planner, SpinAStar, TurningAStar, legs_clear, legs_of, path_of,
+    plan_valid, round_corners,
+};
 use nav_rs::sim::{Noise, Sim, SimParams, room};
 use nav_rs::state::NavState;
 use nav_rs::{Grid, Pose2, wrap};
@@ -99,11 +103,14 @@ fn drives_to_the_goal(controller: ControllerSpec, who: &str) {
         "{who}: {q:?}"
     );
     match controller {
-        ControllerSpec::Rpp(_) | ControllerSpec::Legs(_) => assert_eq!(solves, 0),
+        ControllerSpec::Rpp(_) | ControllerSpec::Legs(_) | ControllerSpec::Curves { .. } => {
+            assert_eq!(solves, 0);
+        }
         ControllerSpec::Mppi { .. } => {
             assert!(solves > 0, "MPPI never solved");
             assert_eq!(cut, 0, "an unbudgeted solve scores every rollout");
         }
+        other => panic!("{who}: say what {other:?} solves"),
     }
 }
 
@@ -221,11 +228,31 @@ fn drive_legs(
     start: Pose2,
     goal_yaw: f64,
 ) -> Drive {
+    drive_by(
+        LegFollower::new(follow()),
+        body,
+        c,
+        path,
+        &[],
+        start,
+        goal_yaw,
+    )
+}
+
+/// `path`, or the `way` it is as legs, driven by `legs` through the box guard on `c` from `start`.
+fn drive_by(
+    mut legs: impl Controller,
+    body: &Body,
+    c: &Grid<u8>,
+    path: &[(f64, f64)],
+    way: &[Leg],
+    start: Pose2,
+    goal_yaw: f64,
+) -> Drive {
     let base = DiffDriveBase {
         limits: body.limits,
     };
     let (gp, fp, dt) = (body.guard(), body.footprint, body.dt);
-    let mut legs = LegFollower::new(follow());
     legs.new_path();
     let mut d = Drive {
         end: start,
@@ -241,6 +268,7 @@ fn drive_legs(
         let input = ControlInput {
             pose: d.end,
             path,
+            legs: way,
             goal_yaw,
             crop: Some(c),
             movers: &[],
@@ -347,6 +375,111 @@ fn drives_spin_plans(body: &Body, seed: u64) {
     assert!(4 * on_legs > moved, "{on_legs} of {moved} ticks on a leg");
 }
 
+fn curves() -> ControllerSpec {
+    ControllerSpec::Curves {
+        follow: follow(),
+        curve: CurveFollowParams::default(),
+    }
+}
+
+/// The same rooms with the corners rounded where there is room: the guard stops none of it either,
+/// nothing is touched, and most corners are driven round.
+#[test]
+fn the_guard_never_stops_a_spin_plan_driven_on_curves() {
+    std::thread::scope(|s| {
+        for seed in 17..21 {
+            for body in [LONG_BODY, SLOW_BODY] {
+                s.spawn(move || drives_spin_plans_on_curves(&body, seed));
+            }
+        }
+    });
+}
+
+fn drives_spin_plans_on_curves(body: &Body, seed: u64) {
+    let mut rnd = Noise::new(seed);
+    let mut p = body.planner();
+    let (mut driven, mut arcs, mut spins, mut turns) = (0, 0, 0, 0);
+    for _ in 0..6 {
+        let mut draw = |lo: f64, hi: f64| lo + (hi - lo) * rnd.uniform();
+        let mut walls = vec![(-3.0, 0.0, -0.5, 0.05), (0.4, 0.0, 3.0, 0.05)];
+        for _ in 0..7 {
+            let (x, y) = (draw(-3.0, 3.0), draw(-3.0, 3.0));
+            walls.push((x, y, x + draw(0.05, 0.5), y + draw(0.05, 0.5)));
+        }
+        let c = body.cost(&walls);
+        for _ in 0..8 {
+            let start = pose(draw(-2.8, 2.8), draw(-2.8, 2.8), draw(-180.0, 180.0));
+            let goal = pose(draw(-2.8, 2.8), draw(-2.8, 2.8), draw(-180.0, 180.0));
+            let fp = body.footprint;
+            if fp
+                .first_hit(&c, start.x_m, start.y_m, start.theta_rad)
+                .is_some()
+            {
+                continue;
+            }
+            let Ok(path) = p.plan(&c, start, goal) else {
+                continue;
+            };
+            let yaw = goal.theta_rad;
+            let legs = legs_of(&path, start.theta_rad, yaw);
+            assert!(legs_clear(&legs, &c, None, &fp), "{legs:?}");
+            let way = round_corners(&legs, &c, None, &fp);
+            let end = way.last().map_or(start, Leg::to);
+            let by = CurveFollower::new(follow(), CurveFollowParams::default());
+            let d = drive_by(by, body, &c, &path, &way, start, yaw);
+            let who = format!("{d:?} from {start:?} along {way:?}");
+            assert!(d.done, "never arrived: {who}");
+            assert_eq!((d.stops, d.contacts), (0, 0), "{who}");
+            let off = (d.end.x_m - end.x_m).hypot(d.end.y_m - end.y_m);
+            assert!(off <= follow().xy_tol_m + 1e-9, "{who}");
+            assert!(
+                wrap(d.end.theta_rad - yaw).abs() <= follow().yaw_tol_rad + 1e-9,
+                "{who}"
+            );
+            driven += 1;
+            arcs += way.iter().filter(|l| l.curvature != 0.0).count();
+            spins += d.spins;
+            turns += legs.iter().filter(|l| l.gear == Gear::Turn).count();
+        }
+    }
+    eprintln!("{driven} driven: {arcs} of {turns} turns as bends, {spins} on the spot");
+    assert!(driven > 15 && arcs > driven / 2 && spins < turns);
+}
+
+/// A wall dropped across a bend, or behind a base that goes back: nothing but the guard knows, and
+/// it stops the base short of it.
+#[test]
+fn the_guard_stops_curves_when_the_path_is_blocked() {
+    let body = LONG_BODY;
+    let bend = Leg::ahead(pose(-0.9, 0.0, 0.0), 1.2, 1.0 / 0.6);
+    let back = Leg::back(pose(1.0, 0.0, 0.0), 2.0, 0.0);
+    for (legs, wall) in [
+        (
+            [bend, Leg::ahead(bend.to(), 1.0, 0.0)],
+            (-2.0, 1.0, 2.0, 1.05),
+        ),
+        (
+            [back, Leg::back(back.to(), 1.0, 0.0)],
+            (-0.6, -2.0, -0.55, 2.0),
+        ),
+    ] {
+        let c = body.cost(&[wall]);
+        assert!(!legs_clear(&legs, &c, None, &body.footprint));
+        // It hears of the wall by the guard's stops alone.
+        let curve = CurveFollowParams {
+            room: None,
+            ..CurveFollowParams::default()
+        };
+        let by = CurveFollower::new(follow(), curve);
+        let path = path_of(&legs, 0.005);
+        let d = drive_by(by, &body, &c, &path, &legs, legs[0].from, f64::NAN);
+        assert!(!d.done && d.stops > 100 && d.contacts == 0, "{d:?}");
+        let q = d.end;
+        let away = (q.x_m - legs[0].from.x_m).hypot(q.y_m - legs[0].from.y_m);
+        assert!(away > 0.3, "{q:?}");
+    }
+}
+
 /// Up to a wall, as near as the planner lets a goal be: it leaves the guard its room at the end
 /// too, however far ahead that one looks.
 #[test]
@@ -366,6 +499,17 @@ fn the_guard_lets_a_leg_end_as_near_to_a_wall_as_it_is_planned() {
             };
             let d = drive_legs(&body, &c, &path, start, f64::NAN);
             assert!(d.done && d.stops == 0, "{mm} mm: {d:?} along {path:?}");
+            // By what is past the end alone, not by the room about the base.
+            let curve = CurveFollowParams {
+                room: None,
+                ..CurveFollowParams::default()
+            };
+            let (by, way) = (
+                CurveFollower::new(follow(), curve),
+                legs_of(&path, start.theta_rad, f64::NAN),
+            );
+            let d = drive_by(by, &body, &c, &path, &way, start, f64::NAN);
+            assert!(d.done && d.stops == 0, "{mm} mm on curves: {d:?}");
             driven += 1;
         }
         assert!(driven > 60, "{driven}");
@@ -404,6 +548,7 @@ fn the_guard_stops_every_controller_at_a_wall_across_the_path() {
         (ControllerSpec::Rpp(follow()), "rpp"),
         (unbudgeted_mppi(), "mppi"),
         (ControllerSpec::Legs(follow()), "legs"),
+        (curves(), "curves"),
     ] {
         let start = pose(-1.8, 0.0, 0.0);
         let mut sim =

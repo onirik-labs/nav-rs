@@ -81,7 +81,7 @@ sentinel. These numbers are frozen: map writers encode cells with them.
 | `costmap` | `i8` log-odds to `u8` costs, inflated by the footprint; `UnknownPolicy` is `Traverse` or `Forbid` |
 | `footprint` | the base's outline and the checks against it |
 | `planner` | A* on the costmap (`plan`, `plan_turning`, `plan_with_zones`), over cells and headings (`SpinAStar`), through a tight gap (`Through`), the `Planner` trait, path checks |
-| `follow`, `follow_legs`, `mppi`, `controller` | regulated pure pursuit, straight legs with turns on the spot, MPPI, and the `Controller` trait the loop holds |
+| `follow`, `follow_legs`, `follow_curve`, `mppi`, `controller` | regulated pure pursuit, straight legs with turns on the spot, legs on arcs and in reverse, MPPI, and the `Controller` trait the loop holds |
 | `gap` | steering by the points seen now through a gap with centimetres to spare, and the turn rate the base adds by itself |
 | `guard` | sweeps the outline along a command to a stop: admit, slow, limit to a speed zone, or stop |
 | `mux` | one owner of the base: estop, then a fresh operator stick, then autonomy |
@@ -118,9 +118,13 @@ sentinel. These numbers are frozen: map writers encode cells with them.
 - **Legs** (`follow_legs::LegFollower`) drives each leg of the path straight and turns on the spot
   at its corners, where the path was checked for it: for `SpinAStar`'s paths. It goes round a
   corner without a stop only with nothing near it.
+- **Curves** (`follow_curve::CurveFollower`) drives a way given as legs (`planner::Leg`): straight
+  or on an arc, forwards or back, with a stop only where the base turns on the spot or changes
+  gear. It goes as fast as the room round the outline allows. `planner::legs_of` and
+  `planner::round_corners` make such legs of a `SpinAStar` path.
 
 All sit behind the guard: none can send a twist the guard has not judged. In `Sim`, choose with
-`SimParams::controller` (`ControllerSpec::Rpp`, `ControllerSpec::Mppi` or `ControllerSpec::Legs`).
+`SimParams::controller` (`ControllerSpec::Rpp`, `Mppi`, `Legs` or `Curves`).
 
 ## What the guard checks
 

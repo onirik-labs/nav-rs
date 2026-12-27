@@ -119,6 +119,7 @@ fn run(max_ticks: u64) -> Report {
         let input = ControlInput {
             pose: q,
             path: &path,
+            legs: &[],
             goal_yaw: goal.theta_rad,
             crop: Some(&crop),
             movers: &[],

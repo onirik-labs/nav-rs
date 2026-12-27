@@ -313,6 +313,7 @@ impl Controller {
         let input = ControlInput {
             pose: pose2("pose", pose)?,
             path: &path,
+            legs: &[],
             goal_yaw,
             crop,
             movers: &movers,

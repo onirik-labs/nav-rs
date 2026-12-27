@@ -127,6 +127,7 @@ fn run(max_ticks: usize) -> Report {
         let input = ControlInput {
             pose: sim.pose(),
             path: &path,
+            legs: &[],
             goal_yaw: goal.theta_rad,
             crop: Some(sim.crop()),
             movers: &[],

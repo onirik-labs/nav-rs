@@ -19,7 +19,7 @@ const ROUND_DT_S: f64 = 0.1;
 const ROUND_MAX_S: f64 = 20.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Doing {
+pub(crate) enum Doing {
     /// A new path: nothing looked at yet.
     Begin,
     /// Stopping, then turning on the spot onto `to`. `left` is what is left of the turn, signed,
@@ -41,17 +41,17 @@ enum Doing {
 #[derive(Clone, Debug)]
 pub struct LegFollower {
     pub params: FollowParams,
-    doing: Doing,
+    pub(crate) doing: Doing,
     /// The path's point the leg in hand ends on...
     next: usize,
     /// ...and where it starts: the point before, or where a base pushed off the leg set out again.
     from: (f64, f64),
     /// Drives round the corners with room.
     corner: Follower,
-    prev: DiffTwist,
+    pub(crate) prev: DiffTwist,
     /// After a stop that was not this controller's: how fast the base may still roll.
-    rolls_mps: f64,
-    turn_to: Option<f64>,
+    pub(crate) rolls_mps: f64,
+    pub(crate) turn_to: Option<f64>,
 }
 
 impl LegFollower {
@@ -148,7 +148,7 @@ impl LegFollower {
     }
 
     /// At the end of the path: the turn onto the goal's heading, if there is one to make.
-    fn finish(&mut self, pose: Pose2, goal_yaw: f64) {
+    pub(crate) fn finish(&mut self, pose: Pose2, goal_yaw: f64) {
         let off = wrap(goal_yaw - pose.theta_rad).abs();
         // A NaN heading compares false: any will do.
         self.doing = if off >= self.params.yaw_tol_rad {
@@ -260,7 +260,7 @@ impl LegFollower {
     }
 
     /// Stop, then turn on the spot onto `to`.
-    fn turn(
+    pub(crate) fn turn(
         &mut self,
         input: &ControlInput,
         limits: &Limits,
@@ -304,7 +304,9 @@ impl LegFollower {
             left: Some(left),
             last,
         };
+        // The floor of the rate is no reason to go past the limit.
         let w = self.params.turn_rate(left, limits.w_max);
+        let w = w.clamp(-limits.w_max, limits.w_max);
         (DiffTwist { v: 0.0, w }, left)
     }
 
@@ -379,6 +381,10 @@ impl Controller for LegFollower {
     }
 
     fn step<B: Base>(&mut self, base: &B, input: &ControlInput) -> ControlStep {
+        if !finite(input.pose) {
+            self.note_stopped();
+            return ControlStep::default();
+        }
         let limits = base.limits();
         let d = (limits.a_lin * input.dt, limits.a_ang * input.dt);
         let (want, left) = self.aimed(input, &limits);
@@ -396,7 +402,18 @@ impl Controller for LegFollower {
     }
 }
 
-fn dist(a: (f64, f64), b: (f64, f64)) -> f64 {
+/// Whether `pose` says where the base is. To one that does not every comparison is false, and the
+/// leg in hand would count as driven.
+pub(crate) fn finite(pose: Pose2) -> bool {
+    let Pose2 {
+        x_m,
+        y_m,
+        theta_rad,
+    } = pose;
+    [x_m, y_m, theta_rad].into_iter().all(f64::is_finite)
+}
+
+pub(crate) fn dist(a: (f64, f64), b: (f64, f64)) -> f64 {
     (b.0 - a.0).hypot(b.1 - a.1)
 }
 
@@ -461,6 +478,7 @@ mod tests {
         let input = ControlInput {
             pose: at,
             path,
+            legs: &[],
             goal_yaw: f64::NAN,
             crop: Some(crop),
             movers: &[],
@@ -493,6 +511,34 @@ mod tests {
         legs.note_stopped();
         let (cmd, _) = sets_off(&mut legs, &c, at, &path);
         assert!(cmd.v == 0.0 && cmd.w < 0.0, "{cmd:?}");
+    }
+
+    /// A pose that is not finite says nothing of the way driven: the base rests for that tick, and
+    /// neither the leg nor the path ends.
+    #[test]
+    fn a_pose_that_is_not_finite_ends_no_leg() {
+        let (c, path) = (floor(&[]), [(0.0, 0.0), (1.0, 0.0)]);
+        let mut legs = LegFollower::new(FollowParams::default());
+        let mut step = |at: Pose2| {
+            let input = ControlInput {
+                pose: at,
+                path: &path,
+                legs: &[],
+                goal_yaw: f64::NAN,
+                crop: Some(&c),
+                movers: &[],
+                dt: 0.05,
+                footprint: REFERENCE_BOX,
+            };
+            (legs.step(&BASE, &input).cmd, legs.done())
+        };
+        let (cmd, _) = step(pose(0.0, 0.0, 0.0));
+        assert!(cmd.v > 0.0);
+        for lost in [pose(f64::NAN, 0.0, 0.0), pose(0.0, 0.0, f64::INFINITY)] {
+            assert_eq!(step(lost), (DiffTwist::ZERO, false));
+        }
+        let (cmd, _) = step(pose(0.0, 0.0, 0.0));
+        assert!(cmd.v > 0.0);
     }
 
     /// Off its leg's heading by more than 3 deg the base turns on the spot again; by less it
@@ -535,6 +581,7 @@ mod tests {
                 let input = ControlInput {
                     pose: at,
                     path: &path,
+                    legs: &[],
                     goal_yaw: f64::NAN,
                     crop: Some(&c),
                     movers: &[],
@@ -593,6 +640,7 @@ mod tests {
                     let input = ControlInput {
                         pose: at,
                         path: &path,
+                        legs: &[],
                         goal_yaw: f64::NAN,
                         crop: Some(&c),
                         movers: &[],
@@ -637,6 +685,7 @@ mod tests {
         let input = |path| ControlInput {
             pose: pose(0.0, 0.0, 0.0),
             path,
+            legs: &[],
             goal_yaw: f64::NAN,
             crop: Some(&c),
             movers: &[],

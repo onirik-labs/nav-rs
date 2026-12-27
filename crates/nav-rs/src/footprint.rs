@@ -5,8 +5,8 @@
 #[cfg(test)]
 use std::f64::consts::FRAC_1_SQRT_2;
 
-use crate::Grid;
-use crate::costmap::LETHAL;
+use crate::costmap::{LETHAL, centre_blocked};
+use crate::{Grid, Pose2};
 
 /// What a footprint check found in the way: the occupied cell's centre.
 pub type Hit = (f64, f64);
@@ -430,6 +430,50 @@ impl Footprint {
             }
         }
         None
+    }
+
+    /// The room round the outline at `at`: to the nearest cell of `cost` that is occupied or was
+    /// never seen, `most_m` when there is none nearer, 0 with one under it.
+    pub(crate) fn room(&self, cost: &Grid<u8>, at: Pose2, most_m: f64) -> f64 {
+        let (s, c) = at.theta_rad.sin_cos();
+        let r = self.circumscribed_m() + most_m;
+        let span = |v: f64, origin: f64, n: usize| {
+            let cell = |v: f64| ((v - origin) / cost.res).floor().clamp(0.0, n as f64) as usize;
+            cell(v - r)..(cell(v + r) + 1).min(n)
+        };
+        let mut room = most_m;
+        for iy in span(at.y_m, cost.origin_y, cost.height) {
+            for ix in span(at.x_m, cost.origin_x, cost.width) {
+                if !centre_blocked(cost.at(ix, iy)) {
+                    continue;
+                }
+                let (px, py) = cost.center(ix, iy);
+                let (dx, dy) = (px - at.x_m, py - at.y_m);
+                room = room.min(self.off_local(c * dx + s * dy, -s * dx + c * dy));
+            }
+        }
+        room
+    }
+
+    /// How far outside the outline a base-frame point is, 0 inside. Off a corner between two cuts it is
+    /// farther than this says.
+    fn off_local(&self, x: f64, y: f64) -> f64 {
+        match *self {
+            Footprint::Circle { radius_m } => (x.hypot(y) - radius_m).max(0.0),
+            Footprint::Rect {
+                x_min_m,
+                x_max_m,
+                y_min_m,
+                y_max_m,
+            } => (x_min_m - x)
+                .max(x - x_max_m)
+                .max(0.0)
+                .hypot((y_min_m - y).max(y - y_max_m).max(0.0)),
+            Footprint::Hull(hull) => {
+                let past = hull.past_cuts(x, y.abs());
+                self.boxed().off_local(x, y).max(past)
+            }
+        }
     }
 
     /// Every [`LETHAL`] cell whose centre is inside the outline at `(x, y, theta)`, as `(index into
@@ -989,6 +1033,7 @@ mod tests {
                 assert_eq!(hull.contains_local(x, y), d >= 0.0, "({x}, {y})");
                 assert_eq!(hull.grown(0.03).contains_local(x, y), d >= -0.03);
                 assert!((hull.depth_local(x, y).unwrap_or(d) - d).abs() < 1e-3);
+                assert!(hull.off_local(x, y) >= (-d).max(0.0) - 1e-3);
                 held += usize::from(d >= 0.0);
                 cut += usize::from(d < 0.0 && hull.boxed().contains_local(x, y));
             }
