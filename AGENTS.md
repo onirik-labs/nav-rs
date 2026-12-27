@@ -2,7 +2,7 @@
 
 nav-rs: a navigation stack in plain Rust (costmap, A*, RPP, MPPI, guard, state machine,
 navigator, goal checks, places and missions, speed zones, mapping, scan localisation, mux,
-simulator), with Python bindings and an MCP server. Version 0.2.x; the API is still moving.
+simulator), with Python bindings and an MCP server. Version 0.x; the API is still moving.
 
 ## Layout
 
