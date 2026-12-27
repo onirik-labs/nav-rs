@@ -86,6 +86,7 @@ fn main() {
                     let input = |crop| ControlInput {
                         pose,
                         path: &path,
+                        legs: &[],
                         goal_yaw: 0.0,
                         crop: Some(crop),
                         movers: &[],

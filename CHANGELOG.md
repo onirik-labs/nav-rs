@@ -10,7 +10,10 @@ The three crates share one version; `nav-rs` is the one published to crates.io.
 
 ### Breaking
 
-- `footprint::Footprint` has a new variant, `Hull`, and is now `#[non_exhaustive]`: a `match` on it
+- `controller::ControlInput` has a new field, `legs`: a literal that names every field needs it
+  (`legs: &[]`). Empty, everything is driven by the path as before.
+- `controller::ControllerSpec` and `controller::LocalController` have a new variant, `Curves`, and
+  `footprint::Footprint` has one, `Hull`. All three are now `#[non_exhaustive]`: a `match` on them
   outside the crate needs a wildcard arm, and the next variant breaks nothing.
 
 ### Changed
@@ -29,6 +32,19 @@ The three crates share one version; `nav-rs` is the one published to crates.io.
   `gap` and MPPI take the box round it.
 - `footprint::Footprint::grown`, an outline with some length more on every side (its padding), and
   `Footprint::bounds`, the box round it.
+- `planner::Leg` and `planner::Gear`: a way as legs, straight or on an arc, forwards or back, or
+  turned on the spot. `planner::legs_of` makes them of a path, `planner::round_corners` drives its corners
+  on the largest arc of 0.6, 0.4 or 0.25 m that the whole outline has room for, `planner::path_of`
+  gives their points, and `planner::legs_clear` and `planner::legs_blocked` check them facing as
+  they say, so a base that goes back is judged by its tail. Given the points seen now
+  (`footprint::Points`), all three judge a cell that holds any at them, as the guard does.
+- `follow_curve::CurveFollower` and `ControllerSpec::Curves`: a controller that drives legs
+  without a stop where they join smoothly. `CurveFollowParams` caps the speed going back and
+  takes the distance between the wheels, for a drive limited by its faster wheel, and a
+  `RoomSpeed`: the top speed where there is room round the outline, less where it is narrow,
+  slowed down to ahead of the narrow part.
+- `Controller::follows_legs` and `Controller::legs_ahead`, both with a default: whether a controller
+  drives the legs, and what of them is still ahead of the base.
 
 ## [0.3.0] - 2026-12-25
 

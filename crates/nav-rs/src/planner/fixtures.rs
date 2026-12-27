@@ -2,9 +2,9 @@
 //! zones. Test-only.
 
 use crate::Grid;
-use crate::costmap::CostParams;
+use crate::costmap::{CostParams, costmap};
 use crate::follow::FollowParams;
-use crate::footprint::Footprint;
+use crate::footprint::{Footprint, Points};
 use crate::test_support::OCC;
 
 use super::{PlanOpts, Turns};
@@ -111,4 +111,37 @@ pub(super) fn zones(polygons: Vec<Vec<[f64; 2]>>) -> crate::zones::ZoneLayer {
 /// A 1 m square at x 3..4, y 1.5..2.5.
 pub(super) fn square() -> Vec<[f64; 2]> {
     vec![[3.0, 1.5], [4.0, 1.5], [4.0, 2.5], [3.0, 2.5]]
+}
+
+/// Longer behind its turn centre than ahead of it, and 7 cm slimmer than the door of
+/// [`tight_door`].
+pub(crate) const TIGHT: Footprint = Footprint::Rect {
+    x_min_m: -0.53,
+    x_max_m: 0.25,
+    y_min_m: -0.33,
+    y_max_m: 0.33,
+};
+
+/// A wall 0.1 m thick across the way at x 0.6, seen every 5 mm, with a door from y -0.365 to
+/// 0.365, and `more` seen beside it. Cells at the jambs have their centre up to 2 cm inside the
+/// door, so that 2.5 cm off its middle [`TIGHT`] passes by the points alone.
+pub(crate) fn tight_door(more: &[(f64, f64)]) -> (Grid<u8>, Points) {
+    let mut seen = more.to_vec();
+    for side in [-1.0, 1.0] {
+        for k in 0..200 {
+            let y = side * (0.365 + 0.005 * f64::from(k));
+            seen.extend([(0.6, y), (0.7, y)]);
+        }
+        seen.extend((0..=20).map(|k| (0.6 + 0.005 * f64::from(k), side * 0.365)));
+    }
+    let mut g = Grid::new(-2.0, -2.03, 0.05, 80, 80, -10i8);
+    for &(x, y) in &seen {
+        let (ix, iy) = g.cell_of(x, y).expect("on the grid");
+        g.data[iy * 80 + ix] = 54;
+    }
+    let cost = CostParams {
+        footprint: TIGHT,
+        ..CostParams::default()
+    };
+    (costmap(&g, &cost), Points::new(&g, seen))
 }

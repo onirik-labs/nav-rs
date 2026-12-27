@@ -6,8 +6,8 @@ description: Use when adding a local controller (path follower, learned or class
 # Add a controller
 
 Trait (`crates/nav-rs/src/controller.rs`): `new_path`, `note_stopped`, `done`, `remaining(pose, path)`,
-`step(base, &ControlInput) -> ControlStep`, optional `turning_to` and `prepare`. `ControlInput`
-has the pose, path, crop costmap, movers, `dt` and footprint. Reference implementations: `Follower` (RPP), `MppiFollower` and `LegFollower`; `crates/nav-rs/examples/custom_controller.rs` is a minimal one of your own, guarded on every tick.
+`step(base, &ControlInput) -> ControlStep`, optional `turning_to`, `prepare`, `follows_legs` and `legs_ahead`. `ControlInput`
+has the pose, path (as legs too, for one whose `follows_legs` says so), crop costmap, movers, `dt` and footprint. Reference implementations: `Follower` (RPP), `MppiFollower`, `LegFollower` and `CurveFollower`; `crates/nav-rs/examples/custom_controller.rs` is a minimal one of your own, guarded on every tick.
 
 Rules:
 - The twist you return is a proposal. The guard may stop it; the caller then calls `note_stopped`, so do not integrate state on the assumption it ran.

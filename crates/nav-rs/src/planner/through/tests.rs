@@ -153,6 +153,7 @@ impl World {
                 &ControlInput {
                     pose: at,
                     path,
+                    legs: &[],
                     goal_yaw: f64::NAN,
                     crop: Some(cost),
                     movers: &[],

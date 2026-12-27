@@ -1,11 +1,14 @@
 //! The local controller behind one trait: regulated pure pursuit ([`Follower`]), MPPI
-//! ([`MppiFollower`]) or straight legs with turns on the spot ([`LegFollower`]), chosen once from config as a [`ControllerSpec`] and held as a
+//! ([`MppiFollower`]), straight legs with turns on the spot ([`LegFollower`]) or legs that may be
+//! arcs and may go back ([`CurveFollower`]), chosen once from config as a [`ControllerSpec`] and held as a
 //! [`LocalController`], an enum, so the per-tick call is a match and never a `dyn`.
 
 use crate::follow::{Base, DiffTwist, FollowParams, Follower};
+use crate::follow_curve::{CurveFollowParams, CurveFollower};
 use crate::follow_legs::LegFollower;
 use crate::footprint::Footprint;
 use crate::mppi::{MppiFollower, MppiParams};
+use crate::planner::Leg;
 use crate::{Grid, Pose2};
 
 /// A person the controller should not cut off: a disc of radius `r` at `(x, y)` now, moving at
@@ -24,6 +27,9 @@ pub struct Mover {
 pub struct ControlInput<'a> {
     pub pose: Pose2,
     pub path: &'a [(f64, f64)],
+    /// The path as legs, for a controller that [`Controller::follows_legs`]. Empty: the path says
+    /// it all.
+    pub legs: &'a [Leg],
     /// The heading to turn onto at the path's end.
     pub goal_yaw: f64,
     /// The cost crop around the robot, `None` when there is none.
@@ -72,6 +78,16 @@ pub trait Controller {
     /// the navigator parks such a controller on a confirmed block instead of driving it on.
     fn avoids(&self) -> bool {
         false
+    }
+    /// Whether the controller drives [`ControlInput::legs`] where there are any. `false` by
+    /// default: it drives the path, and that is what a path check must judge.
+    fn follows_legs(&self) -> bool {
+        false
+    }
+    /// Of the `legs` followed, what is still ahead of the base: [`Controller::remaining`] for a
+    /// controller that follows them. All of them by default.
+    fn legs_ahead(&self, _pose: Pose2, legs: &[Leg]) -> Vec<Leg> {
+        legs.to_vec()
     }
 }
 
@@ -122,6 +138,7 @@ impl Controller for Follower {
 /// Which controller to build, and its knobs.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[non_exhaustive]
 pub enum ControllerSpec {
     Rpp(FollowParams),
     /// MPPI keeps an RPP follower for the final turn and the fallback, with `follow`.
@@ -132,14 +149,22 @@ pub enum ControllerSpec {
     /// Straight legs with turns on the spot, for a path whose corners are where the base turns
     /// ([`SpinAStar`](crate::planner::SpinAStar)'s).
     Legs(FollowParams),
+    /// Legs, straight or on an arc, forwards or back ([`ControlInput::legs`]); given a path alone
+    /// it drives as `Legs` does.
+    Curves {
+        follow: FollowParams,
+        curve: CurveFollowParams,
+    },
 }
 
 /// The controller nav holds. What dwarfs the follower is boxed.
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub enum LocalController {
     Rpp(Follower),
     Mppi(Box<MppiFollower>),
     Legs(Box<LegFollower>),
+    Curves(Box<CurveFollower>),
 }
 
 impl LocalController {
@@ -150,15 +175,19 @@ impl LocalController {
                 Self::Mppi(Box::new(MppiFollower::new(mppi, follow)))
             }
             ControllerSpec::Legs(follow) => Self::Legs(Box::new(LegFollower::new(follow))),
+            ControllerSpec::Curves { follow, curve } => {
+                Self::Curves(Box::new(CurveFollower::new(follow, curve)))
+            }
         }
     }
 
-    /// The config spelling of the controller: `rpp`, `mppi` or `legs`.
+    /// The config spelling of the controller: `rpp`, `mppi`, `legs` or `curves`.
     pub fn name(&self) -> &'static str {
         match self {
             Self::Rpp(_) => "rpp",
             Self::Mppi(_) => "mppi",
             Self::Legs(_) => "legs",
+            Self::Curves(_) => "curves",
         }
     }
 }
@@ -169,6 +198,7 @@ impl Controller for LocalController {
             Self::Rpp(f) => f.new_path(),
             Self::Mppi(m) => m.new_path(),
             Self::Legs(l) => l.new_path(),
+            Self::Curves(c) => c.new_path(),
         }
     }
 
@@ -177,6 +207,7 @@ impl Controller for LocalController {
             Self::Rpp(f) => Controller::note_stopped(f),
             Self::Mppi(m) => m.note_stopped(),
             Self::Legs(l) => l.note_stopped(),
+            Self::Curves(c) => c.note_stopped(),
         }
     }
 
@@ -185,6 +216,7 @@ impl Controller for LocalController {
             Self::Rpp(f) => Controller::done(f),
             Self::Mppi(m) => m.done(),
             Self::Legs(l) => l.done(),
+            Self::Curves(c) => c.done(),
         }
     }
 
@@ -193,6 +225,7 @@ impl Controller for LocalController {
             Self::Rpp(f) => Controller::remaining(f, pose, path),
             Self::Mppi(m) => m.remaining(pose, path),
             Self::Legs(l) => l.remaining(pose, path),
+            Self::Curves(c) => c.remaining(pose, path),
         }
     }
 
@@ -201,6 +234,7 @@ impl Controller for LocalController {
             Self::Rpp(f) => f.turning_to(),
             Self::Mppi(m) => m.turning_to(),
             Self::Legs(l) => l.turning_to(),
+            Self::Curves(c) => c.turning_to(),
         }
     }
 
@@ -209,6 +243,7 @@ impl Controller for LocalController {
             Self::Rpp(f) => Controller::step(f, base, input),
             Self::Mppi(m) => m.step(base, input),
             Self::Legs(l) => l.step(base, input),
+            Self::Curves(c) => c.step(base, input),
         }
     }
 
@@ -223,6 +258,18 @@ impl Controller for LocalController {
             Self::Rpp(f) => Controller::avoids(f),
             Self::Mppi(m) => m.avoids(),
             Self::Legs(l) => l.avoids(),
+            Self::Curves(c) => c.avoids(),
+        }
+    }
+
+    fn follows_legs(&self) -> bool {
+        matches!(self, Self::Curves(_))
+    }
+
+    fn legs_ahead(&self, pose: Pose2, legs: &[Leg]) -> Vec<Leg> {
+        match self {
+            Self::Curves(c) => c.legs_ahead(pose, legs),
+            _ => legs.to_vec(),
         }
     }
 }
@@ -294,6 +341,7 @@ mod tests {
             let input = ControlInput {
                 pose,
                 path: &path,
+                legs: &[],
                 goal_yaw,
                 crop: Some(crop),
                 movers: &[],
@@ -321,6 +369,7 @@ mod tests {
             let input = ControlInput {
                 pose,
                 path: &path,
+                legs: &[],
                 goal_yaw,
                 crop: Some(&crop),
                 movers: &[],

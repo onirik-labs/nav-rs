@@ -970,6 +970,7 @@ impl<C: Controller> Navigator<C> {
         let input = ControlInput {
             pose: view.pose,
             path: &self.path,
+            legs: &[],
             goal_yaw: goal.theta_rad,
             crop: view.crop,
             movers: view.movers,

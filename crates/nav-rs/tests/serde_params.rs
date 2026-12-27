@@ -7,6 +7,7 @@ use nav_rs::controller::ControllerSpec;
 use nav_rs::costmap::CostParams;
 use nav_rs::explore::{Cone, ExplorerParams, Frontier, Frontiers};
 use nav_rs::follow::FollowParams;
+use nav_rs::follow_curve::{CurveFollowParams, RoomSpeed};
 use nav_rs::footprint::{Footprint, Hull, REFERENCE_BOX};
 use nav_rs::goals::{GoalCheck, MissionParams, OnFailure, Place, Places};
 use nav_rs::guard::GuardParams;
@@ -144,6 +145,16 @@ fn the_agentic_parameter_types_round_trip_and_refuse_unknown_keys() {
         far_m: 1.8,
         half_angle_rad: 0.7,
     });
+    round_trip(ControllerSpec::Curves {
+        follow: FollowParams::default(),
+        curve: CurveFollowParams {
+            track_m: Some(0.5),
+            room: None,
+            ..CurveFollowParams::default()
+        },
+    });
+    refuses_unknown::<CurveFollowParams>();
+    refuses_unknown::<RoomSpeed>();
     refuses_unknown::<NavigatorParams>();
     refuses_unknown::<GoalCheck>();
     refuses_unknown::<MissionParams>();

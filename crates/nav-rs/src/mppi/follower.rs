@@ -426,6 +426,7 @@ mod tests {
             let input = ControlInput {
                 pose,
                 path,
+                legs: &[],
                 goal_yaw,
                 crop,
                 movers: &[],
@@ -670,6 +671,7 @@ mod tests {
                 &ControlInput {
                     pose,
                     path: &path,
+                    legs: &[],
                     goal_yaw: 0.0,
                     crop: Some(&crop),
                     movers: &[],
@@ -704,6 +706,7 @@ mod tests {
                 &ControlInput {
                     pose: Pose2::default(),
                     path: &path,
+                    legs: &[],
                     goal_yaw: std::f64::consts::PI,
                     crop: Some(&crop),
                     movers: &[],
@@ -744,6 +747,7 @@ mod tests {
                 &ControlInput {
                     pose,
                     path: &path,
+                    legs: &[],
                     goal_yaw: std::f64::consts::FRAC_PI_2,
                     crop: Some(&crop),
                     movers: &[],
@@ -779,6 +783,7 @@ mod tests {
         let input = ControlInput {
             pose: Pose2::default(),
             path: &path,
+            legs: &[],
             goal_yaw: 0.0,
             crop: Some(&crop),
             movers: &[],
@@ -904,6 +909,7 @@ mod tests {
             let input = ControlInput {
                 pose,
                 path: &path,
+                legs: &[],
                 goal_yaw: 0.0,
                 crop: Some(&crop),
                 movers: &[m],
@@ -961,6 +967,7 @@ mod tests {
         let input = ControlInput {
             pose: Pose2::default(),
             path: &path,
+            legs: &[],
             goal_yaw: 0.0,
             crop: Some(&crop),
             movers: &person,
@@ -985,6 +992,7 @@ mod tests {
             let input = ControlInput {
                 pose,
                 path: &path,
+                legs: &[],
                 goal_yaw: 0.0,
                 crop: Some(&crop),
                 movers: &[],
@@ -1064,6 +1072,7 @@ mod tests {
                 let input = ControlInput {
                     pose,
                     path: &path,
+                    legs: &[],
                     goal_yaw: 0.0,
                     crop: Some(if n < 20 { &crop } else { &other }),
                     movers: &[],
@@ -1130,6 +1139,7 @@ mod tests {
             let input = ControlInput {
                 pose,
                 path: &path,
+                legs: &[],
                 goal_yaw: 0.0,
                 crop: Some(&crop),
                 movers: &[],
@@ -1223,6 +1233,7 @@ mod tests {
             let input = ControlInput {
                 pose,
                 path: &path,
+                legs: &[],
                 goal_yaw: 0.0,
                 crop: Some(&crop),
                 movers: &[],

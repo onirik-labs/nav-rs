@@ -36,6 +36,7 @@ use nav_rs::explore::{
     occupied_within as explore_occupied_within, unknown_m,
 };
 use nav_rs::follow::{Base, DiffDriveBase, DiffTwist, FollowParams, Follower, Limits, Phase};
+use nav_rs::follow_curve::{CurveFollowParams, CurveFollower, RoomSpeed};
 use nav_rs::follow_legs::LegFollower;
 use nav_rs::footprint::{
     Footprint, Hit, Hull, Points, Pressed, REFERENCE_BOX, REFERENCE_BOX_M, REFERENCE_PADDING_M,
@@ -73,9 +74,10 @@ use nav_rs::navigator::{
     Planned, Proposal, ResolveError, View, choice_from_name, choice_name, clear_around,
 };
 use nav_rs::planner::{
-    AStar, Nearest, PlanError, PlanOpts, Planner, Refused, SCAN_STEP_RAD, SpinAStar, Through,
-    Tight, TightWhy, TurningAStar, Turns, Unreached, ZonedAStar, first_blocked, path_length, plan,
-    plan_turning, plan_valid, plan_with_zones, simplify,
+    AStar, Gear, Leg as PlannedLeg, Nearest, PlanError, PlanOpts, Planner, Refused, SCAN_STEP_RAD,
+    SpinAStar, Through, Tight, TightWhy, TurningAStar, Turns, Unreached, ZonedAStar, first_blocked,
+    legs_blocked, legs_clear, legs_of, path_length, path_of, plan, plan_turning, plan_valid,
+    plan_with_zones, round_corners, simplify,
 };
 use nav_rs::sim::{
     FLOOR_LOGIT, Noise, RangeSensor, Rect, Sim, SimParams, Slip, Tick, WALL_LOGIT, room, room_where,

@@ -328,6 +328,7 @@ impl SimParams {
         match self.controller {
             ControllerSpec::Rpp(follow)
             | ControllerSpec::Mppi { follow, .. }
+            | ControllerSpec::Curves { follow, .. }
             | ControllerSpec::Legs(follow) => follow,
         }
     }
@@ -349,6 +350,9 @@ impl SimParams {
         one.guard.validate()?;
         if let ControllerSpec::Mppi { mppi, .. } = self.controller {
             mppi.validate()?;
+        }
+        if let ControllerSpec::Curves { curve, .. } = self.controller {
+            curve.validate()?;
         }
         if let Some(nav) = self.navigator {
             nav.validate()?;
@@ -739,6 +743,7 @@ impl Sim {
             let input = ControlInput {
                 pose: self.believed(),
                 path: &self.path,
+                legs: &[],
                 goal_yaw: goal.theta_rad,
                 crop: Some(&self.crop),
                 movers: &[],
