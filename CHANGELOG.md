@@ -65,6 +65,15 @@ The three crates share one version; `nav-rs` is the one published to crates.io.
 - `Controller::follows_legs` and `Controller::legs_ahead`, both with a default, and
   `Navigator::legs`: with a controller that follows legs the navigator checks those, not the
   path's points.
+- `planner::CurveAStar`: a search over x, y and heading for a box on a differential drive that
+  returns such legs. It finds the way out of a spot with no room for a whole turn and into a door
+  beside a wall. The outline (`planner::CurveParams`) is kept clear exactly, all along every leg:
+  of the points and cells the guard judges, by the guard's own rule, and of floor nobody has seen.
+  It goes back only over the floor given for it (`planner::CurveFloor::back`). Costs are times. The
+  goal (`planner::CurveGoal`) is a place, a pose or any test of a pose. `plan` answers in one call;
+  `begin` and `go_on` search in slices of so many states (`planner::CurveProgress`). Where it finds
+  no way, `planner::CurveUnreached` holds the nearest pose and the way there
+  (`planner::CurveNearest`).
 
 ## [0.3.0] - 2026-12-25
 

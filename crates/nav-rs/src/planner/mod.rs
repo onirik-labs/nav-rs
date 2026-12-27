@@ -5,14 +5,15 @@
 //! path check never refuses a path its planner made.
 //!
 //! Seven parts: [`plan`] and [`simplify`] (plain A*), [`plan_turning`] (where the base may turn in
-//! place), [`SpinAStar`] (cells and headings), [`Through`] (a straight leg through a gap that
-//! leaves nothing to spare), [`plan_with_zones`] (keep-out attribution), [`Leg`]s (a way that says
-//! how the base faces on it: [`legs_of`] makes them of a path, [`round_corners`] puts arcs at its
-//! corners) and the path checks [`plan_valid`] and [`first_blocked`]; the [`Planner`] trait and its
-//! wrappers are here.
+//! place), [`SpinAStar`] (cells and headings), [`CurveAStar`] (arcs and legs back too),
+//! [`Through`] (a straight leg through a gap that leaves nothing to spare), [`plan_with_zones`]
+//! (keep-out attribution), [`Leg`]s (a way that says how the base faces on it: [`legs_of`] makes
+//! them of a path, [`round_corners`] puts arcs at its corners) and the path checks [`plan_valid`] and
+//! [`first_blocked`]; the [`Planner`] trait and its wrappers are here.
 
 mod astar;
 mod check;
+mod curve;
 #[cfg(test)]
 pub(crate) mod fixtures;
 mod leg;
@@ -24,6 +25,9 @@ mod zones;
 pub(crate) use astar::near_occupied;
 pub use astar::{plan, simplify};
 pub use check::{first_blocked, path_length, plan_valid};
+pub use curve::{
+    CurveAStar, CurveFloor, CurveGoal, CurveNearest, CurveParams, CurveProgress, CurveUnreached,
+};
 pub use leg::{Gear, Leg, legs_blocked, legs_clear, legs_of, path_of, round_corners};
 pub(crate) use spin::{LEG_YAW_TOL_RAD, both_ways};
 pub use spin::{Nearest, SpinAStar, Unreached};
