@@ -27,6 +27,8 @@ The three crates share one version; `nav-rs` is the one published to crates.io.
   cell no more than `REFERENCE_PADDING_M` (3.5 cm) under its left or right side may leave by that
   side, where before only a straight move was admitted. It may still go no deeper under the nearest
   side, and a deeper cell is judged as before. So the guard admits arcs that it used to stop.
+- `explore::Explorer`: a target that no way leads to any more is waited for, as long as `ExplorerParams::patience_s`,
+  before the base goes to the spot nearest to it. Who walked through its way sent it to a corner.
 - `explore::Explorer` with a `Strategy::target`: when `ExplorerParams::patience_s` is over it tries
   what it had given up once more from each place where it is stuck, and only then ends. With
   `patience_s` 0 it ends at once, as before.

@@ -42,7 +42,8 @@ pub struct ExplorerParams {
     /// A goal still running after this long is given up, s.
     pub goal_max_s: f64,
     /// Before it ends for want of a way it stands and asks anew for this long, s: who blocks it may
-    /// step aside. 0: it ends at once. With a
+    /// step aside. 0: it ends at once. As long it waits, once on the way to a target, before it goes to
+    /// the spot nearest to it instead ([`Ways::nearest`]). With a
     /// [`Strategy::target`] it then tries all that it gave up once more, from each place where it gets
     /// stuck, and may wait as long again.
     pub patience_s: f64,
@@ -162,6 +163,8 @@ pub struct Explorer<S> {
     near: Option<(f64, f64)>,
     /// Since when it has had no way.
     stuck_ns: Option<u64>,
+    /// Since when no way has led to the target.
+    shut_ns: Option<u64>,
     end: Option<End>,
 }
 
@@ -184,6 +187,7 @@ impl<S: Strategy> Explorer<S> {
             closest_m: f64::INFINITY,
             near: None,
             stuck_ns: None,
+            shut_ns: None,
             end: None,
         })
     }
@@ -248,6 +252,7 @@ impl<S: Strategy> Explorer<S> {
                 self.given_up.clear();
                 self.anew.clear();
                 (self.closest_m, self.near) = (f64::INFINITY, None);
+                self.shut_ns = None;
             } else if active {
                 break;
             } else {
@@ -349,6 +354,7 @@ impl<S: Strategy> Explorer<S> {
 
     /// The seen part of a way to the target over unseen floor, up to `stop`.
     fn go_on(&mut self, stop: Pose2, now_ns: u64, known: &Known) -> Step {
+        self.shut_ns = None;
         let step = self.go(stop, now_ns, known, None);
         if let Some(c) = &mut self.current {
             c.rolls_ns = Some(now_ns);
@@ -381,6 +387,7 @@ impl<S: Strategy> Explorer<S> {
         let along = |w: &[(f64, f64)]| (w[1].1 - w[0].1).atan2(w[1].0 - w[0].0);
         let theta_rad = last.map_or(at.theta_rad, along);
         let goal = Pose2 { theta_rad, ..any };
+        self.shut_ns = None;
         Some(self.go(goal, now_ns, known, Some(self.target_m(at))))
     }
 
@@ -433,6 +440,13 @@ impl<S: Strategy> Explorer<S> {
         let near = ways.nearest(at, self.place()?)?;
         let is_here = |s: &(f64, f64)| (s.0 - at.x_m).hypot(s.1 - at.y_m) < SAME_M;
         if self.target_m(near) < from_m - SAME_M && !self.given_up.iter().any(is_here) {
+            // Not begun, there is nothing that may have closed its way.
+            if self.since_ns.is_some() {
+                let since_ns = *self.shut_ns.get_or_insert(now_ns);
+                if now_ns.saturating_sub(since_ns) as f64 * 1e-9 < self.params.patience_s {
+                    return Some(Step::Wait);
+                }
+            }
             self.near = Some(spot(&near));
             return Some(self.go(near, now_ns, known, Some(from_m)));
         }
@@ -1375,6 +1389,53 @@ mod tests {
         assert_ne!(from(Ahead::NoWay, 2.2), back);
         assert!(!matches!(from(Ahead::Here, 1.5), Step::Go(_)));
         assert!(matches!(from(Ahead::NotAsked, 1.5), Step::Go(_)));
+    }
+
+    /// Who walks through its way closes it for a moment only.
+    #[test]
+    fn it_waits_for_a_way_that_has_closed_before_it_goes_as_near_as_it_can() {
+        let known = all_but_the_target();
+        let at = pose(2.0, 2.0, 0.0);
+        let (on, near) = (pose(3.0, 2.0, 0.0), pose(3.0, 3.0, 0.0));
+        let bold = |ahead| Bold {
+            ahead,
+            nearest: Some(near),
+            route: straight,
+        };
+        let (mut open, mut shut) = (bold(Ahead::To(on)), bold(Ahead::NoWay));
+        let begun = |ways: &mut Bold| {
+            let params = ExplorerParams {
+                patience_s: 5.0,
+                ..ExplorerParams::default()
+            };
+            let toward = Toward {
+                inner: Fixed(vec![]),
+                targets: [(5.025, 2.025)].into(),
+            };
+            let mut e = Explorer::new(params, toward).unwrap();
+            (e.step_by(0, at, false, &known, ways), e)
+        };
+        let (step, mut e) = begun(&mut open);
+        assert_eq!(step, Step::Go(on));
+        assert_eq!(e.step_by(S, at, false, &known, &mut shut), Step::Wait);
+        assert_eq!(
+            e.step_by(6 * S - 1, at, false, &known, &mut shut),
+            Step::Wait
+        );
+        // Open again it goes on, and the next time it waits as long.
+        let on = pose(4.0, 2.0, 0.0);
+        open.ahead = Ahead::To(on);
+        assert_eq!(
+            e.step_by(6 * S - 1, at, false, &known, &mut open),
+            Step::Go(on)
+        );
+        assert_eq!(e.step_by(7 * S, at, false, &known, &mut shut), Step::Wait);
+        assert_eq!(
+            e.step_by(12 * S, at, false, &known, &mut shut),
+            Step::Go(near)
+        );
+        // Nothing has closed what was never open.
+        assert_eq!(begun(&mut shut).0, Step::Go(near));
     }
 
     #[test]
