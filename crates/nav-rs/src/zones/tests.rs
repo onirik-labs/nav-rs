@@ -454,6 +454,37 @@ fn a_box_touching_a_zone_cell_touches_the_zone() {
     let _ = ahead;
 }
 
+/// A hull keeps out of a zone with the box round it, cut corners and all.
+#[test]
+fn a_hull_touches_a_zone_where_its_box_does() {
+    use crate::footprint::TEST_HULL;
+    let g = Grid::new(-2.0, -2.0, 0.05, 80, 80, 0i8);
+    let z = layer(vec![tri()], DEFAULT_MARGIN_M);
+    let m = z.rasterise(&g);
+    let (hull, boxed) = (TEST_HULL, TEST_HULL.boxed());
+    let mut touched = 0;
+    for k in 0..600 {
+        let k = f64::from(k);
+        let (x, y, th) = (
+            -1.5 + 0.12 * (k % 25.0),
+            -1.5 + 0.12 * (k / 25.0).floor(),
+            0.7 * k,
+        );
+        let touches = footprint_touches(&m, &hull, x, y, th);
+        assert_eq!(touches, footprint_touches(&m, &boxed, x, y, th));
+        assert_eq!(
+            z.touches(&m, &hull, x, y, th),
+            z.touches(&m, &boxed, x, y, th)
+        );
+        assert_eq!(
+            z.distance_m(&hull, x, y, th),
+            z.distance_m(&boxed, x, y, th)
+        );
+        touched += usize::from(touches);
+    }
+    assert!((50..550).contains(&touched), "{touched}");
+}
+
 /// A non-finite pose is fail-closed: touching, for the mask and for the layer.
 #[test]
 fn a_non_finite_pose_touches() {

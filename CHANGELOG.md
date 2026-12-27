@@ -8,6 +8,28 @@ The three crates share one version; `nav-rs` is the one published to crates.io.
 
 ## [Unreleased]
 
+### Breaking
+
+- `footprint::Footprint` has a new variant, `Hull`, and is now `#[non_exhaustive]`: a `match` on it
+  outside the crate needs a wildcard arm, and the next variant breaks nothing.
+
+### Changed
+
+- `footprint::Footprint::keeps_off`, and with it the guard, lets a base turn away from what it is on: a
+  cell no more than `REFERENCE_PADDING_M` (3.5 cm) under its left or right side may leave by that
+  side, where before only a straight move was admitted. It may still go no deeper under the nearest
+  side, and a deeper cell is judged as before. So the guard admits arcs that it used to stop.
+
+### Added
+
+- `footprint::Hull` and `Footprint::Hull`: a box with its corners cut off, for a base whose wheels stand
+  out from its frame. `Hull::new` makes it of the corners of its left half and refuses what is no such
+  outline; in a config it is `{"Hull": {"left_m": [[x, y], ...]}}`, in Python `{"left_m": [...]}`.
+  `Hull::corners` gives them back. The guard and the planners keep it clear exactly; zones,
+  `gap` and MPPI take the box round it.
+- `footprint::Footprint::grown`, an outline with some length more on every side (its padding), and
+  `Footprint::bounds`, the box round it.
+
 ## [0.3.0] - 2026-12-25
 
 ### Breaking

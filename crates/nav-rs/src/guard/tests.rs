@@ -1,7 +1,7 @@
 use super::*;
 use crate::costmap::{CostParams, costmap};
 use crate::follow::{DiffDriveBase, Limits};
-use crate::footprint::{REFERENCE_BOX, lethal_in};
+use crate::footprint::{REFERENCE_BOX, TEST_HULL, lethal_in};
 use crate::sim::Noise;
 use crate::test_support::base;
 
@@ -756,6 +756,26 @@ fn a_contact_cell_may_not_deepen_even_within_the_sides_deepest() {
         0.0,
         "a straight slide is still admitted"
     );
+}
+
+/// A lone cell 2.5 cm under the padded right side, behind the wheels: the arc that swings that side
+/// away from it is admitted, the one that swings it on is not. The sides of the body are 3.5 cm in.
+#[test]
+fn a_cell_under_the_margin_of_a_side_may_leave_by_it() {
+    let crop = box_crop(&[(-0.075, -0.275)]);
+    let judge = |y_m, w| {
+        let at = Pose2 {
+            y_m,
+            ..Pose2::default()
+        };
+        assert!(!boxed().footprint.pressed(&crop, 0.0, y_m, 0.0).is_empty());
+        let cmd = DiffTwist { v: 0.1, w };
+        guard(cmd, at, Some(&crop), 0, &[], &base(), &boxed()).1
+    };
+    let hit = Verdict::Stopped(StopReason::Collision);
+    assert_ne!(judge(0.015, -0.2), hit, "away from it");
+    assert_eq!(judge(0.015, 0.2), hit, "onto it");
+    assert_eq!(judge(-0.005, -0.2), hit, "it is under the body itself");
 }
 
 /// A box costmap with occupied cells at `cells` (world centres).
@@ -2053,10 +2073,7 @@ fn a_point_blocks_whatever_its_cell_says() {
     let free = Grid::new(-2.0, -2.03, 0.05, 80, 80, 0u8);
     let circle = Footprint::Circle { radius_m: 0.3 };
     for fp in [TAIL, REFERENCE_BOX, circle] {
-        let nose = match fp {
-            Footprint::Rect { x_max_m, .. } => x_max_m,
-            Footprint::Circle { radius_m } => radius_m,
-        };
+        let nose = fp.bounds().map_or(fp.circumscribed_m(), |b| b[1]);
         let at = Pose2::default();
         let run = |crop: &Grid<u8>, at: Pose2, seen: &[(f64, f64)]| {
             let points = Points::new(crop, seen.iter().copied());
@@ -2162,4 +2179,66 @@ fn no_points_change_nothing() {
         }
     }
     assert!(held > 500 && moved > 500, "{held} held, {moved} not");
+}
+
+/// A hull 7 mm on something with the flank of its tail, 4 cm inside the box round it, turns away from
+/// it either way and does not back onto it. One that is as deep under the nose's cut leaves backwards.
+#[test]
+fn a_hull_turns_away_from_what_its_cut_side_is_on() {
+    let run = |(x, y): (f64, f64), v: f64, w: f64| {
+        assert!(under(TEST_HULL, Pose2::default(), &[(x, y)]));
+        // One cell, its centre there.
+        let mut crop = Grid::new(x - 2.025, y - 2.025, 0.05, 81, 81, 0u8);
+        crop.data[40 * 81 + 40] = crate::costmap::LETHAL;
+        let cmd = DiffTwist { v, w };
+        let aimed = Aimed { cmd, turn_to: None };
+        guard_seen(TEST_HULL, aimed, Pose2::default(), &crop, None).1
+    };
+    let collision = Verdict::Stopped(StopReason::Collision);
+    for side in [-1.0, 1.0] {
+        let tail = (-0.40, side * 0.24);
+        let nose = (0.13, side * 0.23);
+        for w in [-0.1, 0.0, 0.1] {
+            assert!(!stopped(run(tail, 0.1, w)), "{side} {w}");
+            assert_eq!(run(tail, -0.1, w), collision, "{side} {w}");
+            assert!(!stopped(run(nose, -0.1, w)), "{side} {w}");
+            assert_eq!(run(nose, 0.1, w), collision, "{side} {w}");
+        }
+    }
+}
+
+/// Random twists of a hull among random points, each kept up until it is held: it never comes to
+/// be on one, and it moves where the box round it does not.
+#[test]
+fn a_hull_never_comes_onto_what_is_seen() {
+    let mut rnd = Noise::new(5);
+    let mut draw = |lo: f64, hi: f64| lo + (hi - lo) * rnd.uniform();
+    let free = Grid::new(-2.0, -2.03, 0.05, 80, 80, 0u8);
+    let (mut held, mut hull_only) = (0, 0);
+    for _ in 0..300 {
+        let seen: Vec<_> = (0..4).map(|_| (draw(-0.9, 0.9), draw(-0.9, 0.9))).collect();
+        let mut at = Pose2::default();
+        if under(TEST_HULL, at, &seen) {
+            continue;
+        }
+        let points = Points::new(&free, seen.iter().copied());
+        let cmd = DiffTwist {
+            v: draw(-0.2, 0.2),
+            w: draw(-0.6, 0.6),
+        };
+        let aimed = Aimed { cmd, turn_to: None };
+        let guarded = |fp, at| guard_seen(fp, aimed, at, &free, Some(&points)).0;
+        let boxed_moves = !guarded(TEST_HULL.boxed(), at).is_zero();
+        for step in 0..60 {
+            let out = guarded(TEST_HULL, at);
+            if out.is_zero() {
+                held += 1;
+                break;
+            }
+            hull_only += usize::from(step == 0 && !boxed_moves);
+            at = base().step(at, out, 0.05);
+            assert!(!under(TEST_HULL, at, &seen), "{at:?} {seen:?}");
+        }
+    }
+    assert!(held > 50 && hull_only > 10, "{held} held, {hull_only}");
 }

@@ -7,7 +7,7 @@ use nav_rs::controller::ControllerSpec;
 use nav_rs::costmap::CostParams;
 use nav_rs::explore::{Cone, ExplorerParams, Frontier, Frontiers};
 use nav_rs::follow::FollowParams;
-use nav_rs::footprint::{Footprint, REFERENCE_BOX};
+use nav_rs::footprint::{Footprint, Hull, REFERENCE_BOX};
 use nav_rs::goals::{GoalCheck, MissionParams, OnFailure, Place, Places};
 use nav_rs::guard::GuardParams;
 use nav_rs::localize::{LocalizeParams, SearchWindow};
@@ -156,6 +156,31 @@ fn the_agentic_parameter_types_round_trip_and_refuse_unknown_keys() {
     refuses_unknown::<Frontiers>();
     refuses_unknown::<Cone>();
     assert_eq!(serde_json::to_string(&OnBlock::Ask).unwrap(), r#""ask""#);
+}
+
+/// A hull is written as the corners it is made of, and one that is none is refused.
+#[test]
+fn a_hull_goes_out_as_its_corners() {
+    for left in [
+        &[(0.22, 0.12), (0.06, 0.28), (-0.3, 0.28), (-0.5, 0.13)][..],
+        &[(0.2, 0.2), (0.0, 0.31), (-0.41, 0.17)],
+        &[(0.2, 0.2), (-0.4, 0.2)],
+    ] {
+        let params = GuardParams {
+            footprint: Footprint::Hull(Hull::new(left).unwrap()),
+            ..GuardParams::default()
+        };
+        let json = serde_json::to_value(params).unwrap();
+        let want = serde_json::json!({"Hull": {"left_m": left}});
+        assert_eq!(json["footprint"], want);
+        round_trip(params);
+    }
+    for bad in [
+        r#"{"Hull": {"left_m": [[-0.4, 0.2], [0.2, 0.2]]}}"#,
+        r#"{"Hull": {"left_m": [[0.2, 0.2], [-0.4, 0.2]], "y_max_m": 0.2}}"#,
+    ] {
+        assert!(serde_json::from_str::<Footprint>(bad).is_err(), "{bad}");
+    }
 }
 
 #[test]

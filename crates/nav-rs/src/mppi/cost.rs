@@ -146,7 +146,8 @@ pub(super) struct BoxCells {
 
 impl BoxCells {
     pub(super) fn new(fp: &Footprint, crop: &Grid<u8>) -> Self {
-        let reach = fp.circumscribed_m() + crop.res * std::f64::consts::FRAC_1_SQRT_2;
+        // The box that [`BoxRules::on`] judges.
+        let reach = fp.boxed().circumscribed_m() + crop.res * std::f64::consts::FRAC_1_SQRT_2;
         let (w, h) = (crop.width, crop.height);
         let lethal = |x: usize, y: usize| crop.data[y * w + x] == crate::costmap::LETHAL;
         // Only cells on an obstacle's edge (a 4-neighbour free or off the crop). The outline and
@@ -376,19 +377,12 @@ impl BoxRules {
 
     /// The rules from `pose` with `crop`'s shared cells, built for `fp`.
     pub(super) fn on(cells: Arc<BoxCells>, fp: Footprint, crop: &Grid<u8>, pose: Pose2) -> Self {
+        let fp = fp.boxed();
         Self {
             fp,
             pressed: fp.pressed(crop, pose.x_m, pose.y_m, pose.theta_rad),
             cells,
-            sides: match fp {
-                Footprint::Rect {
-                    x_min_m,
-                    x_max_m,
-                    y_min_m,
-                    y_max_m,
-                } => [x_min_m, x_max_m, y_min_m, y_max_m],
-                Footprint::Circle { .. } => [0.0; 4],
-            },
+            sides: fp.bounds().unwrap_or_default(),
         }
     }
 
@@ -744,6 +738,7 @@ mod tests {
 
     use crate::costmap::{CostParams, costmap};
     use crate::follow::{Base, Limits};
+    use crate::footprint::{REFERENCE_BOX, TEST_HULL};
     use crate::test_support::base;
 
     /// A batch draws each sample as `sample` draws it alone, rolls each as the base steps it,
@@ -916,7 +911,7 @@ mod tests {
 
     /// Every state's per-cell list judges as the full check over every occupied cell does, box
     /// and corner circle, over a block, a wall and a diagonal line, at many headings: the lists
-    /// lose no cell a state in the cell can reach.
+    /// lose no cell a state in the cell can reach, nor one in the corners of the box round a hull.
     #[test]
     fn the_per_cell_lists_judge_as_the_full_check() {
         let mut g = Grid::new(-2.0, -2.0, 0.05, 80, 80, -10i8);
@@ -929,44 +924,47 @@ mod tests {
                 }
             }
         }
-        let fp = crate::footprint::REFERENCE_BOX;
-        let crop = costmap(
-            &g,
-            &CostParams {
-                footprint: fp,
-                ..CostParams::default()
-            },
-        );
-        let r = BoxRules::new(fp, &crop, Pose2::default()).unwrap();
-        let mut checked = 0;
-        for k in 0..13_000 {
-            let q = Pose2 {
-                x_m: -0.5 + (k % 113) as f64 * 0.0137,
-                y_m: -0.4 + (k / 113) as f64 * 0.0131,
-                theta_rad: k as f64 * 0.37,
-            };
-            let Some(i) = crop.cell_of(q.x_m, q.y_m).map(|(x, y)| y * 80 + x) else {
-                continue;
-            };
-            if crop.data[i] >= INSCRIBED {
-                continue;
+        for fp in [REFERENCE_BOX, TEST_HULL] {
+            let crop = costmap(
+                &g,
+                &CostParams {
+                    footprint: fp,
+                    ..CostParams::default()
+                },
+            );
+            let r = BoxRules::new(fp, &crop, Pose2::default()).unwrap();
+            // What it judges by.
+            let fp = fp.boxed();
+            let mut checked = 0;
+            for k in 0..13_000 {
+                let q = Pose2 {
+                    x_m: -0.5 + (k % 113) as f64 * 0.0137,
+                    y_m: -0.4 + (k / 113) as f64 * 0.0131,
+                    theta_rad: k as f64 * 0.37,
+                };
+                let Some(i) = crop.cell_of(q.x_m, q.y_m).map(|(x, y)| y * 80 + x) else {
+                    continue;
+                };
+                if crop.data[i] >= INSCRIBED {
+                    continue;
+                }
+                let near = r.cells.near[i];
+                let full = fp.first_hit(&crop, q.x_m, q.y_m, q.theta_rad).is_some();
+                assert_eq!(
+                    near && r.any_inside(i, q, q.theta_rad.sin_cos()),
+                    full,
+                    "{q:?}"
+                );
+                let turn = fp.turn_hit(&crop, q.x_m, q.y_m).is_some();
+                assert_eq!(
+                    near && r.any_within(i, q, fp.circumscribed_m()),
+                    turn,
+                    "{q:?}"
+                );
+                checked += usize::from(full) + usize::from(turn);
             }
-            let near = r.cells.near[i];
-            let full = fp.first_hit(&crop, q.x_m, q.y_m, q.theta_rad).is_some();
-            assert_eq!(
-                near && r.any_inside(i, q, q.theta_rad.sin_cos()),
-                full,
-                "{q:?}"
-            );
-            let turn = fp.turn_hit(&crop, q.x_m, q.y_m).is_some();
-            assert_eq!(
-                near && r.any_within(i, q, fp.circumscribed_m()),
-                turn,
-                "{q:?}"
-            );
-            checked += usize::from(full) + usize::from(turn);
+            assert!(checked > 1000, "{checked}");
         }
-        assert!(checked > 1000, "{checked}");
     }
 
     /// Inside a solid block only its edge cells are listed, and the box test says the same for a

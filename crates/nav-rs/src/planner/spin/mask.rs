@@ -5,7 +5,7 @@
 use std::f64::consts::TAU;
 
 use crate::costmap::LETHAL;
-use crate::footprint::Footprint;
+use crate::footprint::{CUTS, Footprint};
 use crate::{Grid, wrap};
 
 const BINS: usize = 256;
@@ -74,13 +74,7 @@ fn covering(fp: &Footprint, dx: f64, dy: f64) -> Bins {
         let (s, c) = (phi - th).sin_cos();
         fp.contains_grown(r * c, r * s, EPS)
     };
-    let Footprint::Rect {
-        x_min_m,
-        x_max_m,
-        y_min_m,
-        y_max_m,
-    } = *fp
-    else {
+    let Some([x_min_m, x_max_m, y_min_m, y_max_m]) = fp.bounds() else {
         return if inside(0.0) {
             Bins::ALL
         } else {
@@ -92,7 +86,14 @@ fn covering(fp: &Footprint, dx: f64, dy: f64) -> Bins {
     let (a, b) = ((x_min_m / r).acos(), (x_max_m / r).acos());
     let (c, d) = ((y_min_m / r).asin(), (y_max_m / r).asin());
     let half = TAU / 2.0;
-    let mut at = [a, -a, b, -b, c, half - c, d, half - d];
+    let mut at = [f64::NAN; 8 + 4 * CUTS];
+    at[..8].copy_from_slice(&[a, -a, b, -b, c, half - c, d, half - d]);
+    if let Footprint::Hull(hull) = fp {
+        for ([nx, ny, d], at) in hull.cuts.iter().zip(at[8..].as_chunks_mut::<4>().0) {
+            let (to, off) = (ny.atan2(*nx), (d / (r * nx.hypot(*ny))).acos());
+            at.copy_from_slice(&[to + off, to - off, -to + off, -to - off]);
+        }
+    }
     let mut n = 0;
     for i in 0..at.len() {
         let th = phi - at[i];
@@ -214,7 +215,7 @@ pub(crate) fn both_ways(from: f64, to: f64) -> [f64; 2] {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::footprint::REFERENCE_BOX;
+    use crate::footprint::{REFERENCE_BOX, TEST_HULL};
     use crate::guard::{TRIM_MARGIN_RAD, arc_hit};
     use crate::sim::Noise;
 
@@ -226,24 +227,6 @@ mod tests {
         y_max_m: 0.18,
     };
 
-    fn grown(fp: Footprint, by: f64) -> Footprint {
-        let Footprint::Rect {
-            x_min_m,
-            x_max_m,
-            y_min_m,
-            y_max_m,
-        } = fp
-        else {
-            panic!("a box");
-        };
-        Footprint::Rect {
-            x_min_m: x_min_m - by,
-            x_max_m: x_max_m + by,
-            y_min_m: y_min_m - by,
-            y_max_m: y_max_m + by,
-        }
-    }
-
     /// Random occupied cells round random points, on a cell's centre and off it: a heading or a
     /// turn the bins call free is free by the outline and by the guard's sweep, and one they call
     /// blocked is blocked within a bin's width. Without the margin at both ends of a turn some
@@ -253,8 +236,8 @@ mod tests {
         let mut rnd = Noise::new(7);
         let mut draw = |lo: f64, hi: f64| lo + (hi - lo) * rnd.uniform();
         let (mut free, mut blocked, mut bare) = (0, 0, 0);
-        for fp in [REFERENCE_BOX, LONG] {
-            let grown = grown(fp, 5e-4);
+        for fp in [REFERENCE_BOX, LONG, TEST_HULL] {
+            let grown = fp.grown(5e-4);
             let table = Table::new(fp, 0.05);
             for _ in 0..1000 {
                 let mut g = Grid::new(-1.0, -1.0, 0.05, 40, 40, 0u8);
