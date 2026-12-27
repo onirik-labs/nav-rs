@@ -159,7 +159,7 @@ impl SpinAStar {
 
     /// The outline a leg is driven with: what may stand no nearer to its end is ahead of its nose.
     pub(super) fn legs_outline(&self) -> Footprint {
-        with_run_on(self.opts.footprint, self.run_on_m)
+        self.opts.footprint.run_on(self.run_on_m)
     }
 
     /// Searches begun so far.
@@ -287,46 +287,23 @@ impl Planner for SpinAStar {
     }
 }
 
-/// `fp` with its nose out by `run_on_m`.
-fn with_run_on(fp: Footprint, run_on_m: f64) -> Footprint {
-    match fp {
-        Footprint::Rect {
-            x_min_m,
-            x_max_m,
-            y_min_m,
-            y_max_m,
-        } => Footprint::Rect {
-            x_min_m,
-            x_max_m: x_max_m + run_on_m,
-            y_min_m,
-            y_max_m,
-        },
-        circle @ Footprint::Circle { .. } => circle,
-    }
-}
-
-/// Whether a box driven straight from `a` to `b`, facing along it, stays off every occupied cell.
-/// Looked at once per box length and at the end, so nothing passes under it unseen.
+/// Whether an outline driven straight from `a` to `b`, facing along it, stays off every occupied cell.
+/// A box is looked at once per box length and at the end, so nothing passes under it unseen; of a hull
+/// everything that each piece of the way covers.
 fn drive_clear(cost: &Grid<u8>, fp: &Footprint, a: (f64, f64), b: (f64, f64)) -> bool {
-    let Footprint::Rect {
-        x_min_m,
-        x_max_m,
-        y_min_m,
-        y_max_m,
-    } = *fp
-    else {
+    let Some([x_min_m, x_max_m, ..]) = fp.bounds() else {
         return true;
     };
     // Rounding room: a path check that looks more often finds nothing on the very edge either.
-    let sure = Footprint::Rect {
-        x_min_m: x_min_m - EPS_M,
-        x_max_m: x_max_m + EPS_M,
-        y_min_m: y_min_m - EPS_M,
-        y_max_m: y_max_m + EPS_M,
-    };
+    let sure = fp.grown(EPS_M);
     let (dx, dy) = (b.0 - a.0, b.1 - a.1);
-    let n = (dx.hypot(dy) / (x_max_m - x_min_m)).ceil().max(1.0);
-    (0..=n as usize).all(|k| {
+    let long = dx.hypot(dy);
+    let n = (long / (x_max_m - x_min_m)).ceil().max(1.0);
+    let (sure, looks) = match fp {
+        Footprint::Hull(_) => (sure.run_on(long / n), n as usize - 1),
+        _ => (sure, n as usize),
+    };
+    (0..=looks).all(|k| {
         let t = k as f64 / n;
         let (x, y) = (a.0 + t * dx, a.1 + t * dy);
         sure.first_hit(cost, x, y, dy.atan2(dx)).is_none()
@@ -405,7 +382,7 @@ struct Run<'a> {
     fp: Footprint,
     /// What a turn is swept with: [`spare`].
     turns_fp: Footprint,
-    /// What a leg is driven with: [`with_run_on`].
+    /// What a leg is driven with: [`Footprint::run_on`].
     legs_fp: Footprint,
     opts: PlanOpts,
     /// Metres driven in the time of a radian turned...

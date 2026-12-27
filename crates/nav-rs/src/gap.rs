@@ -78,20 +78,13 @@ pub struct Steered {
 fn room(fp: &Footprint, at: Pose2, points: &[(f64, f64)]) -> f64 {
     let (s, c) = at.theta_rad.sin_cos();
     // The outline's middle and half sizes; a circle is a point grown by its radius.
-    let (mx, my, hx, hy, r) = match *fp {
-        Footprint::Circle { radius_m } => (0.0, 0.0, 0.0, 0.0, radius_m),
-        Footprint::Rect {
-            x_min_m,
-            x_max_m,
-            y_min_m,
-            y_max_m,
-        } => (
-            (x_min_m + x_max_m) / 2.0,
-            (y_min_m + y_max_m) / 2.0,
-            (x_max_m - x_min_m) / 2.0,
-            (y_max_m - y_min_m) / 2.0,
-            0.0,
-        ),
+    let [x0, x1, y0, y1] = fp.bounds().unwrap_or_default();
+    let (mx, my) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
+    let (hx, hy) = ((x1 - x0) / 2.0, (y1 - y0) / 2.0);
+    let r = if fp.is_circle() {
+        fp.circumscribed_m()
+    } else {
+        0.0
     };
     let far = r + ROOM_MAX_M;
     let mut least = far * far;

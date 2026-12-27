@@ -67,13 +67,10 @@ impl CropPrep {
             .as_ref()
             .is_none_or(|p| p.footprint != fp || p.crop != *crop)
         {
-            let pass = match fp {
-                Footprint::Circle { .. } => None,
-                // A box passes an obstacle no nearer than its half-width.
-                Footprint::Rect {
-                    y_min_m, y_max_m, ..
-                } => Some(crate::planner::near_occupied(crop, (-y_min_m).min(y_max_m))),
-            };
+            // A box passes an obstacle no nearer than its half-width.
+            let pass = fp.bounds().map(|[.., y_min_m, y_max_m]| {
+                crate::planner::near_occupied(crop, (-y_min_m).min(y_max_m))
+            });
             *slot = Some(CropPrep {
                 crop: crop.clone(),
                 footprint: fp,
@@ -277,6 +274,7 @@ impl Controller for MppiFollower {
             movers,
             dt,
             footprint,
+            ..
         } = *input;
         let lim = base.limits();
         let cost_here = crop.and_then(|c| c.at_xy(pose.x_m, pose.y_m)).unwrap_or(0);

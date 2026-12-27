@@ -301,13 +301,9 @@ pub fn guard_zoned(
         None => fp.pressed(crop, at.0, at.1, at.2),
         Some(_) if !fp.holds_any(&round, at.0, at.1, at.2, 0.0) => Pressed::default(),
         Some(seen) => {
-            marked = seen.marked(crop);
+            let pressed;
+            (marked, pressed, beside) = pressed_among(fp, crop, seen, at);
             (crop, points) = (&marked, None);
-            let mut pressed = fp.pressed(crop, at.0, at.1, at.2);
-            beside = fp.press_points(&mut pressed, seen, crop.data.len(), at);
-            // No cell stands for these; one under the box is among those above, and may stay.
-            let off = |c: &&Cell| !fp.holds_any(&[**c], at.0, at.1, at.2, 0.0);
-            beside.extend(seen.off_grid().iter().filter(off));
             pressed
         }
     };
@@ -474,6 +470,23 @@ pub fn guard_zoned(
         return (cmd, Verdict::Limited);
     }
     (cmd, Verdict::Admit)
+}
+
+/// What a box on something at `at` is judged by once points are `seen`: `cost` with every cell that
+/// holds one occupied, what is under the box, and the points it is judged on beside the cells.
+pub(crate) fn pressed_among(
+    fp: &Footprint,
+    cost: &Grid<u8>,
+    seen: &Points,
+    at: (f64, f64, f64),
+) -> (Grid<u8>, Pressed, Vec<Cell>) {
+    let marked = seen.marked(cost);
+    let mut pressed = fp.pressed(&marked, at.0, at.1, at.2);
+    let mut beside = fp.press_points(&mut pressed, seen, cost.data.len(), at);
+    // No cell stands for these; one under the box is among those above, and may stay.
+    let off = |c: &&Cell| !fp.holds_any(&[**c], at.0, at.1, at.2, 0.0);
+    beside.extend(seen.off_grid().iter().filter(off));
+    (marked, pressed, beside)
 }
 
 /// Whether a box at `pose` is on a cell (`pressed` holds those under it) or within `grow` of one.

@@ -65,7 +65,7 @@ fn between((dx, dy): (isize, isize)) -> [(isize, isize); 2] {
 pub(super) struct Cells {
     pub cost: Grid<u8>,
     pub table: Table,
-    /// The outline's, along the heading.
+    /// The outline's along the heading, where it is shortest.
     length_m: f64,
     /// Occupied cells left of and below each corner: whether a cell has any near it.
     occupied: Vec<u32>,
@@ -94,6 +94,7 @@ impl Cells {
                 Footprint::Rect {
                     x_min_m, x_max_m, ..
                 } => x_max_m - x_min_m,
+                Footprint::Hull(hull) => hull.side_m(),
             },
             occupied: Vec::new(),
             free: Vec::new(),
@@ -191,8 +192,8 @@ impl Cells {
     }
 
     /// Whether the base, which may face heading `k` at both ends, may drive step `k` from cell
-    /// `i`. Between the two poses a box as long as the step covers nothing that neither does; a
-    /// shorter one is looked at on the way too.
+    /// `i`. Between the two poses an outline as long as the step, at its sides too, covers nothing
+    /// that neither does; a shorter one is looked at on the way too.
     pub fn drives(&mut self, i: usize, k: usize) -> bool {
         if self.moves(i) >> k & 1 == 0 {
             return false;
@@ -336,5 +337,76 @@ impl ToGoal {
         let on = (sides as usize).clamp(self.at + 1, self.at + RING - 1);
         self.open[on % RING].push(i as u32);
         self.left += 1;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::footprint::{Hull, TEST_HULL};
+    use crate::sim::Noise;
+
+    /// Whether `fp` covers an occupied cell somewhere on the straight way from `a` to `b`.
+    fn met(cost: &Grid<u8>, fp: &Footprint, a: (f64, f64), b: (f64, f64)) -> bool {
+        let th = (b.1 - a.1).atan2(b.0 - a.0);
+        let n = ((b.0 - a.0).hypot(b.1 - a.1) / 0.003).ceil();
+        (0..=n as usize).map(|k| k as f64 / n).any(|t| {
+            let (x, y) = (a.0 + t * (b.0 - a.0), a.1 + t * (b.1 - a.1));
+            fp.first_hit(cost, x, y, th).is_some()
+        })
+    }
+
+    /// One occupied cell at a time round a base whose wheels stand out for 6 cm: between two poses
+    /// that are clear, a step is driven where every look on the way finds nothing. The wheels pass
+    /// over a cell beside them within one step of 11 cm.
+    #[test]
+    fn nothing_passes_under_a_short_side_between_two_poses() {
+        let left = [(0.2, 0.15), (0.03, 0.32), (-0.03, 0.32), (-0.2, 0.15)];
+        let fp = Footprint::Hull(Hull::new(&left).unwrap());
+        let mut cells = Cells::new(fp, 0.05);
+        let (mut driven, mut met_between) = (0, 0);
+        for at in 0..17 * 17 {
+            let mut g = Grid::new(0.0, 0.0, 0.05, 31, 31, 0u8);
+            g.data[(at / 17 + 7) * 31 + at % 17 + 7] = LETHAL;
+            cells.read(&g);
+            let i = 15 * 31 + 15;
+            for (k, step) in STEPS.into_iter().enumerate() {
+                let j = cells.along(i, step);
+                if (cells.free(i) & cells.free(j) & cells.moves(i)) >> k & 1 == 0 {
+                    continue;
+                }
+                let hit = met(&g, &fp, cells.center(i), cells.center(j));
+                assert_eq!(cells.drives(i, k), !hit, "cell {at}, step {k}");
+                driven += usize::from(!hit);
+                met_between += usize::from(hit);
+            }
+        }
+        assert!(driven > 1000 && met_between > 0, "{driven} {met_between}");
+    }
+
+    /// Random straight ways of a hull past random cells: one is clear where every look on it is, and
+    /// not where a look finds something, at the corners of the nose too.
+    #[test]
+    fn a_hulls_straight_way_is_clear_where_every_look_is() {
+        let mut rnd = Noise::new(11);
+        let mut draw = |lo: f64, hi: f64| lo + (hi - lo) * rnd.uniform();
+        let (mut clear, mut blocked) = (0, 0);
+        for _ in 0..800 {
+            let mut g = Grid::new(-1.5, -1.5, 0.05, 60, 60, 0u8);
+            for _ in 0..3 {
+                let (ix, iy) = (draw(0.0, 59.99) as usize, draw(0.0, 59.99) as usize);
+                g.data[iy * 60 + ix] = LETHAL;
+            }
+            let (a, th, long) = ((draw(-0.6, 0.6), 0.0), draw(-3.0, 3.0), draw(0.05, 1.0));
+            let b = (a.0 + long * f64::cos(th), a.1 + long * f64::sin(th));
+            if drive_clear(&g, &TEST_HULL, a, b) {
+                clear += 1;
+                assert!(!met(&g, &TEST_HULL, a, b), "{a:?} {b:?}");
+            } else {
+                blocked += 1;
+                assert!(met(&g, &TEST_HULL.grown(2e-3), a, b), "{a:?} {b:?}");
+            }
+        }
+        assert!(clear > 100 && blocked > 100, "{clear} {blocked}");
     }
 }

@@ -274,13 +274,7 @@ impl Through {
     /// `on` if given. Along a straight leg what stands beside it keeps its distance, so the free
     /// offsets are read off at once.
     fn fit(&self, posts: &[Post], s: &Stretch, lead: f64, on: Option<(f64, f64)>) -> Line {
-        let Footprint::Rect {
-            x_min_m,
-            x_max_m,
-            y_min_m,
-            y_max_m,
-        } = self.spin.legs_outline()
-        else {
+        let Some([x_min_m, x_max_m, y_min_m, y_max_m]) = self.spin.legs_outline().bounds() else {
             unreachable!("a circle needs no leg");
         };
         let reach = self.spin.opts.footprint.circumscribed_m();

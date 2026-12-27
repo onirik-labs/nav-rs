@@ -106,6 +106,24 @@ def test_a_footprint_the_checks_cannot_use_is_refused(cost):
         nav_rs.ZoneLayer([[(0, 0), (1, 0), (0, 1)]]).distance_m(bad, 0.0, 0.0, 0.0)
 
 
+def test_a_hull_is_the_corners_of_its_left_half():
+    # A box, and the same with its front corners cut 10 cm in: only the box ends on the cell.
+    box = {"x_min_m": -0.2, "x_max_m": 0.3, "y_min_m": -0.2, "y_max_m": 0.2}
+    hull = {"left_m": [(0.3, 0.1), (0.2, 0.2), (-0.2, 0.2)]}
+    cells = np.full((40, 40), -10, dtype=np.int8)
+    cells[23, 35] = 54  # centre (0.775, 0.175)
+    cost = nav_rs.costmap(nav_rs.LogitGrid(cells, 0.05, (-1.0, -1.0)), {"footprint": hull})
+    ahead = [(0.0, 0.0), (0.5, 0.0)]
+    assert nav_rs.first_blocked(ahead, cost, box) is not None
+    assert nav_rs.first_blocked(ahead, cost, hull) is None
+    for bad, why in [
+        ({"left_m": [(-0.2, 0.2), (0.3, 0.2)]}, "corners"),
+        ({**hull, "x_min_m": -0.2}, "x_min_m"),
+    ]:
+        with pytest.raises(ValueError, match=why):
+            nav_rs.first_blocked(ahead, cost, bad)
+
+
 CROSSED = {"lookahead_min_m": 1.0, "lookahead_max_m": 0.5}
 START, GOAL = (-2.0, 0.0, 0.0), (2.0, 0.0, 0.0)
 KIWI_ANGLES = [0.0, 2.0944, 4.18879]

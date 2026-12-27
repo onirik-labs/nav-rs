@@ -38,7 +38,7 @@ use nav_rs::explore::{
 use nav_rs::follow::{Base, DiffDriveBase, DiffTwist, FollowParams, Follower, Limits, Phase};
 use nav_rs::follow_legs::LegFollower;
 use nav_rs::footprint::{
-    Footprint, Hit, Points, Pressed, REFERENCE_BOX, REFERENCE_BOX_M, REFERENCE_PADDING_M,
+    Footprint, Hit, Hull, Points, Pressed, REFERENCE_BOX, REFERENCE_BOX_M, REFERENCE_PADDING_M,
     lethal_within,
 };
 use nav_rs::gap::{Drift, GapParams, Steered, steer};

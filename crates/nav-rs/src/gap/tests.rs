@@ -91,6 +91,25 @@ fn a_door_narrower_than_the_base_has_no_room_on_any_way() {
     assert_eq!(way.room_m, 0.0);
 }
 
+/// A hull is steered as the box round it: the cut corners are room it does not count on.
+#[test]
+fn a_hull_goes_through_a_door_as_its_box_does() {
+    use crate::footprint::TEST_HULL;
+    let world = door(0.5, 0.02, 0.67);
+    let ways = [TEST_HULL, TEST_HULL.boxed()].map(|fp| {
+        steer(
+            world.clone(),
+            &fp,
+            Pose2::default(),
+            V,
+            0.0,
+            &GapParams::default(),
+        )
+    });
+    assert_eq!(ways[0], ways[1]);
+    assert!(ways[0].room_m > 0.0 && ways[0].room_m < ROOM_MAX_M);
+}
+
 #[test]
 fn with_nothing_near_it_drives_straight_and_a_ray_with_no_return_is_nothing() {
     let rays = [(f64::NAN, 0.0), (f64::INFINITY, 0.1)];

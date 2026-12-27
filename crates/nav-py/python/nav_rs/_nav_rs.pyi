@@ -1,7 +1,9 @@
 """Type stubs for the extension module. Poses are `(x, y, theta)` (metres, radians, x forward,
 y left, counter-clockwise positive); twists are `(v, w)` (m/s, rad/s); paths are `(N, 2)` arrays
-or lists of `(x, y)` pairs. Parameter sets are plain dicts: see `default_params`. A class whose
-`__new__` returns `NoReturn` is made by the module only: calling it raises `TypeError`."""
+or lists of `(x, y)` pairs. Parameter sets are plain dicts: see `default_params`. A footprint is
+`{"radius_m"}`, `{"x_min_m", "x_max_m", "y_min_m", "y_max_m"}` or `{"left_m"}`, the `(x, y)` corners
+of the left half of a box with its corners cut, from ahead to behind. A class whose `__new__`
+returns `NoReturn` is made by the module only: calling it raises `TypeError`."""
 
 import os
 from typing import Any, Callable, Mapping, NoReturn, Optional, Sequence, Tuple, Union

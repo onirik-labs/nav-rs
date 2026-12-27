@@ -181,7 +181,9 @@ fn reshape_in(v: &mut Value) -> Result<(), String> {
 
 fn footprint_in(v: &mut Value) {
     let Some(map) = v.as_object_mut() else { return };
-    let tag = if map.contains_key("radius_m") {
+    let tag = if map.contains_key("left_m") {
+        "Hull"
+    } else if map.contains_key("radius_m") {
         "Circle"
     } else if map.contains_key("x_min_m") {
         "Rect"
@@ -229,9 +231,10 @@ fn reshape_out(v: &mut Value) {
             for (key, child) in map.iter_mut() {
                 match key.as_str() {
                     "footprint" => {
+                        let tags = ["Circle", "Rect", "Hull"];
                         if let Some(inner) = child
                             .as_object_mut()
-                            .and_then(|m| m.remove("Circle").or_else(|| m.remove("Rect")))
+                            .and_then(|m| tags.iter().find_map(|tag| m.remove(*tag)))
                         {
                             *child = inner;
                         }

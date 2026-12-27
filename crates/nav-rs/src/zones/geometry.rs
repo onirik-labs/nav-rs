@@ -12,47 +12,39 @@ pub(super) fn overlaps_square(
     side: f64,
 ) -> bool {
     let hi = (lo.0 + side, lo.1 + side);
-    match *fp {
-        Footprint::Circle { radius_m } => {
-            let q = (p.0.clamp(lo.0, hi.0), p.1.clamp(lo.1, hi.1));
-            (q.0 - p.0).hypot(q.1 - p.1) <= radius_m
-        }
-        Footprint::Rect { .. } => {
-            let box_pts = rect_corners(fp, p.0, p.1, sc);
-            let sq = [lo, (hi.0, lo.1), hi, (lo.0, hi.1)];
-            let (s, c) = sc;
-            // Separating axes: the square's two, the box's two.
-            [(1.0, 0.0), (0.0, 1.0), (c, s), (-s, c)]
-                .iter()
-                .all(|&(ax, ay)| {
-                    let proj = |q: &(f64, f64)| q.0 * ax + q.1 * ay;
-                    let span = |pts: &[(f64, f64)]| {
-                        pts.iter()
-                            .map(proj)
-                            .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), v| {
-                                (a.min(v), b.max(v))
-                            })
-                    };
-                    let (a0, a1) = span(&box_pts);
-                    let (b0, b1) = span(&sq);
-                    a0 <= b1 && b0 <= a1
-                })
-        }
-    }
+    let Some(sides) = fp.bounds() else {
+        let q = (p.0.clamp(lo.0, hi.0), p.1.clamp(lo.1, hi.1));
+        return (q.0 - p.0).hypot(q.1 - p.1) <= fp.circumscribed_m();
+    };
+    let box_pts = rect_corners(sides, p.0, p.1, sc);
+    let sq = [lo, (hi.0, lo.1), hi, (lo.0, hi.1)];
+    let (s, c) = sc;
+    // Separating axes: the square's two, the box's two.
+    [(1.0, 0.0), (0.0, 1.0), (c, s), (-s, c)]
+        .iter()
+        .all(|&(ax, ay)| {
+            let proj = |q: &(f64, f64)| q.0 * ax + q.1 * ay;
+            let span = |pts: &[(f64, f64)]| {
+                pts.iter()
+                    .map(proj)
+                    .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), v| {
+                        (a.min(v), b.max(v))
+                    })
+            };
+            let (a0, a1) = span(&box_pts);
+            let (b0, b1) = span(&sq);
+            a0 <= b1 && b0 <= a1
+        })
 }
 
-/// A box footprint's corners in the world at `(x, y)`, heading `sc` (sin, cos), in order round it.
-fn rect_corners(fp: &Footprint, x: f64, y: f64, sc: (f64, f64)) -> [(f64, f64); 4] {
-    let Footprint::Rect {
-        x_min_m,
-        x_max_m,
-        y_min_m,
-        y_max_m,
-    } = *fp
-    else {
-        return [(x, y); 4];
-    };
-    let (s, c) = sc;
+/// The corners in the world of a box with these sides ([`Footprint::bounds`]) at `(x, y)`, heading
+/// `sc` (sin, cos), in order round it.
+fn rect_corners(
+    [x_min_m, x_max_m, y_min_m, y_max_m]: [f64; 4],
+    x: f64,
+    y: f64,
+    (s, c): (f64, f64),
+) -> [(f64, f64); 4] {
     [
         (x_min_m, y_min_m),
         (x_max_m, y_min_m),
@@ -128,46 +120,38 @@ pub(super) fn footprint_poly_distance(
 ) -> f64 {
     let n = poly.len();
     let v = |i: usize| (poly[i % n][0], poly[i % n][1]);
-    match *fp {
-        Footprint::Circle { radius_m } => {
-            if inside((x, y), poly) {
-                return 0.0;
-            }
-            let d = (0..n)
-                .map(|i| point_segment((x, y), v(i), v(i + 1)))
-                .fold(f64::INFINITY, f64::min);
-            (d - radius_m).max(0.0)
+    let Some(sides) = fp.bounds() else {
+        if inside((x, y), poly) {
+            return 0.0;
         }
-        Footprint::Rect {
-            x_min_m,
-            x_max_m,
-            y_min_m,
-            y_max_m,
-        } => {
-            let (s, c) = theta.sin_cos();
-            let corners = rect_corners(fp, x, y, (s, c));
-            if corners.iter().any(|&q| inside(q, poly)) {
-                return 0.0;
-            }
-            // A vertex inside the box: into its frame.
-            let in_box = |q: (f64, f64)| {
-                let (dx, dy) = (q.0 - x, q.1 - y);
-                let (u, w) = (c * dx + s * dy, -s * dx + c * dy);
-                u >= x_min_m && u <= x_max_m && w >= y_min_m && w <= y_max_m
-            };
-            if (0..n).any(|i| in_box(v(i))) {
-                return 0.0;
-            }
-            let mut best = f64::INFINITY;
-            for k in 0..4 {
-                let (a, b) = (corners[k], corners[(k + 1) % 4]);
-                for i in 0..n {
-                    best = best.min(segment_segment(a, b, v(i), v(i + 1)));
-                }
-            }
-            best
+        let d = (0..n)
+            .map(|i| point_segment((x, y), v(i), v(i + 1)))
+            .fold(f64::INFINITY, f64::min);
+        return (d - fp.circumscribed_m()).max(0.0);
+    };
+    let (s, c) = theta.sin_cos();
+    let corners = rect_corners(sides, x, y, (s, c));
+    if corners.iter().any(|&q| inside(q, poly)) {
+        return 0.0;
+    }
+    // A vertex inside the box: into its frame.
+    let [x_min_m, x_max_m, y_min_m, y_max_m] = sides;
+    let in_box = |q: (f64, f64)| {
+        let (dx, dy) = (q.0 - x, q.1 - y);
+        let (u, w) = (c * dx + s * dy, -s * dx + c * dy);
+        u >= x_min_m && u <= x_max_m && w >= y_min_m && w <= y_max_m
+    };
+    if (0..n).any(|i| in_box(v(i))) {
+        return 0.0;
+    }
+    let mut best = f64::INFINITY;
+    for k in 0..4 {
+        let (a, b) = (corners[k], corners[(k + 1) % 4]);
+        for i in 0..n {
+            best = best.min(segment_segment(a, b, v(i), v(i + 1)));
         }
     }
+    best
 }
 
 /// Orientations at or below this (m^2) are collinear. Fixed: a caller's own simplicity check must

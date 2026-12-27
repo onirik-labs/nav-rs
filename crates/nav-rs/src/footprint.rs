@@ -2,6 +2,9 @@
 //! the guard's sweep, its inscribed circle for the costmap's lethal ring and its circumscribed
 //! circle for a turn in place. A [`Footprint::Circle`] is the one-radius model.
 
+#[cfg(test)]
+use std::f64::consts::FRAC_1_SQRT_2;
+
 use crate::Grid;
 use crate::costmap::LETHAL;
 
@@ -16,6 +19,7 @@ pub(crate) type Cell = (usize, f64, f64);
 /// centre), padding included.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[non_exhaustive]
 pub enum Footprint {
     Circle {
         radius_m: f64,
@@ -26,6 +30,161 @@ pub enum Footprint {
         y_min_m: f64,
         y_max_m: f64,
     },
+    Hull(Hull),
+}
+
+/// The most cuts a [`Hull`] has on one side.
+pub(crate) const CUTS: usize = 4;
+/// The sine of the least angle between two sides of a [`Hull`] that meet: under it they are one, and
+/// where their lines cross is anywhere.
+const ONE_SIDE: f64 = 1e-6;
+
+/// A box with its corners cut off, left and right alike: a base whose wheels stand out from its
+/// frame, or whose nose is narrower than it. Zones, [`crate::gap`] and MPPI take the box round it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(try_from = "HullCorners", into = "HullCorners")
+)]
+pub struct Hull {
+    x_min_m: f64,
+    x_max_m: f64,
+    /// To the left and to the right.
+    y_max_m: f64,
+    /// The lines that cut, from ahead to behind, each `[nx, ny, d]` with a normal of length 1: inside is
+    /// `nx * x + ny * |y| <= d`. One with fewer cuts has the line of its side in their place.
+    pub(crate) cuts: [[f64; 3]; CUTS],
+}
+
+impl Hull {
+    /// The outline through these corners of its left half, from ahead to behind, and their mirror
+    /// images: the nose goes straight across at the first one, the tail at the last. No corner is
+    /// hollow, the turn centre is inside and at most four of the sides between them are slanted.
+    ///
+    /// ```
+    /// use nav_rs::footprint::{Footprint, Hull};
+    ///
+    /// let body = Hull::new(&[(0.25, 0.1), (0.1, 0.25), (-0.3, 0.25), (-0.4, 0.15)])?;
+    /// let padded = Footprint::Hull(body).grown(0.03);
+    /// # Ok::<(), String>(())
+    /// ```
+    pub fn new(left: &[(f64, f64)]) -> Result<Self, String> {
+        let refused = |why: &str| Err(format!("footprint corners {left:?} {why}"));
+        let ok = |c: &(f64, f64)| c.0.abs() < 3.0 && (0.0..3.0).contains(&c.1);
+        if left.len() < 2 || !left.iter().all(ok) {
+            return refused("must be two or more, on the left and under 3 m away");
+        }
+        let sides = left.windows(2).map(|w| {
+            let (dx, dy) = (w[1].0 - w[0].0, w[1].1 - w[0].1);
+            let (nx, ny) = (dy / dx.hypot(dy), -dx / dx.hypot(dy));
+            [nx, ny, nx * w[0].0 + ny * w[0].1]
+        });
+        let round = [[1.0, 0.0, left[0].0]].into_iter().chain(sides.clone());
+        let next = sides.clone().chain([[-1.0, 0.0, 0.0]]);
+        if !round
+            .zip(next)
+            .all(|(p, q)| p[0] * q[1] - p[1] * q[0] > ONE_SIDE)
+        {
+            return refused("must go from ahead to behind, none of them hollow or on a line");
+        }
+        let y_max_m = left.iter().fold(0.0, |m: f64, c| m.max(c.1));
+        let slanted = sides.filter(|c| c[0].abs() > ONE_SIDE);
+        let (ahead, behind): (Vec<_>, Vec<_>) = slanted.partition(|c| c[0] > 0.0);
+        if ahead.len() + behind.len() > CUTS {
+            return refused("have more than four slanted sides");
+        }
+        let mut cuts = [[0.0, 1.0, y_max_m]; CUTS];
+        cuts[..ahead.len()].copy_from_slice(&ahead);
+        cuts[CUTS - behind.len()..].copy_from_slice(&behind);
+        let hull = Self {
+            x_min_m: left[left.len() - 1].0,
+            x_max_m: left[0].0,
+            y_max_m,
+            cuts,
+        };
+        Footprint::Hull(hull).validate().map(|()| hull)
+    }
+
+    /// Its corners on the left, from ahead to behind.
+    pub fn corners(&self) -> impl Iterator<Item = (f64, f64)> + use<> {
+        let mut last = (f64::INFINITY, 0.0);
+        self.joints().into_iter().filter(move |c| {
+            let other = (c.0 - last.0).hypot(c.1 - last.1) > 1e-6;
+            last = *c;
+            other
+        })
+    }
+
+    /// Where each line meets the next one, from the nose over the cuts and the side to the tail: its
+    /// corners, one of them again where a cut is missing.
+    pub(crate) fn joints(&self) -> [(f64, f64); CUTS + 2] {
+        let side = self.cuts.partition_point(|c| c[0] > 0.0);
+        let (ahead, behind) = self.cuts.split_at(side);
+        let mut lines = [[1.0, 0.0, self.x_max_m]]
+            .into_iter()
+            .chain(ahead.iter().copied())
+            .chain([[0.0, 1.0, self.y_max_m]])
+            .chain(behind.iter().copied())
+            .chain([[-1.0, 0.0, -self.x_min_m]]);
+        let (mut p, mut at) = (lines.next().unwrap_or_default(), (0.0, 0.0));
+        std::array::from_fn(|_| {
+            let q = lines.next().unwrap_or(p);
+            let det = p[0] * q[1] - p[1] * q[0];
+            if det != 0.0 {
+                at = (
+                    (p[2] * q[1] - p[1] * q[2]) / det,
+                    (p[0] * q[2] - p[2] * q[0]) / det,
+                );
+            }
+            p = q;
+            at
+        })
+    }
+
+    /// How long the side is that is farthest out, the shortest piece of the outline along x.
+    pub(crate) fn side_m(&self) -> f64 {
+        let out = |c: &(f64, f64)| c.1 > self.y_max_m - 1e-9;
+        let ends = self.joints().into_iter().filter(out);
+        let (lo, hi) = ends.fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), c| {
+            (lo.min(c.0), hi.max(c.0))
+        });
+        hi - lo
+    }
+
+    /// How far a point is past the cut on the left that it is farthest past, less than 0 inside of all.
+    fn past_cuts(&self, x: f64, y: f64) -> f64 {
+        let past = self.cuts.iter().map(|[nx, ny, d]| nx * x + ny * y - d);
+        past.fold(f64::NEG_INFINITY, f64::max)
+    }
+}
+
+/// A [`Hull`] as a config has it: [`Hull::new`]'s corners.
+#[cfg(feature = "serde")]
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HullCorners {
+    left_m: Vec<(f64, f64)>,
+}
+
+#[cfg(feature = "serde")]
+impl TryFrom<HullCorners> for Hull {
+    type Error = String;
+
+    fn try_from(c: HullCorners) -> Result<Self, String> {
+        Self::new(&c.left_m)
+    }
+}
+
+#[cfg(feature = "serde")]
+impl From<Hull> for HullCorners {
+    fn from(hull: Hull) -> Self {
+        // To the nanometre: corners given in decimals come back as they were.
+        let nm = |v: f64| (v * 1e9).round() / 1e9;
+        Self {
+            left_m: hull.corners().map(|(x, y)| (nm(x), nm(y))).collect(),
+        }
+    }
 }
 
 /// A reference outline, unpadded, that the tests, the bench and the examples share: x -0.0757 to
@@ -80,7 +239,39 @@ impl Footprint {
                     )
                 })
             }
+            Footprint::Hull(hull) => {
+                self.boxed().validate()?;
+                let inside = hull.cuts.iter().all(|c| c[2] > 0.0);
+                inside.then_some(()).ok_or_else(|| {
+                    format!("footprint {hull:?} must hold the turn centre (0, 0) inside its cuts")
+                })
+            }
         }
+    }
+
+    /// The box round it as `[x min, x max, y min, y max]`; a circle has none.
+    pub fn bounds(&self) -> Option<[f64; 4]> {
+        match *self {
+            Footprint::Circle { .. } => None,
+            Footprint::Rect {
+                x_min_m,
+                x_max_m,
+                y_min_m,
+                y_max_m,
+            } => Some([x_min_m, x_max_m, y_min_m, y_max_m]),
+            Footprint::Hull(h) => Some([h.x_min_m, h.x_max_m, -h.y_max_m, h.y_max_m]),
+        }
+    }
+
+    /// [`Footprint::bounds`] as an outline; a circle stays one.
+    pub(crate) fn boxed(&self) -> Self {
+        self.bounds()
+            .map_or(*self, |[x_min_m, x_max_m, y_min_m, y_max_m]| Self::Rect {
+                x_min_m,
+                x_max_m,
+                y_min_m,
+                y_max_m,
+            })
     }
 
     /// Whether the outline is a circle round the turn centre: then a turn in place sweeps nothing
@@ -99,6 +290,10 @@ impl Footprint {
                 y_min_m,
                 y_max_m,
             } => (-x_min_m).min(x_max_m).min(-y_min_m).min(y_max_m),
+            Footprint::Hull(hull) => {
+                let sides = self.boxed().inscribed_m();
+                hull.cuts.iter().fold(sides, |m, c| m.min(c[2]))
+            }
         }
     }
 
@@ -112,20 +307,54 @@ impl Footprint {
                 y_min_m,
                 y_max_m,
             } => (x_min_m.abs().max(x_max_m)).hypot(y_min_m.abs().max(y_max_m)),
+            Footprint::Hull(hull) => {
+                let corners = hull.joints().into_iter();
+                corners.fold(0.0, |m: f64, c| m.max(c.0.hypot(c.1)))
+            }
+        }
+    }
+
+    /// The outline with `by_m` more on every side, the padding of a bare one. Less than 0 takes it
+    /// off: [`Footprint::validate`] tells whether what is left holds the turn centre.
+    pub fn grown(self, by_m: f64) -> Self {
+        self.moved(|_, d| d + by_m)
+    }
+
+    /// Everything it covers on `by_m` straight ahead.
+    pub(crate) fn run_on(self, by_m: f64) -> Self {
+        self.moved(|nx, d| d + nx.max(0.0) * by_m)
+    }
+
+    /// The outline with each side at `to` of its normal's x and its distance from the turn centre. A
+    /// circle's one side has no x.
+    fn moved(self, to: impl Fn(f64, f64) -> f64) -> Self {
+        match self {
+            Self::Circle { radius_m } => Self::Circle {
+                radius_m: to(0.0, radius_m),
+            },
+            Self::Rect {
+                x_min_m,
+                x_max_m,
+                y_min_m,
+                y_max_m,
+            } => Self::Rect {
+                x_min_m: -to(-1.0, -x_min_m),
+                x_max_m: to(1.0, x_max_m),
+                y_min_m: -to(0.0, -y_min_m),
+                y_max_m: to(0.0, y_max_m),
+            },
+            Self::Hull(h) => Self::Hull(Hull {
+                x_min_m: -to(-1.0, -h.x_min_m),
+                x_max_m: to(1.0, h.x_max_m),
+                y_max_m: to(0.0, h.y_max_m),
+                cuts: h.cuts.map(|[nx, ny, d]| [nx, ny, to(nx, d)]),
+            }),
         }
     }
 
     /// Whether a point in the base frame is inside the outline.
     pub fn contains_local(&self, x: f64, y: f64) -> bool {
-        match *self {
-            Footprint::Circle { radius_m } => x.hypot(y) <= radius_m,
-            Footprint::Rect {
-                x_min_m,
-                x_max_m,
-                y_min_m,
-                y_max_m,
-            } => x >= x_min_m && x <= x_max_m && y >= y_min_m && y <= y_max_m,
-        }
+        self.contains_grown(x, y, 0.0)
     }
 
     /// Whether a point in the base frame is inside the outline grown by `grow` on every side (a
@@ -143,6 +372,13 @@ impl Footprint {
                     && x <= x_max_m + grow
                     && y >= y_min_m - grow
                     && y <= y_max_m + grow
+            }
+            Footprint::Hull(ref h) => {
+                let y = y.abs();
+                x >= h.x_min_m - grow
+                    && x <= h.x_max_m + grow
+                    && y <= h.y_max_m + grow
+                    && h.cuts.iter().all(|[nx, ny, d]| nx * x + ny * y <= d + grow)
             }
         }
     }
@@ -239,6 +475,10 @@ impl Footprint {
                 .min(x_max_m - x)
                 .min(y - y_min_m)
                 .min(y_max_m - y),
+            Footprint::Hull(hull) => {
+                let sides = self.side_depths(x, y).into_iter().flatten();
+                sides.fold(-hull.past_cuts(x, y.abs()), f64::min)
+            }
         })
     }
 
@@ -265,14 +505,20 @@ impl Footprint {
 
     /// A base-frame point's depth past each side of a box: x min, x max, y min, y max.
     fn side_depths(&self, x: f64, y: f64) -> Option<[f64; 4]> {
-        match *self {
-            Footprint::Circle { .. } => None,
-            Footprint::Rect {
-                x_min_m,
-                x_max_m,
-                y_min_m,
-                y_max_m,
-            } => Some([x - x_min_m, x_max_m - x, y - y_min_m, y_max_m - y]),
+        self.bounds().map(|[x_min_m, x_max_m, y_min_m, y_max_m]| {
+            [x - x_min_m, x_max_m - x, y - y_min_m, y_max_m - y]
+        })
+    }
+
+    /// Of a cell's `sides` ([`Footprint::side_depths`]) the depth past the right (2) or the left (3) one:
+    /// on a hull past the nearest of that side and its cuts, by one of which the cell may leave.
+    fn past_side(&self, sides: &[f64; 4], side: usize) -> f64 {
+        match self {
+            Footprint::Hull(h) => {
+                let (x, out) = (sides[0] + h.x_min_m, h.y_max_m - sides[side]);
+                sides[side].min(-h.past_cuts(x, out))
+            }
+            _ => sides[side],
         }
     }
 
@@ -320,7 +566,9 @@ impl Footprint {
     /// (taken where the motion starts) allows: a cell already under it goes no deeper, and a new
     /// one may come under it only along the left or right side where a contact runs, no deeper past that side
     /// than the deepest contact there. So a base may slide along a wall at its side but never
-    /// close on it, and nothing may come under its nose or far side.
+    /// close on it, and nothing may come under its nose or far side. Off a cell no farther under its
+    /// left or right side than [`REFERENCE_PADDING_M`], whatever its own padding is, it may also turn
+    /// away; off a deeper one it may only drive straight, or on.
     pub fn keeps_off(
         &self,
         pressed: &Pressed,
@@ -369,11 +617,14 @@ impl Footprint {
             .ok()
             .map(|k| &pressed.cells[k]);
         // Past the left or right side a cell under the box may not deepen, even while its depth
-        // to the nearest side shrinks (a rear corner cell on an arc closes on the wall).
-        let no_deeper_past_bands = |s: &(usize, f64, Option<[f64; 4]>)| match (sides, s.2) {
-            (Some(sd), Some(s0)) => [2, 3]
-                .into_iter()
-                .all(|side| sd[side] <= s0[side] + DEEPEN_EPS_M),
+        // to the nearest side shrinks (a rear corner cell on an arc closes on the wall). One no
+        // farther under a side than the reference padding may leave by it, which is deeper past the
+        // other: a fixed length, as an outline does not know how much of it is padding.
+        let no_deeper_past_bands = |s: &(usize, f64, Option<[f64; 4]>)| match (sides, &s.2) {
+            (Some(sd), Some(s0)) => [(2, 3), (3, 2)].into_iter().all(|(side, other)| {
+                self.past_side(&sd, side) <= self.past_side(s0, side) + DEEPEN_EPS_M
+                    || self.past_side(s0, other) <= REFERENCE_PADDING_M
+            }),
             _ => true,
         };
         if start.is_some_and(|s| d <= s.1 + DEEPEN_EPS_M && no_deeper_past_bands(s)) {
@@ -394,26 +645,6 @@ impl Footprint {
     /// could swing a corner into.
     pub fn turn_hit(&self, cost: &Grid<u8>, x: f64, y: f64) -> Option<Hit> {
         lethal_within(cost, x, y, self.circumscribed_m())
-    }
-
-    /// The outline with `by_m` more on every side.
-    pub(crate) fn grown(self, by_m: f64) -> Self {
-        match self {
-            Self::Rect {
-                x_min_m,
-                x_max_m,
-                y_min_m,
-                y_max_m,
-            } => Self::Rect {
-                x_min_m: x_min_m - by_m,
-                x_max_m: x_max_m + by_m,
-                y_min_m: y_min_m - by_m,
-                y_max_m: y_max_m + by_m,
-            },
-            Self::Circle { radius_m } => Self::Circle {
-                radius_m: radius_m + by_m,
-            },
-        }
     }
 
     /// The first occupied cell the outline covers turning in place at `(x, y)` from `from`
@@ -464,6 +695,20 @@ impl Footprint {
             .collect()
     }
 }
+
+/// A narrow nose, wheels that stand out and a tapered tail.
+#[cfg(test)]
+pub(crate) const TEST_HULL: Footprint = Footprint::Hull(Hull {
+    x_min_m: -0.5,
+    x_max_m: 0.22,
+    y_max_m: 0.28,
+    cuts: [
+        [0.8944, 0.4472, 0.2326],
+        [FRAC_1_SQRT_2, FRAC_1_SQRT_2, 0.2616],
+        [-0.0963, 0.9954, 0.2874],
+        [-FRAC_1_SQRT_2, FRAC_1_SQRT_2, 0.4596],
+    ],
+});
 
 /// No point of the outline moves more than this part of a cell between two checked poses: inside
 /// the padding ([`REFERENCE_PADDING_M`]).
@@ -555,7 +800,7 @@ impl Points {
             && (c.width, c.height) == (cost.width, cost.height)
     }
 
-    fn in_cell(&self, i: usize) -> &[Cell] {
+    pub(crate) fn in_cell(&self, i: usize) -> &[Cell] {
         let (first, n) = self.cells.data[i];
         &self.at[first..first + n]
     }
@@ -709,6 +954,156 @@ mod tests {
         };
         assert!(bad.validate().is_err());
         assert!(Footprint::Circle { radius_m: 0.0 }.validate().is_err());
+    }
+
+    /// A hull is what its corners span: held against the polygon through them, point by point, grown
+    /// and shrunk too, with its radii.
+    #[test]
+    fn a_hull_holds_what_its_corners_span() {
+        let hull = TEST_HULL;
+        hull.validate().unwrap();
+        let Footprint::Hull(lines) = hull else {
+            unreachable!()
+        };
+        let left: Vec<(f64, f64)> = lines.corners().collect();
+        let ring: Vec<(f64, f64)> = left
+            .iter()
+            .copied()
+            .chain(left.iter().rev().map(|&(x, y)| (x, -y)))
+            .collect();
+        // Signed: how far inside every side's line, the ring going round to the left.
+        let inside = |x: f64, y: f64| {
+            (0..ring.len())
+                .map(|i| {
+                    let (a, b) = (ring[i], ring[(i + 1) % ring.len()]);
+                    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+                    (dx * (y - a.1) - dy * (x - a.0)) / dx.hypot(dy)
+                })
+                .fold(f64::INFINITY, f64::min)
+        };
+        let (mut held, mut cut) = (0, 0);
+        for i in -60..=40 {
+            for j in -40..=40 {
+                let (x, y) = (f64::from(i) * 0.01 + 0.0013, f64::from(j) * 0.01 + 0.0017);
+                let d = inside(x, y);
+                assert_eq!(hull.contains_local(x, y), d >= 0.0, "({x}, {y})");
+                assert_eq!(hull.grown(0.03).contains_local(x, y), d >= -0.03);
+                assert!((hull.depth_local(x, y).unwrap_or(d) - d).abs() < 1e-3);
+                held += usize::from(d >= 0.0);
+                cut += usize::from(d < 0.0 && hull.boxed().contains_local(x, y));
+            }
+        }
+        assert!(held > 1000 && cut > 300, "{held} {cut}");
+        let far = ring.iter().fold(0.0, |m: f64, c| m.max(c.0.hypot(c.1)));
+        assert!((hull.circumscribed_m() - far).abs() < 1e-9);
+        assert!((hull.inscribed_m() - inside(0.0, 0.0)).abs() < 1e-3);
+
+        // The same lines come of its corners.
+        let again = Hull::new(&left).unwrap();
+        for (a, b) in again.cuts.iter().flatten().zip(lines.cuts.iter().flatten()) {
+            assert!((a - b).abs() < 1e-3, "{again:?}");
+        }
+    }
+
+    /// One cut alone, a side that is a point and a pointed nose are hulls, with the corners they were
+    /// given; padded, each side goes out by as much.
+    #[test]
+    fn a_hull_has_the_corners_it_is_given() {
+        let near = |a: (f64, f64), b: (f64, f64)| (a.0 - b.0).hypot(a.1 - b.1) < 1e-9;
+        for left in [
+            &[(0.2, 0.2), (-0.4, 0.2)][..],
+            &[(0.2, 0.1), (0.1, 0.2), (-0.4, 0.2)],
+            &[(0.2, 0.2), (-0.3, 0.2), (-0.4, 0.1)],
+            &[(0.2, 0.1), (0.0, 0.2), (-0.4, 0.1)],
+            &[(0.3, 0.0), (0.1, 0.2), (-0.4, 0.2)],
+            &[
+                (0.3, 0.1),
+                (0.2, 0.2),
+                (0.1, 0.22),
+                (-0.2, 0.15),
+                (-0.3, 0.0),
+            ],
+        ] {
+            let hull = Hull::new(left).unwrap();
+            let corners: Vec<_> = hull.corners().collect();
+            assert_eq!(corners.len(), left.len(), "{left:?} {corners:?}");
+            assert!(
+                corners.iter().zip(left).all(|(a, b)| near(*a, *b)),
+                "{left:?}"
+            );
+            let padded = Footprint::Hull(hull).grown(0.03);
+            padded.validate().unwrap();
+            for w in left.windows(2) {
+                let (dx, dy) = (w[1].0 - w[0].0, w[1].1 - w[0].1);
+                let long = dx.hypot(dy);
+                let mid = ((w[0].0 + w[1].0) / 2.0, (w[0].1 + w[1].1) / 2.0);
+                let past = |m: f64| (mid.0 + dy / long * m, mid.1 - dx / long * m);
+                let (inside, out) = (past(0.0299), past(0.0301));
+                assert!(padded.contains_local(inside.0, inside.1), "{left:?} {w:?}");
+                assert!(!padded.contains_local(out.0, out.1), "{left:?} {w:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn corners_that_make_no_hull_are_refused() {
+        for bad in [
+            &[][..],
+            &[(0.2, 0.2)],
+            // From behind to ahead, hollow, on a line, across the middle.
+            &[(-0.4, 0.2), (0.2, 0.2)],
+            &[(0.2, 0.2), (0.0, 0.1), (-0.4, 0.2)],
+            &[(0.2, 0.2), (0.0, 0.2), (-0.4, 0.2)],
+            &[(0.2, -0.1), (0.1, 0.2), (-0.4, 0.2)],
+            // Without the turn centre: past the nose, past a cut.
+            &[(-0.1, 0.2), (-0.4, 0.2)],
+            &[(0.1, 0.0), (-0.4, 0.0)],
+            &[(0.2, 0.2), (0.2, 0.3), (-0.4, 0.3)],
+            &[(0.2, f64::NAN), (-0.4, 0.2)],
+            &[(4.0, 0.2), (-0.4, 0.2)],
+            // Five cuts.
+            &[
+                (0.3, 0.1),
+                (0.25, 0.2),
+                (0.15, 0.25),
+                (0.0, 0.27),
+                (-0.2, 0.2),
+                (-0.3, 0.1),
+            ],
+        ] {
+            assert!(Hull::new(bad).is_err(), "{bad:?}");
+        }
+        assert!(
+            TEST_HULL.grown(-0.24).validate().is_err(),
+            "a cut is past the centre"
+        );
+    }
+
+    /// What an outline covers on a straight way is what it covers somewhere along it, the corners of
+    /// a nose included.
+    #[test]
+    fn a_run_covers_what_the_outline_passes_over() {
+        const BY_M: f64 = 0.3;
+        for fp in [REFERENCE_BOX, TEST_HULL] {
+            let run = fp.run_on(BY_M);
+            let mut only_on_the_way = 0;
+            for i in -60..=80 {
+                for j in -40..=40 {
+                    let (x, y) = (f64::from(i) * 0.01 + 0.0013, f64::from(j) * 0.01 + 0.0017);
+                    let looks = |fp: Footprint| {
+                        (0..=300).any(|k| fp.contains_local(x - BY_M * f64::from(k) / 300.0, y))
+                    };
+                    if run.contains_local(x, y) {
+                        assert!(looks(fp.grown(1e-3)), "({x}, {y})");
+                    } else {
+                        assert!(!looks(fp), "({x}, {y})");
+                    }
+                    let ends = fp.contains_local(x, y) || fp.contains_local(x - BY_M, y);
+                    only_on_the_way += usize::from(looks(fp) && !ends);
+                }
+            }
+            assert_eq!(only_on_the_way > 0, fp == TEST_HULL, "{only_on_the_way}");
+        }
     }
 
     /// One occupied cell 0.30 m left of the axle: outside the box facing +x (y half-width 0.315),
