@@ -21,7 +21,8 @@
 //!
 //! Recovery, in the order it is tried: a block on the kept path is confirmed over several crops,
 //! not believed on one; a replan round it is taken at once when it is not much longer; a base
-//! that cannot avoid the block parks while it waits; after a planner refusal the map round the
+//! that cannot avoid the block parks while it waits, unless the block is still far off
+//! ([`NavigatorParams::park_within_m`]); after a planner refusal the map round the
 //! base is cleared once per goal; a base the guard keeps stopping is rerouted another way; a base
 //! that makes no progress is planned again once. When recovery runs out the goal aborts with the
 //! cause's reason ([`OnBlock::Recover`]), or the navigator parks in [`NavState::Blocked`] with a
@@ -39,9 +40,9 @@ use crate::blocked::options::{RerouteOpt, to_path};
 use crate::controller::{ControlInput, ControlStep, Controller, LocalController, Mover};
 use crate::costmap::FREE_LOGIT;
 use crate::follow::{Base, DiffTwist};
-use crate::footprint::Footprint;
+use crate::footprint::{Footprint, Points};
 use crate::guard::{Aimed, StopReason, Verdict};
-use crate::planner::{PlanError, first_blocked, path_length};
+use crate::planner::{Leg, PlanError, first_blocked, legs_blocked, legs_clear, path_length};
 use crate::state::{AbortReason, Choice, Event, NavState, next};
 use crate::{Grid, Pose2};
 
@@ -98,6 +99,17 @@ pub struct NavigatorParams {
     /// A controller that steers round blocks ([`Controller::avoids`]) still parks when the block
     /// is nearer than this, m: a sensor's blind zone. Zero: it never parks.
     pub near_block_m: f64,
+    /// Any other controller parks for a block on its path only when it is nearer than this, m, and
+    /// drives on towards one farther off while a way round is looked for. It then stands for one more
+    /// plan where the way round begins at a place it has left. `None`: it always parks. Zero: it
+    /// never parks for being near.
+    pub park_within_m: Option<f64>,
+    /// The kept path is checked with an outline this much smaller all round, m: a path with no room to
+    /// spare would read blocked by the noise of the sensors alone. The guard keeps the whole outline:
+    /// with more slack than the outline has padding, a real block is found by the guard alone and
+    /// ends as [`BlockCause::GuardHeld`]. The ring of [`INSCRIBED`](crate::costmap::INSCRIBED) cells,
+    /// all there is for a circle without [`View::points`], does not shrink.
+    pub block_slack_m: f64,
     /// Between two plan requests while a block stands, s.
     pub replan_period_s: f64,
     /// In [`NavState::Planning`] this long without a plan: the goal aborts, s.
@@ -161,6 +173,8 @@ impl Default for NavigatorParams {
             block_window: 3,
             block_window_s: 1.5,
             near_block_m: 0.0,
+            park_within_m: None,
+            block_slack_m: 0.0,
             replan_period_s: 1.0,
             plan_timeout_s: 10.0,
             max_plan_failures: 3,
@@ -195,6 +209,8 @@ impl NavigatorParams {
         non_negative(&[
             ("block_window_s", self.block_window_s),
             ("near_block_m", self.near_block_m),
+            ("park_within_m", self.park_within_m.unwrap_or(0.0)),
+            ("block_slack_m", self.block_slack_m),
             ("detour_extra_m", self.detour_extra_m),
             ("detour_extra_frac", self.detour_extra_frac),
             ("detour_unknown_m", self.detour_unknown_m),
@@ -280,6 +296,10 @@ pub struct View<'a> {
     pub crop: Option<&'a Grid<u8>>,
     /// Changes whenever `crop` is a new one: a block is counted once per crop, not per tick.
     pub crop_seq: u64,
+    /// What the sensors see now, by the crop's own cells and no older than it: give what the guard
+    /// gets ([`Areas::points`](crate::guard::Areas::points)), or a way through a gap it lets pass is
+    /// called blocked. Legs are judged at them, a path without legs at the cells.
+    pub points: Option<&'a Points>,
     pub movers: &'a [Mover],
     /// Seconds to the next tick.
     pub dt: f64,
@@ -296,12 +316,20 @@ pub struct PlanRequest {
 }
 
 /// A plan the host made.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Planned {
     pub path: Vec<(f64, f64)>,
+    /// The same way as legs, `path` being their points ([`path_of`](crate::planner::path_of)):
+    /// what a controller that [`Controller::follows_legs`] drives, and is judged on. Empty: the
+    /// path alone.
+    pub legs: Vec<Leg>,
     /// Metres of it over unknown cells ([`explore::unknown_m`](crate::explore::unknown_m) on the
     /// map it was planned on).
     pub unknown_m: f64,
+    /// The outline it was planned for, where that is not the navigator's: a slimmer one, for a way
+    /// that has no other. See [`Navigator::outline`]. With one that [`Footprint::validate`] refuses
+    /// the plan is no plan.
+    pub outline: Option<Footprint>,
 }
 
 /// What the navigator wants driven this tick. The host guards it.
@@ -427,6 +455,9 @@ pub fn clear_around(map: &Grid<i8>, x: f64, y: f64, radius_m: f64) -> Grid<i8> {
     out
 }
 
+/// A cell's side where there is no crop to ask, m.
+const CELL_M: f64 = 0.05;
+
 /// What a plan request is for: decides what its answer does.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Purpose {
@@ -477,10 +508,14 @@ type CropHit = (u64, u64, Option<(f64, f64)>);
 pub struct Navigator<C: Controller = LocalController> {
     params: NavigatorParams,
     footprint: Footprint,
+    /// The way's own, see [`Planned::outline`].
+    slim: Option<Footprint>,
     controller: C,
     state: NavState,
     goal: Option<Pose2>,
     path: Vec<(f64, f64)>,
+    /// The kept path as legs, empty when the controller follows the points.
+    legs: Vec<Leg>,
     path_revision: u64,
     cause: Option<BlockCause>,
     report: Option<BlockedReport>,
@@ -499,6 +534,8 @@ pub struct Navigator<C: Controller = LocalController> {
     block_since_ns: Option<u64>,
     block_req_ns: Option<u64>,
     parked: bool,
+    /// The way round began where the base no longer is: it stands until the next answer.
+    stands: bool,
     candidate: Option<Planned>,
     // Guard holds.
     hold_since_ns: Option<u64>,
@@ -533,10 +570,12 @@ impl<C: Controller> Navigator<C> {
         Ok(Self {
             params,
             footprint,
+            slim: None,
             controller,
             state: NavState::Idle,
             goal: None,
             path: Vec::new(),
+            legs: Vec::new(),
             path_revision: 0,
             cause: None,
             report: None,
@@ -554,6 +593,7 @@ impl<C: Controller> Navigator<C> {
             block_since_ns: None,
             block_req_ns: None,
             parked: false,
+            stands: false,
             candidate: None,
             hold_since_ns: None,
             last_stop: None,
@@ -594,6 +634,20 @@ impl<C: Controller> Navigator<C> {
         &self.path
     }
 
+    /// The path being followed as legs; empty with no plan, and where the plan or the controller
+    /// knows points alone.
+    pub fn legs(&self) -> &[Leg] {
+        &self.legs
+    }
+
+    /// The outline that the way being followed is judged by. The host guards with it too: with
+    /// another the two disagree on what is clear. A way's own ([`Planned::outline`]) lasts while the
+    /// way is followed or blocked: a pause, a new goal and the goal's end give back the navigator's,
+    /// so an operator who takes over is guarded with that one.
+    pub fn outline(&self) -> &Footprint {
+        self.slim.as_ref().unwrap_or(&self.footprint)
+    }
+
     /// Grows by one each time a path is adopted.
     pub fn path_revision(&self) -> u64 {
         self.path_revision
@@ -615,6 +669,7 @@ impl<C: Controller> Navigator<C> {
         self.event(Event::Goal);
         self.goal = Some(goal);
         self.path.clear();
+        self.legs.clear();
         self.plan_failures = 0;
         self.cleared = false;
         self.hold_reroutes = 0;
@@ -676,16 +731,21 @@ impl<C: Controller> Navigator<C> {
         };
         self.pending = None;
         let now = view.now_ns;
-        // A path of fewer than two points is no path.
-        let result = match result {
-            Ok(p) if p.path.len() < 2 => Err(PlanError::NoPath),
-            r => r,
-        };
+        let result = result.and_then(|mut p| {
+            // A path of fewer than two points is no path.
+            if p.path.len() < 2 || p.outline.is_some_and(|o| o.validate().is_err()) {
+                return Err(PlanError::NoPath);
+            }
+            if !self.controller.follows_legs() {
+                p.legs.clear();
+            }
+            Ok(p)
+        });
         match (self.state, pending.purpose) {
             (NavState::Planning, Purpose::Goal) => self.planning_result(result, view),
             (NavState::Following, Purpose::Block) => self.block_result(result, view),
             (NavState::Following, Purpose::Progress) => match result {
-                Ok(p) if self.clear_on(&p.path, view.crop) => self.adopt(p.path, view.pose, now),
+                Ok(p) if self.clear_on(&p, view) => self.adopt(p, view.pose, now),
                 // A turn the base cannot make where it stands now is no reason to give the goal
                 // up: the next window without progress ends recovery, by the cause's rule.
                 Ok(_) | Err(PlanError::TurnBlocked) => {}
@@ -693,15 +753,15 @@ impl<C: Controller> Navigator<C> {
                 Err(_) => {}
             },
             (NavState::Following, Purpose::Hold(cause)) => match result {
-                Ok(p) if self.hold_reroute_fits(&p.path, view) => {
+                Ok(p) if self.hold_reroute_fits(&p, view) => {
                     self.hold_reroutes += 1;
-                    self.adopt(p.path, view.pose, now);
+                    self.adopt(p, view.pose, now);
                 }
                 _ => self.escalate(cause, now),
             },
             (NavState::Blocked, Purpose::Candidate) => {
                 self.candidate = match result {
-                    Ok(p) if self.clear_on(&p.path, view.crop) => Some(p),
+                    Ok(p) if self.clear_on(&p, view) => Some(p),
                     _ => None,
                 };
                 self.refresh_options();
@@ -807,7 +867,7 @@ impl<C: Controller> Navigator<C> {
                 self.leave_blocked(now_ns);
                 self.event(Event::Decided(Choice::Reroute));
                 self.pending = None;
-                self.adopt(c.path, self.pose, now_ns);
+                self.adopt(c, self.pose, now_ns);
             }
             Choice::Wait => {
                 self.event(Event::Decided(Choice::Wait));
@@ -837,7 +897,7 @@ impl<C: Controller> Navigator<C> {
         let now = view.now_ns;
         match result {
             Ok(p) => {
-                self.adopt(p.path, view.pose, now);
+                self.adopt(p, view.pose, now);
                 self.event(Event::PlanOk);
             }
             Err(e) if !e.is_recoverable() => {
@@ -862,8 +922,15 @@ impl<C: Controller> Navigator<C> {
 
     fn block_result(&mut self, result: Result<Planned, PlanError>, view: &View) {
         let now = view.now_ns;
+        let stood_for_it = std::mem::take(&mut self.stands);
+        let cell_m = view.crop.map_or(CELL_M, |c| c.res);
         match result {
-            Ok(p) if self.clear_on(&p.path, view.crop) => {
+            // Its first motion is judged for where it begins, and the base drove on meanwhile.
+            Ok(p) if !stood_for_it && self.left_behind(&p, view.pose, cell_m) => {
+                self.stands = true;
+                self.block_req_ns = None;
+            }
+            Ok(p) if self.clear_on(&p, view) => {
                 let left = path_length(&self.controller.remaining(view.pose, &self.path));
                 let extra = path_length(&p.path) - left;
                 let pp = &self.params;
@@ -877,7 +944,7 @@ impl<C: Controller> Navigator<C> {
                     OnBlock::Recover => fits || stood,
                 };
                 if take {
-                    self.adopt(p.path, view.pose, now);
+                    self.adopt(p, view.pose, now);
                 } else {
                     self.candidate = Some(p);
                 }
@@ -914,8 +981,13 @@ impl<C: Controller> Navigator<C> {
                 self.cause = Some(BlockCause::PathBlocked);
             }
             let since = *self.block_since_ns.get_or_insert(now);
-            let parked = !self.controller.avoids()
-                || blocked_at.is_some_and(|b| dist(view.pose, b) < p.near_block_m);
+            let within = if self.controller.avoids() {
+                Some(p.near_block_m)
+            } else {
+                p.park_within_m
+            };
+            let nearer = |m| blocked_at.is_some_and(|b| dist(view.pose, b) < m);
+            let near = within.is_none_or(nearer);
             if self.pending.is_none()
                 && self
                     .block_req_ns
@@ -926,12 +998,12 @@ impl<C: Controller> Navigator<C> {
             }
             let stood = secs(now, since);
             if stood >= p.block_timeout_s
-                || (parked && p.on_block == OnBlock::Ask && stood >= p.ask_after_s)
+                || (near && p.on_block == OnBlock::Ask && stood >= p.ask_after_s)
             {
                 self.escalate(BlockCause::PathBlocked, now);
                 return Proposal::REST;
             }
-            if parked {
+            if near || self.stands {
                 // The tick tells the controller of the rest: it was not stepped.
                 self.parked = true;
                 return Proposal::REST;
@@ -941,6 +1013,7 @@ impl<C: Controller> Navigator<C> {
             self.block_since_ns = None;
             self.block_req_ns = None;
             self.parked = false;
+            self.stands = false;
             if self.cause == Some(BlockCause::PathBlocked) {
                 self.cause = None;
             }
@@ -970,12 +1043,12 @@ impl<C: Controller> Navigator<C> {
         let input = ControlInput {
             pose: view.pose,
             path: &self.path,
-            legs: &[],
+            legs: &self.legs,
             goal_yaw: goal.theta_rad,
             crop: view.crop,
             movers: view.movers,
             dt: view.dt,
-            footprint: self.footprint,
+            footprint: *self.outline(),
         };
         self.controller.prepare(base, &input);
         let control = self.controller.step(base, &input);
@@ -1008,7 +1081,6 @@ impl<C: Controller> Navigator<C> {
                     self.leave_blocked(now);
                     self.event(Event::PathCleared);
                     self.pending = None;
-                    self.controller.new_path();
                     self.anchor = (view.pose, now);
                     self.cause = None;
                     self.stop_clocks();
@@ -1050,8 +1122,14 @@ impl<C: Controller> Navigator<C> {
             && self.counted_crop != Some(view.crop_seq)
         {
             self.counted_crop = Some(view.crop_seq);
-            let ahead = self.controller.remaining(view.pose, &self.path);
-            let hit = first_blocked(&ahead, crop, &self.footprint);
+            let hit = if self.legs.is_empty() {
+                let ahead = self.controller.remaining(view.pose, &self.path);
+                first_blocked(&ahead, crop, &self.checked(self.outline()))
+            } else {
+                // Points are judged facing along them: the wrong end of a base going back.
+                let ahead = self.controller.legs_ahead(view.pose, &self.legs);
+                legs_blocked(&ahead, crop, view.points, &self.checked(self.outline()))
+            };
             self.window.push((view.crop_seq, now, hit));
         }
         // Stale beside the newest crop, not the clock: a host whose crops stop (none, or the same
@@ -1098,18 +1176,24 @@ impl<C: Controller> Navigator<C> {
         }
     }
 
-    /// A reroute out of a hold: clear on the crop, another way than the kept path, not much
-    /// longer.
-    fn hold_reroute_fits(&self, path: &[(f64, f64)], view: &View) -> bool {
-        if !self.clear_on(path, view.crop) {
+    /// A reroute out of a hold: clear on the crop, not much longer, and without legs another way
+    /// than the kept path.
+    fn hold_reroute_fits(&self, p: &Planned, view: &View) -> bool {
+        if !self.clear_on(p, view) {
             return false;
         }
+        let path = &p.path;
         let kept = self.controller.remaining(view.pose, &self.path);
         let extra = path_length(path) - path_length(&kept);
         if extra > self.params.hold_detour_extra_m {
             return false;
         }
-        let step = view.crop.map_or(0.05, |c| c.res);
+        // Legs begin at the base itself, and it may stand a centimetre beside the kept ones: no
+        // other way is needed for the first motion to be another.
+        if !p.legs.is_empty() {
+            return true;
+        }
+        let step = view.crop.map_or(CELL_M, |c| c.res);
         samples(path, step).into_iter().any(|q| {
             dist(view.pose, q) > self.params.reroute_rejoin_m
                 && to_path(&kept, q) > self.params.reroute_apart_m
@@ -1128,6 +1212,9 @@ impl<C: Controller> Navigator<C> {
                     self.candidate_req_ns = None;
                     self.unconfirmed_since_ns = None;
                     self.wait_until_ns = None;
+                    // It may have driven on since this one was kept.
+                    let candidate = self.candidate.take();
+                    self.candidate = candidate.filter(|c| !self.left_behind(c, self.pose, CELL_M));
                     if !self.parked {
                         self.parked = true;
                         self.rest();
@@ -1189,15 +1276,18 @@ impl<C: Controller> Navigator<C> {
         ];
     }
 
-    /// Adopt `path`: the kept path, every block and hold clock restarted.
-    fn adopt(&mut self, path: Vec<(f64, f64)>, pose: Pose2, now: u64) {
-        self.path = path;
+    /// Adopt `p`: the kept path, every block and hold clock restarted.
+    fn adopt(&mut self, p: Planned, pose: Pose2, now: u64) {
+        self.path = p.path;
+        self.legs = p.legs;
+        self.slim = p.outline;
         self.controller.new_path();
         self.path_revision += 1;
         self.window.clear();
         self.block_since_ns = None;
         self.block_req_ns = None;
         self.parked = false;
+        self.stands = false;
         self.hold_since_ns = None;
         self.no_rollout_since_ns = None;
         self.candidate = None;
@@ -1228,6 +1318,7 @@ impl<C: Controller> Navigator<C> {
         self.block_since_ns = None;
         self.block_req_ns = None;
         self.parked = false;
+        self.stands = false;
         self.candidate = None;
         self.hold_since_ns = None;
         self.last_stop = None;
@@ -1255,14 +1346,38 @@ impl<C: Controller> Navigator<C> {
         self.footprint.circumscribed_m() + self.params.clear_margin_m
     }
 
-    fn clear_on(&self, path: &[(f64, f64)], crop: Option<&Grid<u8>>) -> bool {
-        crop.is_none_or(|c| first_blocked(path, c, &self.footprint).is_none())
+    /// `outline` as a path is checked with it.
+    fn checked(&self, outline: &Footprint) -> Footprint {
+        outline.shrunk(self.params.block_slack_m)
+    }
+
+    /// Whether a base that drove on ([`NavigatorParams::park_within_m`]) is more than a cell of
+    /// `cell_m` from where the way round `p` begins. A controller that avoids blocks joins a path
+    /// wherever it is.
+    fn left_behind(&self, p: &Planned, pose: Pose2, cell_m: f64) -> bool {
+        self.params.park_within_m.is_some()
+            && !self.controller.avoids()
+            && dist(pose, p.path[0]) > cell_m
+    }
+
+    fn clear_on(&self, p: &Planned, view: &View) -> bool {
+        let outline = &self.checked(p.outline.as_ref().unwrap_or(&self.footprint));
+        view.crop.is_none_or(|c| {
+            if p.legs.is_empty() {
+                first_blocked(&p.path, c, outline).is_none()
+            } else {
+                legs_clear(&p.legs, c, view.points, outline)
+            }
+        })
     }
 
     fn event(&mut self, e: Event) {
         self.state = next(self.state, e);
         if self.state != NavState::Blocked {
             self.report = None;
+        }
+        if !matches!(self.state, NavState::Following | NavState::Blocked) {
+            self.slim = None;
         }
         if !self.state.holds_goal() {
             self.pending = None;

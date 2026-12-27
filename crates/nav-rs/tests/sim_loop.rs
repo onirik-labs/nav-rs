@@ -14,8 +14,8 @@ use nav_rs::footprint::{Footprint, REFERENCE_BOX, REFERENCE_BOX_M};
 use nav_rs::guard::{Aimed, GuardParams, StopReason, Verdict, guard_aimed};
 use nav_rs::mppi::MppiParams;
 use nav_rs::planner::{
-    Gear, Leg, PlanOpts, Planner, SpinAStar, TurningAStar, legs_clear, legs_of, path_of,
-    plan_valid, round_corners,
+    Gear, Leg, PlanOpts, Planner, SpinAStar, TurningAStar, legs_clear, legs_of, path_length,
+    path_of, plan_valid, round_corners,
 };
 use nav_rs::sim::{Noise, Sim, SimParams, room};
 use nav_rs::state::NavState;
@@ -70,7 +70,13 @@ fn drives_to_the_goal(controller: ControllerSpec, who: &str) {
         v_max: p.limits.v_max,
     };
     let plan = planner.plan(&cost, start, goal).expect("a plan");
-    assert_eq!(sim.path(), plan.as_slice(), "{who}");
+    if matches!(controller, ControllerSpec::Curves { .. }) {
+        // Its corners rounded.
+        assert!(sim.path().len() > plan.len(), "{who}");
+        assert!(path_length(sim.path()) < path_length(&plan), "{who}");
+    } else {
+        assert_eq!(sim.path(), plan.as_slice(), "{who}");
+    }
     assert!(plan_valid(&plan, &cost, &REFERENCE_BOX), "{who}");
     let end = *plan.last().expect("a plan has an end");
     assert!((end.0 - goal.x_m).hypot(end.1 - goal.y_m) <= p.plan.goal_tolerance_m + 1e-9);
@@ -444,6 +450,11 @@ fn drives_spin_plans_on_curves(body: &Body, seed: u64) {
     }
     eprintln!("{driven} driven: {arcs} of {turns} turns as bends, {spins} on the spot");
     assert!(driven > 15 && arcs > driven / 2 && spins < turns);
+}
+
+#[test]
+fn curves_follow_a_plan_round_a_block_to_the_goal_under_the_guard() {
+    drives_to_the_goal(curves(), "curves");
 }
 
 /// A wall dropped across a bend, or behind a base that goes back: nothing but the guard knows, and

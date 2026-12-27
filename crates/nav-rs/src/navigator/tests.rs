@@ -3,8 +3,13 @@
 
 use super::*;
 use crate::costmap::{CostParams, costmap};
-use crate::follow::{DiffDriveBase, Follower, Limits};
+use crate::follow::{DiffDriveBase, FollowParams, Follower, Limits};
+use crate::follow_curve::{CurveFollowParams, CurveFollower};
+use crate::follow_legs::LegFollower;
+use crate::planner::fixtures::{TIGHT, tight_door};
+use crate::planner::path_of;
 use crate::sim::room;
+use crate::wrap;
 
 const DT_NS: u64 = 50_000_000;
 const T0: u64 = 5_000_000_000;
@@ -24,6 +29,8 @@ struct Probe {
     fall_back: bool,
     steps: u32,
     stops: u32,
+    /// The outline its last step was given.
+    outline: Footprint,
 }
 
 impl Probe {
@@ -34,6 +41,7 @@ impl Probe {
             fall_back: false,
             steps: 0,
             stops: 0,
+            outline: Footprint::default(),
         }
     }
 }
@@ -54,6 +62,7 @@ impl Controller for Probe {
     }
     fn step<B: Base>(&mut self, base: &B, input: &ControlInput) -> ControlStep {
         self.steps += 1;
+        self.outline = input.footprint;
         let s = Controller::step(&mut self.inner, base, input);
         ControlStep {
             fell_back: self.fall_back,
@@ -86,6 +95,8 @@ fn straight() -> Planned {
     Planned {
         path: vec![(0.0, 0.0), (2.0, 0.0)],
         unknown_m: 0.0,
+        outline: None,
+        ..Planned::default()
     }
 }
 
@@ -94,6 +105,8 @@ fn short_detour() -> Planned {
     Planned {
         path: vec![(0.0, 0.0), (0.7, 0.8), (1.4, 0.8), (2.0, 0.0)],
         unknown_m: 0.0,
+        outline: None,
+        ..Planned::default()
     }
 }
 
@@ -102,6 +115,8 @@ fn mirrored_detour() -> Planned {
     Planned {
         path: vec![(0.0, 0.0), (0.7, -0.8), (1.4, -0.8), (2.0, 0.0)],
         unknown_m: 0.0,
+        outline: None,
+        ..Planned::default()
     }
 }
 
@@ -110,15 +125,19 @@ fn long_detour() -> Planned {
     Planned {
         path: vec![(0.0, 0.0), (0.0, 1.5), (2.0, 1.5), (2.0, 0.0)],
         unknown_m: 0.0,
+        outline: None,
+        ..Planned::default()
     }
 }
 
+#[derive(Clone)]
 struct Host<C: Controller> {
     nav: Navigator<C>,
     base: DiffDriveBase,
     now: u64,
     pose: Pose2,
     crop: Option<Grid<u8>>,
+    points: Option<Points>,
     seq: u64,
     /// Integrate the proposal into the pose.
     drive: bool,
@@ -134,6 +153,7 @@ impl<C: Controller> Host<C> {
             now: T0,
             pose: Pose2::default(),
             crop: Some(clear_crop()),
+            points: None,
             seq: 1,
             drive: false,
         }
@@ -145,6 +165,7 @@ impl<C: Controller> Host<C> {
             pose: self.pose,
             crop: self.crop.as_ref(),
             crop_seq: self.seq,
+            points: self.points.as_ref(),
             movers: &[],
             dt: DT_NS as f64 * 1e-9,
         }
@@ -162,6 +183,7 @@ impl<C: Controller> Host<C> {
             pose: self.pose,
             crop: self.crop.as_ref(),
             crop_seq: self.seq,
+            points: self.points.as_ref(),
             movers: &[],
             dt: DT_NS as f64 * 1e-9,
         };
@@ -188,6 +210,7 @@ impl<C: Controller> Host<C> {
             pose: self.pose,
             crop: self.crop.as_ref(),
             crop_seq: self.seq,
+            points: self.points.as_ref(),
             movers: &[],
             dt: DT_NS as f64 * 1e-9,
         };
@@ -202,6 +225,7 @@ impl<C: Controller> Host<C> {
             pose: self.pose,
             crop: self.crop.as_ref(),
             crop_seq: self.seq,
+            points: self.points.as_ref(),
             movers: &[],
             dt: DT_NS as f64 * 1e-9,
         };
@@ -359,6 +383,8 @@ fn from_here<C: Controller>(h: &Host<C>) -> Planned {
     Planned {
         path: vec![(h.pose.x_m, 0.0), (GOAL.x_m, 0.0)],
         unknown_m: 0.0,
+        outline: None,
+        ..Planned::default()
     }
 }
 
@@ -779,6 +805,8 @@ fn no_progress_asks_one_replan_then_ends_recovery() {
     h.answer(Ok(Planned {
         path: vec![(1.8, 0.0), (2.0, 0.0)],
         unknown_m: 0.0,
+        outline: None,
+        ..Planned::default()
     }))
     .unwrap();
     h.ticks(ticks_in(45.0), Verdict::Admit);
@@ -1317,4 +1345,463 @@ fn seeded_event_storms_keep_the_invariants() {
             }
         }
     }
+}
+
+/// A way back past which the tail would hit a wall and a nose would not: with a controller that
+/// follows legs it is driven back and judged by the tail, as a plan too; by its points alone it
+/// would be clear.
+#[test]
+fn a_way_back_is_judged_by_the_end_that_goes_first() {
+    let tail = Footprint::Rect {
+        x_min_m: -0.53,
+        x_max_m: 0.25,
+        y_min_m: -0.2,
+        y_max_m: 0.2,
+    };
+    let crop = |walls: &[(f64, f64, f64, f64)]| {
+        let cost = CostParams {
+            footprint: tail,
+            ..CostParams::default()
+        };
+        costmap(&room(6.0, 0.05, walls), &cost)
+    };
+    let wall = [(-1.4, -0.5, -1.35, 0.5)];
+    let goal = Pose2 {
+        x_m: -1.0,
+        y_m: 0.0,
+        theta_rad: 0.0,
+    };
+    let legs = vec![Leg::back(Pose2::default(), 1.0, 0.0)];
+    let plan = Planned {
+        path: path_of(&legs, 0.01),
+        legs,
+        unknown_m: 0.0,
+        outline: None,
+    };
+    let curves = CurveFollower::new(FollowParams::default(), CurveFollowParams::default());
+    let mut h = Host::new(params(OnBlock::Recover), curves);
+    h.nav = Navigator::new(params(OnBlock::Recover), tail, h.nav.controller().clone()).unwrap();
+    h.drive = true;
+    h.set_crop(crop(&[]));
+    h.nav.set_goal(goal, h.now);
+    h.answer(Ok(plan.clone())).unwrap();
+    assert_eq!(h.nav.legs(), plan.legs);
+    assert!(h.tick(Verdict::Admit).aimed.cmd.v < 0.0);
+    let mut open = h.clone();
+    open.ticks(400, Verdict::Admit);
+    assert_eq!(open.nav.state(), NavState::Succeeded);
+    assert!((open.pose.x_m + 1.0).abs() < 0.05, "{:?}", open.pose);
+    for _ in 0..2 {
+        h.set_crop(crop(&wall));
+        h.tick(Verdict::Admit);
+    }
+    assert_eq!(h.nav.cause(), Some(BlockCause::PathBlocked));
+    // The same way again is no way out.
+    let revision = h.nav.path_revision();
+    h.answer(Ok(plan.clone()))
+        .expect("a request for another way");
+    assert_eq!(h.nav.path_revision(), revision);
+
+    let mut h = rpp_host(OnBlock::Recover);
+    h.nav = Navigator::new(params(OnBlock::Recover), tail, Probe::rpp()).unwrap();
+    h.set_crop(crop(&[]));
+    h.nav.set_goal(goal, h.now);
+    h.answer(Ok(plan)).unwrap();
+    assert!(h.nav.legs().is_empty());
+    for _ in 0..2 {
+        h.set_crop(crop(&wall));
+        h.tick(Verdict::Admit);
+    }
+    assert_eq!(h.nav.cause(), None);
+}
+
+/// A door shut by its cells' centres and open by the points seen in them: with the points the way
+/// through it is taken and stays clear crop after crop, by the cells it is neither.
+#[test]
+fn a_door_open_by_its_points_is_no_block() {
+    let (door, points) = tight_door(&[]);
+    let start = Pose2 {
+        y_m: 0.025,
+        ..Pose2::default()
+    };
+    let legs = vec![Leg::ahead(start, 1.5, 0.0)];
+    let plan = Planned {
+        path: path_of(&legs, 0.01),
+        legs,
+        unknown_m: 0.0,
+        outline: None,
+    };
+    for (seen, blocked) in [(Some(points), false), (None, true)] {
+        let curves = CurveFollower::new(FollowParams::default(), CurveFollowParams::default());
+        let mut h = Host::new(params(OnBlock::Recover), curves.clone());
+        h.nav = Navigator::new(params(OnBlock::Recover), TIGHT, curves).unwrap();
+        h.pose = start;
+        h.points = seen;
+        h.nav.set_goal(Pose2 { x_m: 1.5, ..start }, h.now);
+        h.answer(Ok(plan.clone())).unwrap();
+        for _ in 0..3 {
+            h.set_crop(door.clone());
+            h.tick(Verdict::Admit);
+        }
+        let cause = blocked.then_some(BlockCause::PathBlocked);
+        assert_eq!(h.nav.cause(), cause);
+        if !blocked {
+            continue;
+        }
+        // A plan offered for the block is judged the same way.
+        let revision = h.nav.path_revision();
+        let mut told = h.clone();
+        h.answer(Ok(plan.clone()))
+            .expect("a request for another way");
+        assert_eq!(h.nav.path_revision(), revision);
+        told.points = Some(tight_door(&[]).1);
+        told.answer(Ok(plan.clone())).expect("the same request");
+        assert_eq!(told.nav.path_revision(), revision + 1);
+    }
+}
+
+/// With [`NavigatorParams::park_within_m`] a block farther off stops nothing, while a way round is asked for;
+/// nearer, the base stands.
+#[test]
+fn a_block_farther_off_than_it_parks_within_is_driven_towards() {
+    let within = NavigatorParams {
+        park_within_m: Some(0.5),
+        ..params(OnBlock::Recover)
+    };
+    let mut h = Host::new(within, Probe::rpp());
+    h.following();
+    h.confirm_block();
+    assert_eq!(h.nav.cause(), Some(BlockCause::PathBlocked));
+    let steps = h.nav.controller().steps;
+    h.tick(Verdict::Admit);
+    assert_eq!(h.nav.controller().steps, steps + 1, "it drives on");
+    assert!(
+        h.nav.plan_request(h.now).is_some(),
+        "and asks for a way round"
+    );
+
+    h.pose.x_m = 0.6;
+    h.set_crop(blocked_crop());
+    h.tick(Verdict::Admit);
+    assert_eq!(h.tick(Verdict::Admit), Proposal::REST);
+}
+
+/// A wall 5 mm inside the outline all along the way is no block with a centimetre of slack, for the way kept and
+/// for one offered; one across the way still is.
+#[test]
+fn a_wall_that_noise_puts_inside_the_outline_is_no_block_with_slack() {
+    // Shorter ahead than wide, so that the map's own ring round an obstacle is smaller than its half width.
+    let outline = Footprint::Rect {
+        x_min_m: -0.3,
+        x_max_m: 0.15,
+        y_min_m: -0.23,
+        y_max_m: 0.23,
+    };
+    let crop = |wall| {
+        let cost = CostParams {
+            footprint: outline,
+            ..CostParams::default()
+        };
+        costmap(&room(6.0, 0.05, &[wall]), &cost)
+    };
+    // The middle of its cells is 0.225 off the way, from farther on than the base stands: what it stands in is no block.
+    let (beside, across) = ((0.8, 0.2, 2.5, 0.25), (1.0, -0.5, 1.05, 0.5));
+    let legs = vec![Leg::ahead(Pose2::default(), 2.0, 0.0)];
+    let plan = Planned {
+        path: path_of(&legs, 0.01),
+        legs,
+        ..Planned::default()
+    };
+    let curves = CurveFollower::new(FollowParams::default(), CurveFollowParams::default());
+    for (slack, wall, blocked) in [
+        (0.0, beside, true),
+        (0.01, beside, false),
+        (0.01, across, true),
+    ] {
+        let with = NavigatorParams {
+            block_slack_m: slack,
+            ..params(OnBlock::Recover)
+        };
+        reads(curves.clone(), with, outline, &plan, crop(wall), blocked);
+        // Without legs the points are checked, by the same outline.
+        let points = Planned {
+            legs: Vec::new(),
+            ..plan.clone()
+        };
+        reads(Probe::rpp(), with, outline, &points, crop(wall), blocked);
+    }
+}
+
+/// Follow `plan` with `crop` in sight: whether the way kept, and the same one offered, are blocked.
+fn reads<C: Controller + Clone>(
+    controller: C,
+    params: NavigatorParams,
+    outline: Footprint,
+    plan: &Planned,
+    crop: Grid<u8>,
+    blocked: bool,
+) {
+    let mut h = Host::new(params, controller);
+    h.nav = Navigator::new(params, outline, h.nav.controller().clone()).unwrap();
+    h.nav.set_goal(GOAL, h.now);
+    h.answer(Ok(plan.clone())).unwrap();
+    for _ in 0..3 {
+        h.set_crop(crop.clone());
+        h.tick(Verdict::Admit);
+    }
+    let cause = blocked.then_some(BlockCause::PathBlocked);
+    assert_eq!(h.nav.cause(), cause, "{} m of slack", params.block_slack_m);
+    assert_eq!(*h.nav.outline(), outline, "the guard's is the whole one");
+    assert_eq!(h.nav.clear_on(plan, &h.view()), !blocked);
+}
+
+/// A plan for a slimmer outline is followed, stepped and checked with it for as long as it is
+/// followed, and no longer: whoever drives next is judged by the whole one.
+#[test]
+fn a_ways_own_outline_lasts_as_long_as_the_way() {
+    let slim = Footprint::Circle { radius_m: 0.15 };
+    let slimmer = |plan: Planned| Planned {
+        outline: Some(slim),
+        ..plan
+    };
+    let mut h = rpp_host(OnBlock::Ask);
+    h.nav.set_goal(GOAL, h.now);
+    assert_eq!(*h.nav.outline(), FP);
+    h.answer(Ok(slimmer(straight()))).unwrap();
+    assert_eq!(*h.nav.outline(), slim);
+    h.tick(Verdict::Admit);
+    assert_eq!(h.nav.controller().outline, slim, "the step is given it");
+
+    type End = fn(&mut Host<Probe>);
+    let ends: [(&str, End); 5] = [
+        ("a new goal", |h| h.nav.set_goal(GOAL, h.now)),
+        ("cancelled", |h| h.nav.cancel()),
+        ("paused", |h| h.nav.pause()),
+        ("aborted", |h| {
+            h.ticks(ticks_in(5.0) + 1, COLLISION);
+            h.answer(Err(PlanError::GoalOffGrid));
+            let seq = h.nav.report().expect("held and no other way").seq;
+            assert_ne!(*h.nav.outline(), FP, "blocked, the way is kept");
+            h.nav.resolve(seq, Choice::GiveUp, h.now).unwrap();
+        }),
+        ("reached", |h| {
+            h.drive = true;
+            h.ticks(600, Verdict::Admit);
+            assert_eq!(h.nav.state(), NavState::Succeeded);
+        }),
+    ];
+    for (how, end) in ends {
+        let mut h = h.clone();
+        end(&mut h);
+        assert_eq!(*h.nav.outline(), FP, "{how}");
+    }
+
+    // A way round without one of its own is judged and driven by the whole outline again.
+    h.confirm_block();
+    h.answer(Ok(short_detour())).unwrap();
+    assert_eq!(h.nav.path(), short_detour().path);
+    assert_eq!(*h.nav.outline(), FP);
+
+    // An outline without the turn centre says nothing is in the way.
+    let mut h = rpp_host(OnBlock::Recover);
+    h.nav.set_goal(GOAL, h.now);
+    h.answer(Ok(Planned {
+        outline: Some(Footprint::Circle { radius_m: f64::NAN }),
+        ..straight()
+    }))
+    .unwrap();
+    assert_eq!(h.nav.state(), NavState::Planning, "no plan");
+}
+
+/// A door too tight for the whole outline and not for the way's own: with it the way is taken as a
+/// way round and stays clear, without it neither.
+#[test]
+fn a_way_is_checked_with_its_own_outline() {
+    let wide = TIGHT.grown(0.05);
+    let (door, points) = tight_door(&[]);
+    let start = Pose2 {
+        y_m: 0.025,
+        ..Pose2::default()
+    };
+    let legs = vec![Leg::ahead(start, 1.5, 0.0)];
+    for outline in [Some(TIGHT), None] {
+        let plan = Planned {
+            path: path_of(&legs, 0.01),
+            legs: legs.clone(),
+            outline,
+            ..Planned::default()
+        };
+        let curves = CurveFollower::new(FollowParams::default(), CurveFollowParams::default());
+        let mut h = Host::new(params(OnBlock::Recover), curves.clone());
+        h.nav = Navigator::new(params(OnBlock::Recover), wide, curves).unwrap();
+        h.pose = start;
+        h.points = Some(points.clone());
+        h.nav.set_goal(Pose2 { x_m: 1.5, ..start }, h.now);
+        h.answer(Ok(plan.clone())).unwrap();
+        for _ in 0..3 {
+            h.set_crop(door.clone());
+            h.tick(Verdict::Admit);
+        }
+        let blocked = outline.is_none();
+        assert_eq!(h.nav.cause(), blocked.then_some(BlockCause::PathBlocked));
+        if blocked {
+            let mut taken = h.clone();
+            h.answer(Ok(plan.clone()))
+                .expect("another way is asked for");
+            assert_eq!(h.nav.path_revision(), 1);
+            let slim = Planned {
+                outline: Some(TIGHT),
+                ..plan
+            };
+            taken.answer(Ok(slim)).expect("the same request");
+            assert_eq!(taken.nav.path_revision(), 2);
+        }
+    }
+}
+
+/// Held on legs, the same way again is taken: its first motion begins where the base stands now. A
+/// controller that drives the points alone is held on them again, legs or no legs.
+#[test]
+fn the_same_way_again_is_another_only_as_legs() {
+    let legs = vec![Leg::ahead(Pose2::default(), 2.0, 0.0)];
+    let plan = Planned {
+        path: path_of(&legs, 0.01),
+        legs,
+        ..Planned::default()
+    };
+    fn held<C: Controller>(controller: C, plan: &Planned) -> (NavState, u64) {
+        let mut h = Host::new(params(OnBlock::Recover), controller);
+        h.nav.set_goal(GOAL, h.now);
+        h.answer(Ok(plan.clone())).unwrap();
+        h.ticks(ticks_in(5.0) + 1, COLLISION);
+        h.answer(Ok(plan.clone()))
+            .expect("another way is asked for");
+        (h.nav.state(), h.nav.path_revision())
+    }
+    let curves = CurveFollower::new(FollowParams::default(), CurveFollowParams::default());
+    assert_eq!(held(curves, &plan), (NavState::Following, 2));
+    let aborted = NavState::Aborted(AbortReason::GuardHeld);
+    assert_eq!(held(Probe::rpp(), &plan), (aborted, 1));
+}
+
+/// Driving on towards a block, a way round from where the base was when it asked is not taken: it
+/// stands, asks once more and takes the way from there.
+#[test]
+fn a_way_round_from_a_place_left_behind_is_not_taken() {
+    for within in [Some(0.2), None] {
+        let p = NavigatorParams {
+            park_within_m: within,
+            ..params(OnBlock::Recover)
+        };
+        let mut h = Host::new(p, Probe::rpp());
+        at_speed(&mut h);
+        h.confirm_block();
+        let asked_at = h.pose;
+        h.ticks(ticks_in(0.6), Verdict::Admit);
+        let gone = h.pose.x_m - asked_at.x_m;
+        assert_eq!(gone > 0.1, within.is_some(), "{gone}");
+        let round = |from: Pose2| Planned {
+            path: vec![(from.x_m, 0.0), (0.7, 0.8), (1.4, 0.8), (2.0, 0.0)],
+            ..Planned::default()
+        };
+        h.answer(Ok(round(asked_at))).expect("it asked");
+        if within.is_none() {
+            assert_eq!(h.nav.path_revision(), 2, "it stood, so it is where it was");
+            continue;
+        }
+        assert_eq!(h.nav.path_revision(), 1);
+        assert_eq!(h.tick(Verdict::Admit), Proposal::REST, "it stands for it");
+        assert_eq!(h.nav.state(), NavState::Following);
+        h.answer(Ok(round(h.pose))).expect("and asks at once");
+        assert_eq!(h.nav.path_revision(), 2);
+        assert!(h.tick(Verdict::Admit) != Proposal::REST, "it drives");
+    }
+}
+
+/// Under [`OnBlock::Ask`] a long way round kept while the base still drove on is not offered from
+/// where it stands in the end.
+#[test]
+fn a_kept_way_round_is_offered_only_where_it_begins() {
+    let p = NavigatorParams {
+        park_within_m: Some(0.5),
+        ..params(OnBlock::Ask)
+    };
+    let mut h = Host::new(p, Probe::rpp());
+    h.following();
+    h.confirm_block();
+    h.answer(Ok(long_detour())).expect("it asked");
+    let mut near = h.clone();
+    while near.nav.state() == NavState::Following {
+        near.set_crop(blocked_crop());
+        near.tick(Verdict::Admit);
+    }
+    assert!(
+        near.nav.report().unwrap().options[0].feasible,
+        "still there"
+    );
+    h.pose.x_m = 0.6;
+    h.ticks(ticks_in(0.6), Verdict::Admit);
+    let report = h.nav.report().expect("near the block it asks");
+    assert!(!report.options[0].feasible);
+}
+
+/// A way of two legs blocked on the second one and clear again: the base goes on where it stood,
+/// not back to the first.
+#[test]
+fn a_path_that_clears_is_followed_on_from_where_the_base_is() {
+    let corner = Pose2 {
+        x_m: 0.5,
+        y_m: 0.0,
+        theta_rad: std::f64::consts::FRAC_PI_2,
+    };
+    let start = Pose2::default();
+    let legs = vec![
+        Leg::ahead(start, 0.5, 0.0),
+        Leg::turn(
+            Pose2 {
+                theta_rad: 0.0,
+                ..corner
+            },
+            corner.theta_rad,
+        ),
+        Leg::ahead(corner, 1.5, 0.0),
+    ];
+    let plan = Planned {
+        path: path_of(&legs, 0.01),
+        legs,
+        ..Planned::default()
+    };
+    let goal = Pose2 { y_m: 1.5, ..corner };
+    let wall = costmap(&room(6.0, 0.05, &[(0.0, 1.2, 1.0, 1.3)]), &cost_params());
+    fn goes_on<C: Controller>(controller: C, plan: &Planned, goal: Pose2, wall: &Grid<u8>) {
+        let mut h = Host::new(params(OnBlock::Ask), controller);
+        h.drive = true;
+        h.nav.set_goal(goal, h.now);
+        h.answer(Ok(plan.clone())).unwrap();
+        while h.pose.y_m < 0.5 {
+            h.tick(Verdict::Admit);
+            assert_eq!(h.nav.state(), NavState::Following, "{:?}", h.pose);
+        }
+        while h.nav.state() == NavState::Following {
+            h.set_crop(wall.clone());
+            h.tick(Verdict::Admit);
+        }
+        assert_eq!(h.nav.state(), NavState::Blocked);
+        let stood = h.pose;
+        while h.nav.state() == NavState::Blocked {
+            h.set_crop(clear_crop());
+            h.tick(Verdict::Admit);
+        }
+        while h.nav.state() == NavState::Following {
+            h.tick(Verdict::Admit);
+            assert!(h.pose.y_m > stood.y_m - 0.01, "{stood:?} {:?}", h.pose);
+            assert!(wrap(h.pose.theta_rad - stood.theta_rad).abs() < 0.2);
+        }
+        assert_eq!(h.nav.state(), NavState::Succeeded);
+    }
+    let follow = FollowParams::default();
+    let curves = CurveFollower::new(follow, CurveFollowParams::default());
+    goes_on(curves, &plan, goal, &wall);
+    goes_on(LegFollower::new(follow), &plan, goal, &wall);
+    goes_on(Follower::new(follow), &plan, goal, &wall);
 }
