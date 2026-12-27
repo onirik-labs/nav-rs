@@ -10,11 +10,16 @@ The three crates share one version; `nav-rs` is the one published to crates.io.
 
 ### Breaking
 
-- `controller::ControlInput` has a new field, `legs`: a literal that names every field needs it
-  (`legs: &[]`). Empty, everything is driven by the path as before.
+- `controller::ControlInput` has a new field, `legs`, and `navigator::Planned` too: a literal that
+  names every field needs it (`legs: &[]`; `..Planned::default()`). Empty, everything is driven
+  and checked by the path as before.
+- `navigator::View` has a new field, `points`: give it the points the guard gets, or `None`.
+- `navigator::NavigatorParams` has two new fields, `park_within_m` and `block_slack_m`: a literal that
+  names every field needs them. `None` and 0 keep what it did before.
 - `controller::ControllerSpec` and `controller::LocalController` have a new variant, `Curves`, and
   `footprint::Footprint` has one, `Hull`. All three are now `#[non_exhaustive]`: a `match` on them
   outside the crate needs a wildcard arm, and the next variant breaks nothing.
+- `navigator::Planned` has a new field, `outline`: `None` keeps the navigator's own.
 
 ### Changed
 
@@ -22,6 +27,11 @@ The three crates share one version; `nav-rs` is the one published to crates.io.
   cell no more than `REFERENCE_PADDING_M` (3.5 cm) under its left or right side may leave by that
   side, where before only a straight move was admitted. It may still go no deeper under the nearest
   side, and a deeper cell is judged as before. So the guard admits arcs that it used to stop.
+
+### Fixed
+
+- `navigator::Navigator`: a blocked path that clears is followed on from where the base stands; a
+  controller of legs no longer begins again with the first one.
 
 ### Added
 
@@ -32,6 +42,15 @@ The three crates share one version; `nav-rs` is the one published to crates.io.
   `gap` and MPPI take the box round it.
 - `footprint::Footprint::grown`, an outline with some length more on every side (its padding), and
   `Footprint::bounds`, the box round it.
+- `navigator::Planned::outline` and `Navigator::outline`: a way may bring the outline that it was
+  planned for, a slimmer one where there is no other way. The navigator checks the way with it, the
+  controller is given it, and the host guards with `Navigator::outline`. A pause, a new goal and the
+  goal's end give back the navigator's own.
+- `navigator::NavigatorParams::park_within_m`: a block farther off than this no longer stops a base
+  whose controller does not steer round it; it drives on while a way round is asked for. A way
+  round that begins where the base no longer is is asked for once more, the base standing.
+  `block_slack_m`: the way is checked with an outline this much smaller, so that the noise of a
+  sensor does not read as a block where the way has no room to spare. The guard keeps the whole one.
 - `planner::Leg` and `planner::Gear`: a way as legs, straight or on an arc, forwards or back, or
   turned on the spot. `planner::legs_of` makes them of a path, `planner::round_corners` drives its corners
   on the largest arc of 0.6, 0.4 or 0.25 m that the whole outline has room for, `planner::path_of`
@@ -43,8 +62,9 @@ The three crates share one version; `nav-rs` is the one published to crates.io.
   takes the distance between the wheels, for a drive limited by its faster wheel, and a
   `RoomSpeed`: the top speed where there is room round the outline, less where it is narrow,
   slowed down to ahead of the narrow part.
-- `Controller::follows_legs` and `Controller::legs_ahead`, both with a default: whether a controller
-  drives the legs, and what of them is still ahead of the base.
+- `Controller::follows_legs` and `Controller::legs_ahead`, both with a default, and
+  `Navigator::legs`: with a controller that follows legs the navigator checks those, not the
+  path's points.
 
 ## [0.3.0] - 2026-12-25
 

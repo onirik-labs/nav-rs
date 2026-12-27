@@ -32,7 +32,10 @@ use crate::mux::{Holds, Mux, Owner};
 use crate::navigator::{
     BlockedReport, Navigator, NavigatorParams, Planned, ResolveError, View, clear_around,
 };
-use crate::planner::{PlanError, PlanOpts, Planner, TurningAStar, first_blocked};
+use crate::planner::{
+    Leg, PlanError, PlanOpts, Planner, TurningAStar, first_blocked, legs_blocked, legs_of, path_of,
+    round_corners,
+};
 use crate::state::{AbortReason, Choice, Event, NavState, next};
 use crate::zones::SpeedZones;
 use crate::{Grid, Pose2};
@@ -43,6 +46,9 @@ pub type Rect = (f64, f64, f64, f64);
 /// What the synthetic worlds write: floor seen free, and an occupied cell.
 pub const FLOOR_LOGIT: i8 = -10;
 pub const WALL_LOGIT: i8 = 54;
+
+/// How far off a bend its points on the path may leave it, m.
+const LEG_POINTS_OFF_M: f64 = 0.005;
 
 /// A square room `side_m` across, centred on the origin, at `res` metres per cell: all of it
 /// seen, free floor, occupied wherever `occupied` says of a cell's centre.
@@ -416,6 +422,8 @@ pub struct Sim {
     state: NavState,
     goal: Option<Pose2>,
     path: Vec<(f64, f64)>,
+    /// `path` as legs, for a controller that follows them.
+    legs: Vec<Leg>,
     pose: Pose2,
     /// The twist the base is holding.
     wheels: DiffTwist,
@@ -477,6 +485,7 @@ impl Sim {
             state: NavState::Idle,
             goal: None,
             path: Vec::new(),
+            legs: Vec::new(),
             pose: start,
             wheels: DiffTwist::ZERO,
             teleop: None,
@@ -725,10 +734,14 @@ impl Sim {
         };
         if let (NavState::Following, Some(goal)) = (self.state, self.goal) {
             let fp = self.params.footprint;
+            let blocked = |crop| match self.legs.is_empty() {
+                true => first_blocked(&self.path, crop, &fp),
+                false => legs_blocked(&self.legs, crop, None, &fp),
+            };
             if self
                 .ticks
                 .is_multiple_of(u64::from(self.params.replan_every))
-                && first_blocked(&self.path, &self.crop, &fp).is_some()
+                && blocked(&self.crop).is_some()
                 && let Ok(fresh) = self.planner.plan(
                     self.walled.as_ref().map_or(&self.cost, |w| &w.1),
                     self.believed(),
@@ -736,14 +749,14 @@ impl Sim {
                 )
                 && fresh.len() >= 2
             {
-                self.path = fresh;
+                (self.path, self.legs) = self.rounded(fresh, goal.theta_rad);
                 self.controller.new_path();
                 replanned = true;
             }
             let input = ControlInput {
                 pose: self.believed(),
                 path: &self.path,
-                legs: &[],
+                legs: &self.legs,
                 goal_yaw: goal.theta_rad,
                 crop: Some(&self.crop),
                 movers: &[],
@@ -800,6 +813,21 @@ impl Sim {
         self.state
     }
 
+    /// `path` from where the base stands as legs with its corners rounded, and their points; as it
+    /// is, without legs, for a controller that follows the points.
+    fn rounded(&self, path: Vec<(f64, f64)>, goal_yaw: f64) -> (Vec<(f64, f64)>, Vec<Leg>) {
+        if !self.controller.follows_legs() {
+            return (path, Vec::new());
+        }
+        let cost = self.walled.as_ref().map_or(&self.cost, |w| &w.1);
+        let legs = legs_of(&path, self.believed().theta_rad, goal_yaw);
+        let legs = round_corners(&legs, cost, None, &self.params.footprint);
+        match legs.is_empty() {
+            true => (path, legs),
+            false => (path_of(&legs, LEG_POINTS_OFF_M), legs),
+        }
+    }
+
     fn plan_goal(&mut self, goal: Pose2) -> Result<(), PlanError> {
         let cost = self.walled.as_ref().map_or(&self.cost, |w| &w.1);
         let planned = match self.planner.plan(cost, self.believed(), goal) {
@@ -808,7 +836,7 @@ impl Sim {
         };
         match planned {
             Ok(path) => {
-                self.path = path;
+                (self.path, self.legs) = self.rounded(path, goal.theta_rad);
                 self.controller.new_path();
                 self.state = next(self.state, Event::PlanOk);
                 Ok(())
@@ -835,6 +863,7 @@ impl Sim {
             pose,
             crop: Some(&self.crop),
             crop_seq: self.crop_seq,
+            points: None,
             movers: &[],
             dt: self.params.dt_s,
         };
@@ -873,15 +902,22 @@ impl Sim {
             }
         };
         let err = planned.as_ref().err().copied();
-        let result = planned.map(|path| Planned {
-            unknown_m: unknown_m(&self.world, &path),
-            path,
+        let result = planned.map(|path| {
+            let (path, legs) = self.rounded(path, req.goal.theta_rad);
+            Planned {
+                outline: None,
+                unknown_m: unknown_m(&self.world, &path),
+                legs,
+                path,
+            }
         });
+        let nav = self.nav.as_mut()?;
         let view = View {
             now_ns: now,
             pose: start,
             crop: Some(&self.crop),
             crop_seq: self.crop_seq,
+            points: None,
             movers: &[],
             dt: self.params.dt_s,
         };
@@ -1011,8 +1047,11 @@ fn walled(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::follow_curve::CurveFollowParams;
     use crate::guard::StopReason;
+    use crate::planner::path_length;
     use crate::test_support::pose;
+    use crate::wrap;
 
     fn open_floor() -> Sim {
         Sim::new(
@@ -1038,6 +1077,37 @@ mod tests {
             room_where(8.0, 0.05, |x, _| x > 3.9).at_xy(3.95, 0.0),
             Some(WALL_LOGIT)
         );
+    }
+
+    /// With legs the path is their points, rounded corners and all: a metre driven on the legs is a
+    /// metre of it, with a navigator and without.
+    #[test]
+    fn the_path_of_a_leg_follower_is_its_legs_points() {
+        let world = room(8.0, 0.05, &[(0.6, -1.5, 3.0, 0.8)]);
+        for navigated in [false, true] {
+            let params = SimParams {
+                controller: ControllerSpec::Curves {
+                    follow: FollowParams::default(),
+                    curve: CurveFollowParams::default(),
+                },
+                navigator: navigated.then(NavigatorParams::default),
+                ..SimParams::default()
+            };
+            let mut sim = Sim::new(world.clone(), pose(0.0, 0.0, 90.0), params).unwrap();
+            sim.set_goal(pose(2.0, 1.6, 0.0)).unwrap();
+            let sharpest = |path: &[(f64, f64)]| {
+                let turn = |w: &[(f64, f64)]| {
+                    let yaw = |a: (f64, f64), b: (f64, f64)| (b.1 - a.1).atan2(b.0 - a.0);
+                    wrap(yaw(w[1], w[2]) - yaw(w[0], w[1])).abs()
+                };
+                path.windows(3).map(turn).fold(0.0, f64::max)
+            };
+            assert!(sharpest(sim.path()) < 0.6, "{:?}", sim.path());
+            if !navigated {
+                let metres: f64 = sim.legs.iter().map(Leg::metres).sum();
+                assert!((path_length(sim.path()) - metres).abs() < 0.02);
+            }
+        }
     }
 
     /// Up to speed towards (2, 0), held by the estop, released, resumed: the first three ticks

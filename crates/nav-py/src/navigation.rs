@@ -95,6 +95,7 @@ impl Navigator {
             pose: pose2("pose", pose)?,
             crop,
             crop_seq,
+            points: None,
             movers,
             dt: self.dt,
         })
@@ -265,6 +266,7 @@ impl Navigator {
                 Ok(Planned {
                     path: convert::path(&p, 0)?,
                     unknown_m,
+                    ..Planned::default()
                 })
             }
             (None, Some(e)) => Err(convert::plan_error_of(e)?),

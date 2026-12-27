@@ -314,6 +314,11 @@ impl Footprint {
         }
     }
 
+    /// This outline with every side `m` nearer to the turn centre, but never past half of the way to it.
+    pub(crate) fn shrunk(self, m: f64) -> Self {
+        self.moved(|_, d| (d - m).max(d / 2.0))
+    }
+
     /// The outline with `by_m` more on every side, the padding of a bare one. Less than 0 takes it
     /// off: [`Footprint::validate`] tells whether what is left holds the turn centre.
     pub fn grown(self, by_m: f64) -> Self {
@@ -1032,6 +1037,7 @@ mod tests {
                 let d = inside(x, y);
                 assert_eq!(hull.contains_local(x, y), d >= 0.0, "({x}, {y})");
                 assert_eq!(hull.grown(0.03).contains_local(x, y), d >= -0.03);
+                assert_eq!(hull.shrunk(0.03).contains_local(x, y), d >= 0.03);
                 assert!((hull.depth_local(x, y).unwrap_or(d) - d).abs() < 1e-3);
                 assert!(hull.off_local(x, y) >= (-d).max(0.0) - 1e-3);
                 held += usize::from(d >= 0.0);
