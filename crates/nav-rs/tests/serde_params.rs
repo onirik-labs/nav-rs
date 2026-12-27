@@ -15,7 +15,7 @@ use nav_rs::localize::{LocalizeParams, SearchWindow};
 use nav_rs::mapping::MapperParams;
 use nav_rs::mppi::MppiParams;
 use nav_rs::navigator::{NavigatorParams, OnBlock};
-use nav_rs::planner::PlanOpts;
+use nav_rs::planner::{CurveParams, PlanOpts};
 use nav_rs::sim::{RangeSensor, SimParams, Slip};
 use nav_rs::{Grid, Pose2};
 
@@ -57,6 +57,10 @@ fn a_partial_config_fills_in_from_the_defaults() {
     assert_eq!(
         serde_json::from_str::<PlanOpts>("{}").unwrap(),
         PlanOpts::default()
+    );
+    assert_eq!(
+        serde_json::from_str::<CurveParams>("{}").unwrap(),
+        CurveParams::default()
     );
 }
 

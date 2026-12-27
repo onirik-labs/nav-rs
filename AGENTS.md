@@ -12,14 +12,14 @@ simulator), with Python bindings and an MCP server. Version 0.2.x; the API is st
   follow_legs, follow_curve, mppi, controller, gap, guard, state, navigator, goals, mux, behaviors, blocked, explore, mapping, localize,
   sim, and `mcp` behind the `mcp` feature. `planner/` (`mod.rs`: `PlanError` and the `Planner`
   trait; `astar.rs`, `turning.rs`, `zones.rs`, `check.rs`, `leg.rs`; `spin.rs` with `spin/`: `cells.rs`, `mask.rs`,
-  `tests.rs`; `through.rs` with `through/tests.rs`), `mppi/` (`mod.rs`, `params.rs`, `rollout.rs`, `cost.rs`, `pool.rs`,
+  `way.rs`, `tests.rs`; `curve.rs` with `curve/`: `things.rs`, `field.rs`, `moves.rs`, `site.rs`, `straighten.rs`; `through.rs` with `through/tests.rs`), `mppi/` (`mod.rs`, `params.rs`, `rollout.rs`, `cost.rs`, `pool.rs`,
   `follower.rs`), `explore/` (`mod.rs`: frontiers and grid queries; `floor.rs`, `strategy.rs`,
   `explorer.rs`), `navigator/` (`mod.rs`, `tests.rs`), `goals/` (`mod.rs`: `check_goal`;
   `places.rs`, `mission.rs`), `gap/` (the tests of `gap.rs`), `follow_curve/` (the tests of `follow_curve.rs`), `guard/` (the tests of `guard.rs`: `tests.rs`, `speed_tests.rs`) and
   `zones/` (submodules of `zones.rs`: `geometry.rs`, `raster.rs`, `speed.rs` with `SpeedZones`,
   `tests.rs`) are directories. `check.rs` (crate-private) holds the checks the parameter
   `validate` methods share; `planner/check.rs` is the path check. `tests/` (scenarios, paths,
-  sim_loop, spin_alloc, follow_alloc, serde_params, navigator, wire_codes). `examples/`: quickstart, bring_your_own_loop,
+  sim_loop, spin_alloc, follow_alloc, curve_alloc, curve_scenes, serde_params, navigator, wire_codes). `examples/`: quickstart, bring_your_own_loop,
   custom_controller, keepout_zones, explore, navigator_recovery, mission, localize_slip, mppi_bench.
 - `crates/nav-odometry`: kinematics, tick integrator, gyro yaw; depends on `nav-rs`, not
   published. `tests/paths.rs`, `examples/wheel_odometry.rs`.

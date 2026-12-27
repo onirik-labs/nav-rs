@@ -80,7 +80,7 @@ sentinel. These numbers are frozen: map writers encode cells with them.
 | `denoise`, `zones` | remove speckle, paint keep-out polygons as occupied: they edit the grid before it is costed |
 | `costmap` | `i8` log-odds to `u8` costs, inflated by the footprint; `UnknownPolicy` is `Traverse` or `Forbid` |
 | `footprint` | the base's outline and the checks against it |
-| `planner` | A* on the costmap (`plan`, `plan_turning`, `plan_with_zones`), over cells and headings (`SpinAStar`), through a tight gap (`Through`), the `Planner` trait, path checks |
+| `planner` | A* on the costmap (`plan`, `plan_turning`, `plan_with_zones`), over cells and headings (`SpinAStar`), on arcs and in reverse (`CurveAStar`), through a tight gap (`Through`), the `Planner` trait, path checks |
 | `follow`, `follow_legs`, `follow_curve`, `mppi`, `controller` | regulated pure pursuit, straight legs with turns on the spot, legs on arcs and in reverse, MPPI, and the `Controller` trait the loop holds |
 | `gap` | steering by the points seen now through a gap with centimetres to spare, and the turn rate the base adds by itself |
 | `guard` | sweeps the outline along a command to a stop: admit, slow, limit to a speed zone, or stop |
@@ -107,6 +107,12 @@ sentinel. These numbers are frozen: map writers encode cells with them.
   path it fits one straight leg to the points the sensors see. Give the guard the same points
   (`guard::Areas::points`), or it stops the base at the cells. On the leg, `gap::steer` holds the
   middle of the gap where the map or the pose is off by more than the room there is.
+- **`CurveAStar`** searches x, y and heading, straight and on arcs, ahead and, over the floor you
+  give it for that, back. It finds the way out of a spot with no room for a whole turn and into a
+  door beside a wall. The outline is kept clear exactly, all along every leg; any room to spare is
+  yours to add. It returns legs (`planner::Leg`), not points, so it is no `Planner` and `Sim` does
+  not offer it: `follow_curve::CurveFollower` drives them. Keep the planner from one plan to the
+  next, and search in slices with `begin` and `go_on` where a call may not take long.
 
 ## Choosing a controller
 
@@ -121,7 +127,7 @@ sentinel. These numbers are frozen: map writers encode cells with them.
 - **Curves** (`follow_curve::CurveFollower`) drives a way given as legs (`planner::Leg`): straight
   or on an arc, forwards or back, with a stop only where the base turns on the spot or changes
   gear. It goes as fast as the room round the outline allows. `planner::legs_of` and
-  `planner::round_corners` make such legs of a `SpinAStar` path.
+  `planner::round_corners` make such legs of a `SpinAStar` path; `CurveAStar` returns them.
 
 All sit behind the guard: none can send a twist the guard has not judged. In `Sim`, choose with
 `SimParams::controller` (`ControllerSpec::Rpp`, `Mppi`, `Legs` or `Curves`).

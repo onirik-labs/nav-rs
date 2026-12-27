@@ -74,10 +74,11 @@ use nav_rs::navigator::{
     Planned, Proposal, ResolveError, View, choice_from_name, choice_name, clear_around,
 };
 use nav_rs::planner::{
-    AStar, Gear, Leg as PlannedLeg, Nearest, PlanError, PlanOpts, Planner, Refused, SCAN_STEP_RAD,
-    SpinAStar, Through, Tight, TightWhy, TurningAStar, Turns, Unreached, ZonedAStar, first_blocked,
-    legs_blocked, legs_clear, legs_of, path_length, path_of, plan, plan_turning, plan_valid,
-    plan_with_zones, round_corners, simplify,
+    AStar, CurveAStar, CurveFloor, CurveGoal, CurveNearest, CurveParams, CurveProgress,
+    CurveUnreached, Gear, Leg as PlannedLeg, Nearest, PlanError, PlanOpts, Planner, Refused,
+    SCAN_STEP_RAD, SpinAStar, Through, Tight, TightWhy, TurningAStar, Turns, Unreached, ZonedAStar,
+    first_blocked, legs_blocked, legs_clear, legs_of, path_length, path_of, plan, plan_turning,
+    plan_valid, plan_with_zones, round_corners, simplify,
 };
 use nav_rs::sim::{
     FLOOR_LOGIT, Noise, RangeSensor, Rect, Sim, SimParams, Slip, Tick, WALL_LOGIT, room, room_where,
