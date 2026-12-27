@@ -89,7 +89,7 @@ fn covering(fp: &Footprint, dx: f64, dy: f64) -> Bins {
     let mut at = [f64::NAN; 8 + 4 * CUTS];
     at[..8].copy_from_slice(&[a, -a, b, -b, c, half - c, d, half - d]);
     if let Footprint::Hull(hull) = fp {
-        for ([nx, ny, d], at) in hull.cuts.iter().zip(at[8..].chunks_exact_mut(4)) {
+        for ([nx, ny, d], at) in hull.cuts.iter().zip(at[8..].as_chunks_mut::<4>().0) {
             let (to, off) = (ny.atan2(*nx), (d / (r * nx.hypot(*ny))).acos());
             at.copy_from_slice(&[to + off, to - off, -to + off, -to - off]);
         }
