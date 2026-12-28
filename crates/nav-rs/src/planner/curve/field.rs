@@ -2,7 +2,10 @@
 
 use crate::Grid;
 
-/// A disc may not stand here.
+/// The way is for a disc as wide as the base, or where none leads to the goal for one of 2/3 or 1/3 of
+/// that, or for a point: it then goes through the gap that lacks the least, to a third.
+pub(super) const DISCS: usize = 4;
+/// The disc in hand may not stand here.
 const NARROW: u8 = 1;
 /// Nor may the turn centre of the base.
 const TAKEN: u8 = 2;
@@ -11,6 +14,8 @@ const TAKEN: u8 = 2;
 const TAIL: u8 = 4;
 /// Looked at from the start.
 const SEEN: u8 = 8;
+/// Shifted by which one it is: one of the [`DISCS`] but the last may not stand here.
+const NO_DISC: u8 = 16;
 
 /// A step along a side of a cell and one across where nothing is near, in parts of a cell: their
 /// ratio is within 1 % of the diagonal's.
@@ -46,10 +51,6 @@ impl Field {
     /// `rate` is how much longer driving takes, by cost.
     pub fn clear<T>(&mut self, map: &Grid<T>, rate: impl Fn(u8) -> f64) {
         let n = map.data.len();
-        self.parts.clear();
-        self.parts.resize(n, NONE);
-        self.way_m.clear();
-        self.way_m.resize(n, 0.0);
         self.steps.clear();
         self.steps.extend((0..=u8::MAX).map(|c| {
             let rate = rate(c).clamp(1.0, DEAREST);
@@ -57,10 +58,6 @@ impl Field {
         }));
         self.kind.clear();
         self.kind.resize(n, 0);
-        self.next.clear();
-        self.next.resize(n, NONE);
-        self.bearing.clear();
-        self.bearing.resize(n, f32::NAN);
         let ring = self.steps.iter().fold(0, |a, s| a.max(s[1])) as usize + 1;
         self.open.resize_with(ring, Vec::new);
         self.open.iter_mut().for_each(Vec::clear);
@@ -72,7 +69,7 @@ impl Field {
         self.kind[i] |= TAKEN;
     }
 
-    /// No disc of radius `r` with its middle within it of `(x, y)`.
+    /// No disc of radius `r`, nor a smaller one, with its middle within its own of `(x, y)`.
     pub fn stamp<T: Copy>(&mut self, map: &Grid<T>, (x, y): (f64, f64), r: f64) {
         let cells = |from: f64, n: usize| {
             let first = ((from - r) / map.res).max(0.0) as usize;
@@ -81,16 +78,41 @@ impl Field {
         for iy in cells(y - map.origin_y, map.height) {
             for ix in cells(x - map.origin_x, map.width) {
                 let (cx, cy) = map.center(ix, iy);
-                if (cx - x) * (cx - x) + (cy - y) * (cy - y) <= r * r {
-                    self.kind[iy * map.width + ix] |= NARROW;
+                let off = (cx - x) * (cx - x) + (cy - y) * (cy - y);
+                for disc in 0..DISCS - 1 {
+                    let r = r * (1.0 - disc as f64 / (DISCS - 1) as f64);
+                    if off > r * r {
+                        break;
+                    }
+                    self.kind[iy * map.width + ix] |= NO_DISC << disc;
                 }
             }
         }
     }
 
-    /// Work it out from `goal`. Where that is taken, from what lies within `within_m` of it. A
-    /// narrow place round it, to `round_m`, is left as it was entered.
-    pub fn spread(&mut self, map: &Grid<u8>, goal: (f64, f64), within_m: f64, round_m: f64) {
+    /// Work it out from `goal`, for one of the [`DISCS`]. Where that is taken, from what lies within
+    /// `within_m` of it. A narrow place round it, to `round_m`, is left as it was entered.
+    pub fn spread(
+        &mut self,
+        map: &Grid<u8>,
+        goal: (f64, f64),
+        within_m: f64,
+        round_m: f64,
+        disc: usize,
+    ) {
+        let n = map.data.len();
+        self.parts.clear();
+        self.parts.resize(n, NONE);
+        self.way_m.clear();
+        self.way_m.resize(n, 0.0);
+        self.next.clear();
+        self.next.resize(n, NONE);
+        self.bearing.clear();
+        self.bearing.resize(n, f32::NAN);
+        for kind in &mut self.kind {
+            let is_narrow = disc < DISCS - 1 && *kind & NO_DISC << disc != 0;
+            *kind = *kind & !(NARROW | TAIL | SEEN) | if is_narrow { NARROW } else { 0 };
+        }
         let Some((gx, gy)) = map.cell_of(goal.0, goal.1) else {
             return;
         };
@@ -169,6 +191,16 @@ impl Field {
             self.open[now] = list;
             at += 1;
         }
+    }
+
+    /// The place reached that is nearest to `to` in a straight line, and how far from it that is, m.
+    pub fn nearest(&self, map: &Grid<u8>, to: (f64, f64)) -> Option<((f64, f64), f64)> {
+        let reached = (0..self.parts.len()).filter(|&i| self.parts[i] != NONE);
+        let places = reached.map(|i| {
+            let (x, y) = map.center(i % map.width, i / map.width);
+            ((x, y), (x - to.0).hypot(y - to.1))
+        });
+        places.min_by(|a, b| a.1.total_cmp(&b.1))
     }
 
     /// From cell `i`, m, and `None` where no way leads from it.
@@ -253,7 +285,7 @@ mod tests {
                 field.take(y * 40 + 20);
                 field.stamp(&map, map.center(20, y), 0.3);
             }
-            field.spread(&map, (3.0, 3.0), 0.0, 0.5);
+            field.spread(&map, (3.0, 3.0), 0.0, 0.5, 0);
             assert_eq!(field.left_m(30 * 40 + 30), Some(0.0));
             assert_eq!(field.left_m(30 * 40 + 20), None);
             for x in [10, 19] {

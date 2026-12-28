@@ -31,6 +31,9 @@ use things::Stand;
 const PLACE_M: f64 = 0.03;
 /// The heading asked for at the goal is turned to from this near, rad: whole steps rarely meet it.
 const ONTO_RAD: f64 = 0.3;
+/// A search that has looked at so many states and got no nearer is held up at a place that costs more
+/// than the way left says, a door it has to turn into: it would first look at all the floor before it.
+const STALLED: usize = 1000;
 /// No state.
 const NONE: u32 = u32::MAX;
 
@@ -55,7 +58,7 @@ pub struct CurveParams {
     /// something is within: so a way through a door keeps to its middle.
     pub near_weight: f64,
     /// Over 1 the search runs for the goal and looks at less; the way may then be as much slower
-    /// than the best one.
+    /// than the best one, and slower still where it is held up on the way and has to run on.
     pub haste: f64,
     /// A search that has made so many states ends. The memory is taken for them, once.
     pub max_states: usize,
@@ -215,7 +218,8 @@ pub struct CurveNearest {
     /// What is left to the goal from there, m.
     pub left_m: f64,
     /// `left_m` is the way for a disc as wide as the base, floor nobody has seen taken for floor.
-    /// Otherwise no such way exists and it is the straight line.
+    /// Otherwise no such way exists and it is the one through the gap that lacks the least. To a goal
+    /// that is shut in it is that to the floor nearest to it, and the line from there.
     pub by_way: bool,
 }
 
@@ -264,6 +268,8 @@ struct Work {
     plan: u32,
     /// The lowest first: the time, then the state.
     open: BinaryHeap<Reverse<u64>>,
+    /// The same by the time left alone.
+    onward: BinaryHeap<Reverse<u64>>,
 }
 
 /// What the next [`CurveAStar::go_on`] goes on with.
@@ -313,6 +319,9 @@ pub struct CurveAStar {
     since: usize,
     /// The state nearest to the goal and what is left from it, m.
     best: (u32, f64),
+    /// States looked at since the last that got nearer, and whether they ever were [`STALLED`].
+    held: usize,
+    is_stalled: bool,
     gave_up: bool,
 }
 
@@ -325,6 +334,7 @@ impl CurveAStar {
             slots: vec![Slot::default(); (2 * n).next_power_of_two()],
             plan: 0,
             open: BinaryHeap::with_capacity(n),
+            onward: BinaryHeap::with_capacity(n),
         };
         Self {
             site: Site::new(&params),
@@ -335,6 +345,8 @@ impl CurveAStar {
             last: None,
             since: 0,
             best: (0, 0.0),
+            held: 0,
+            is_stalled: false,
             gave_up: false,
         }
     }
@@ -407,6 +419,7 @@ impl CurveAStar {
         self.work.clear();
         self.gave_up = false;
         (self.last, self.since) = (None, 0);
+        (self.held, self.is_stalled) = (0, false);
         let left_m = self.site.left_m(start.x_m, start.y_m).unwrap_or(0.0);
         self.best = (0, left_m);
         self.work.push(
@@ -493,11 +506,18 @@ impl CurveAStar {
 
     /// Take the most promising state and look at every move from it.
     fn look(&mut self, goal: &CurveGoal) {
-        let Some(Reverse(next)) = self.work.open.pop() else {
+        self.held += 1;
+        self.is_stalled |= self.held >= STALLED;
+        // Stalled, every other one is the one with the least left, whatever it took to get there.
+        let onward = (self.is_stalled && self.held.is_multiple_of(2))
+            .then(|| self.work.onward.pop())
+            .flatten();
+        let Some(Reverse(next)) = onward.or_else(|| self.work.open.pop()) else {
             return self.end_best();
         };
         // It is worth no more than what is found already.
         if let Some((state, _, all_s)) = self.last
+            && onward.is_none()
             && f64::from(f32::from_bits((next >> 32) as u32)) >= all_s
         {
             return self.end(state, true);
@@ -597,9 +617,10 @@ impl CurveAStar {
         };
         let yaw = self.site.headings.rad(heading);
         let rest_s = self.params.haste * self.site.rest_s(x, y, yaw, left_m, &self.params);
-        let i = self.work.push(key, state, time_s + rest_s as f32);
+        let i = self.work.push(key, state, rest_s as f32);
         if left_m < self.best.1 {
             self.best = (i, left_m);
+            self.held = 0;
         }
     }
 
@@ -658,6 +679,7 @@ impl Work {
     fn clear(&mut self) {
         self.states.clear();
         self.open.clear();
+        self.onward.clear();
         self.plan = self.plan.wrapping_add(1);
         if self.plan == 0 {
             self.slots.fill(Slot::default());
@@ -685,7 +707,7 @@ impl Work {
         !old.is_done && time_s < old.time_s
     }
 
-    fn push(&mut self, key: u64, state: State, worth: f32) -> u32 {
+    fn push(&mut self, key: u64, state: State, rest_s: f32) -> u32 {
         let i = self.states.len() as u32;
         let slot = self.slot(key);
         self.slots[slot] = Slot {
@@ -695,8 +717,9 @@ impl Work {
         };
         self.states.push(state);
         // Floats that are not negative order like their bits.
-        let worth = u64::from(worth.to_bits()) << 32 | u64::from(i);
-        self.open.push(Reverse(worth));
+        let worth = |s: f32| Reverse(u64::from(s.to_bits()) << 32 | u64::from(i));
+        self.open.push(worth(state.time_s + rest_s));
+        self.onward.push(worth(rest_s));
         i
     }
 }

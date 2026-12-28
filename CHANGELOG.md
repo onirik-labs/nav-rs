@@ -82,7 +82,8 @@ The three crates share one version; `nav-rs` is the one published to crates.io.
   goal (`planner::CurveGoal`) is a place, a pose or any test of a pose. `plan` answers in one call;
   `begin` and `go_on` search in slices of so many states (`planner::CurveProgress`). Where it finds
   no way, `planner::CurveUnreached` holds the nearest pose and the way there
-  (`planner::CurveNearest`).
+  (`planner::CurveNearest`): nearest by the way left over the floor, and where every way is too narrow
+  by the one through the gap that lacks the least, not by the straight line through a wall.
 
 ## [0.3.0] - 2026-12-25
 

@@ -640,8 +640,9 @@ fn a_goal_out_of_reach_gives_the_nearest_pose() {
     assert!(!nearest.by_way);
     let line_m = (nearest.at.x_m - 4.5).hypot(nearest.at.y_m - 3.0);
     assert!(
-        (nearest.left_m - line_m).abs() < 1e-9 && line_m < 1.9,
-        "{line_m}"
+        (nearest.left_m - line_m).abs() < 2.0 * RES && line_m < 1.9,
+        "{line_m}, {}",
+        nearest.left_m
     );
 
     let mut unseen = two_rooms(1.0);
@@ -665,6 +666,80 @@ fn a_goal_out_of_reach_gives_the_nearest_pose() {
             .unwrap_err();
         assert_eq!((u.error, u.nearest), (error, None));
     }
+}
+
+/// Out of a corridor by a door in its side, through a hall and by a second door back to right behind
+/// the corridor's end. Each door leaves the base 2.5 cm: into one it takes far longer than the way
+/// left says, and the search must not look at the whole corridor first.
+#[test]
+fn a_goal_behind_the_wall_is_found_the_long_way_round() {
+    let mut scene = Scene::new(11.0, 5.0);
+    scene.size = SLIM;
+    for y in [[0.0, 2.5], [3.6, 5.0]] {
+        scene.put([8.0, 8.1, y[0], y[1]]);
+    }
+    for x in [[0.0, 6.6], [7.2, 8.6], [9.2, 11.0]] {
+        scene.put([x[0], x[1], 1.0, 1.3]);
+    }
+    let cost = scene.cost();
+    let mut floor = CurveFloor::new(&cost);
+    floor.back = Some(&cost);
+    let start = pose(1.0, 0.55, 0.0);
+    let mut planner = CurveAStar::new(CurveParams {
+        max_states: 10_000,
+        ..params(SLIM)
+    });
+    let legs = planner.plan(&floor, start, &CurveGoal::place((8.7, 0.55), 0.1));
+    let legs = legs.unwrap_or_else(|u| panic!("{:?} left", u.nearest.map(|n| n.left_m)));
+    let least = walk(SLIM, &things(&cost, &[]), start, &legs);
+    let way_m: f64 = legs.iter().map(Leg::metres).sum();
+    println!("{} states, {way_m:.1} m, {least:.3} m", planner.states());
+    assert!(least >= 0.0 && way_m < 13.0, "{least} m, {way_m} m");
+}
+
+/// The goal lies right behind the wall, and the gap that is nearly wide enough is 3 m along it: there
+/// the base waits best, not at the wall and not at the crack in it.
+#[test]
+fn with_no_way_the_nearest_pose_is_before_the_widest_gap() {
+    let (start, goal) = (pose(1.2, 1.0, 180.0), CurveGoal::place((3.6, 0.9), 0.1));
+    let mut scene = Scene::new(6.0, 5.0);
+    for y in [[0.0, 0.85], [0.95, 3.6], [4.0, 5.0]] {
+        scene.put([3.0, 3.1, y[0], y[1]]);
+    }
+    let nearest = |scene: &Scene| {
+        let u = plan(scene, None, None, start, &goal).unwrap_err();
+        u.nearest.unwrap()
+    };
+    let near = nearest(&scene);
+    assert!(!near.by_way, "{near:?}");
+    let (x, y) = (near.at.x_m, near.at.y_m);
+    assert!(x < 3.0 && (y - 3.8).abs() < 0.5, "{near:?}");
+    assert!(near.left_m > 2.5, "{near:?}");
+    // Without that gap the crack is what there is.
+    scene.put([3.0, 3.1, 3.6, 4.0]);
+    let near = nearest(&scene);
+    assert!((near.at.y_m - 0.9).abs() < 0.4, "{near:?}");
+}
+
+/// A goal shut in on every side, beside a wall: the base goes round the wall to it, and does not wait
+/// behind the wall, though the line from there is short.
+#[test]
+fn a_goal_shut_in_is_come_near_to_on_its_own_side_of_the_wall() {
+    let mut scene = two_rooms(0.0);
+    scene.fill([3.0, 3.1, 2.7, 3.7], FLOOR_LOGIT);
+    scene.walls.retain(|w| w[0] != 3.0);
+    scene.put([3.0, 3.1, 0.0, 2.7]);
+    scene.put([3.0, 3.1, 3.7, 4.0]);
+    for [x0, x1, y0, y1] in [[3.3, 4.0, 0.4, 0.5], [3.3, 4.0, 1.1, 1.2]] {
+        scene.put([x0, x1, y0, y1]);
+    }
+    scene.put([3.3, 3.4, 0.4, 1.2]);
+    scene.put([3.9, 4.0, 0.4, 1.2]);
+    let goal = CurveGoal::place((3.65, 0.8), 0.1);
+    let u = plan(&scene, None, None, pose(1.2, 1.0, 180.0), &goal).unwrap_err();
+    let near = u.nearest.unwrap();
+    assert!(near.at.x_m > 3.1 && !near.by_way, "{near:?}");
+    assert!((0.3..1.2).contains(&near.left_m), "{near:?}");
 }
 
 #[test]

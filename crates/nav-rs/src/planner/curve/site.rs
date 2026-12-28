@@ -9,7 +9,7 @@ use crate::guard::TRIM_MARGIN_RAD;
 use crate::planner::{Gear, Leg, PlanError};
 use crate::{Grid, Pose2, wrap_pi};
 
-use super::field::Field;
+use super::field::{DISCS, Field};
 use super::moves::{BACK, BEND, Headings, LEFT, LOOKS, MOVES, Move, STEP_M, leg_time_s, motion};
 use super::things::{Held, Motion, Shape, Stand, Things};
 use super::{CurveFloor, CurveGoal, CurveParams, PLACE_M};
@@ -57,7 +57,10 @@ pub(super) struct Site {
     near_weight: f64,
     to_goal: Field,
     goal: (f64, f64),
-    by_way: bool,
+    /// Which of the [`DISCS`] the way left is for, `None` where none gets there.
+    disc: Option<usize>,
+    /// How far from the goal that way ends, m, where the goal is shut in.
+    short_m: f64,
 }
 
 /// A leg turns by no more than this in a piece that is looked at as one.
@@ -128,7 +131,8 @@ impl Site {
             near_weight: p.near_weight,
             to_goal: Field::default(),
             goal: (0.0, 0.0),
-            by_way: false,
+            disc: None,
+            short_m: 0.0,
         }
     }
 
@@ -224,9 +228,22 @@ impl Site {
 
         self.goal = goal.at;
         let round_m = p.footprint.circumscribed_m();
-        self.to_goal.spread(map, goal.at, goal.within_m, round_m);
         let here = map.cell_of(start.x_m, start.y_m);
-        self.by_way = here.is_some_and(|(x, y)| self.to_goal.leads(y * w + x, w));
+        let widest = |field: &mut Field, to, within_m| {
+            (0..DISCS).find(|&disc| {
+                field.spread(map, to, within_m, round_m, disc);
+                here.is_some_and(|(x, y)| field.leads(y * w + x, w))
+            })
+        };
+        let field = &mut self.to_goal;
+        (self.disc, self.short_m) = (widest(field, goal.at, goal.within_m), 0.0);
+        if self.disc.is_none() {
+            // Shut in: then to the floor nearest to it that a point gets to from here.
+            field.spread(map, (start.x_m, start.y_m), 0.0, round_m, DISCS - 1);
+            if let Some((to, short_m)) = field.nearest(map, goal.at) {
+                (self.disc, self.short_m) = (widest(field, to, 0.0), short_m);
+            }
+        }
 
         // A cell with a point in it counts as taken once the base stands on something.
         let on_floor = self
@@ -266,7 +283,7 @@ impl Site {
     }
 
     pub fn by_way(&self) -> bool {
-        self.by_way
+        self.disc == Some(0) && self.short_m == 0.0
     }
 
     /// Why a search that found no way has none.
@@ -290,10 +307,10 @@ impl Site {
         Some(iy * self.cost.width + ix)
     }
 
-    /// What is left to the goal, m: the way, or the straight line where no way led from the start.
+    /// What is left to the goal, m: the way, or the straight line where the start stands on no floor.
     pub fn left_m(&self, x: f64, y: f64) -> Option<f64> {
-        if self.by_way {
-            self.to_goal.left_m(self.cell(x, y)?)
+        if self.disc.is_some() {
+            Some(self.to_goal.left_m(self.cell(x, y)?)? + self.short_m)
         } else {
             Some((x - self.goal.0).hypot(y - self.goal.1))
         }
@@ -302,7 +319,7 @@ impl Site {
     /// The least time from here at heading `yaw`: along the way left, and what the base has to turn
     /// onto it first, unless it goes back along it.
     pub fn rest_s(&mut self, x: f64, y: f64, yaw: f64, left_m: f64, p: &CurveParams) -> f64 {
-        let way = self.cell(x, y).filter(|_| self.by_way);
+        let way = self.cell(x, y).filter(|_| self.disc.is_some());
         let ahead_s = way.map_or(left_m, |i| self.to_goal.dear_m(i)) / p.limits.v_max;
         let bearing = match way {
             Some(i) => self.to_goal.bearing(i, self.cost.width),
