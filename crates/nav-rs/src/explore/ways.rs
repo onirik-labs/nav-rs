@@ -16,6 +16,8 @@ pub enum Ahead {
     Here,
     /// There is one, and it can be driven up to here.
     To(Pose2),
+    /// None, and this is as near as the base gets, by the way that it would take were it narrower.
+    Nearest(Pose2),
 }
 
 /// The caller's planner. Any `FnMut(Pose2, Pose2) -> Option<Vec<(f64, f64)>>` is one that finds

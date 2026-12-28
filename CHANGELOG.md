@@ -20,6 +20,7 @@ The three crates share one version; `nav-rs` is the one published to crates.io.
   `footprint::Footprint` has one, `Hull`. All three are now `#[non_exhaustive]`: a `match` on them
   outside the crate needs a wildcard arm, and the next variant breaks nothing.
 - `navigator::Planned` has a new field, `outline`: `None` keeps the navigator's own.
+- `explore::Ahead` has a new variant, `Nearest`: a `match` on it needs an arm for that.
 
 ### Changed
 
@@ -37,11 +38,15 @@ The three crates share one version; `nav-rs` is the one published to crates.io.
 
 ### Fixed
 
+- `explore::Explorer`: with a pose that wavers while the base stands, the views from where it stood were new ones at
+  each step, and with no way to any of them it went on trying them and never came to an end.
 - `navigator::Navigator`: a blocked path that clears is followed on from where the base stands; a
   controller of legs no longer begins again with the first one.
 
 ### Added
 
+- `explore::Ahead::Nearest`: no way leads to the target, and this is as near as the base gets. The patience of the
+  explorer then runs from there on, and not anew from where the base has got to.
 - `planner::CurveHold`: keeps to the place that `CurveAStar` has come back with where no way leads to the
   goal. One return more or less in a gap that is about as wide as the base makes another place the
   nearest; `CurveHold::yields_to` says when the new one is to be taken: a gap has opened, the way left

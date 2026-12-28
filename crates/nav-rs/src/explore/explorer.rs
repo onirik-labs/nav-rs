@@ -317,7 +317,11 @@ impl<S: Strategy> Explorer<S> {
 
     /// Over, unless it began just now and may pass.
     fn stuck(&mut self, end: End, now_ns: u64) -> Step {
-        let since_ns = *self.stuck_ns.get_or_insert(now_ns);
+        let mut since_ns = *self.stuck_ns.get_or_insert(now_ns);
+        // As near as it gets, it has been patient on the way there.
+        if end == End::Nearest {
+            since_ns = since_ns.min(self.shut_ns.unwrap_or(since_ns));
+        }
         let for_s = now_ns.saturating_sub(since_ns) as f64 * 1e-9;
         if self.since_ns.is_none() || for_s >= self.params.patience_s {
             let here = spot(&self.at);
@@ -352,9 +356,12 @@ impl<S: Strategy> Explorer<S> {
         Step::Go(goal)
     }
 
-    /// The seen part of a way to the target over unseen floor, up to `stop`.
-    fn go_on(&mut self, stop: Pose2, now_ns: u64, known: &Known) -> Step {
-        self.shut_ns = None;
+    /// The seen part of a way to the target over unseen floor, up to `stop`, or as near as it gets.
+    fn go_on(&mut self, ahead: Ahead, stop: Pose2, now_ns: u64, known: &Known) -> Step {
+        self.shut_ns = match ahead {
+            Ahead::Nearest(_) => self.shut_ns.or(Some(now_ns)),
+            _ => None,
+        };
         let step = self.go(stop, now_ns, known, None);
         if let Some(c) = &mut self.current {
             c.rolls_ns = Some(now_ns);
@@ -420,8 +427,10 @@ impl<S: Strategy> Explorer<S> {
             return step;
         }
         match self.place().map(|any| ways.ahead(at, any)) {
-            Some(Ahead::To(stop)) if off(&stop) > off(&goal) + SAME_M => {
-                self.go_on(stop, now_ns, known)
+            Some(ahead @ (Ahead::To(stop) | Ahead::Nearest(stop)))
+                if off(&stop) > off(&goal) + SAME_M =>
+            {
+                self.go_on(ahead, stop, now_ns, known)
             }
             _ => Step::Keep,
         }
@@ -497,9 +506,12 @@ impl<S: Strategy> Explorer<S> {
         }
         let same_rad = self.strategy.same_rad();
         let here = |q: &Pose2| (q.x_m - at.x_m).hypot(q.y_m - at.y_m) < g.res;
-        // One way leads to all headings of a spot, but for that where the base stands.
-        let one_way =
-            |a: &Pose2, b: &Pose2| spot(a) == spot(b) && (!here(a) || a.theta_rad == b.theta_rad);
+        // One way leads to all headings of a spot, but for that where the base stands. The views from there are
+        // offered by its pose, which is never twice the same: they are where no point of the base is half a cell off.
+        let one_way = |a: &Pose2, b: &Pose2| match here(a) && here(b) {
+            true => wrap(a.theta_rad - b.theta_rad).abs() * p.clearance_m <= 0.5 * g.res,
+            false => spot(a) == spot(b),
+        };
         let led_to = led_to(g, at);
         let led = |q: &Pose2| {
             here(q)
@@ -537,13 +549,13 @@ impl<S: Strategy> Explorer<S> {
                 + match ahead {
                     Ahead::NotAsked => f64::INFINITY,
                     Ahead::Here => BACK_M,
-                    Ahead::NoWay | Ahead::To(_) => 0.0,
+                    Ahead::NoWay | Ahead::To(_) | Ahead::Nearest(_) => 0.0,
                 };
             match ahead {
-                Ahead::To(stop)
+                Ahead::To(stop) | Ahead::Nearest(stop)
                     if !stays(&stop) && !self.empty.iter().any(|e| same(e, &stop, same_rad)) =>
                 {
-                    return self.go_on(stop, now_ns, known);
+                    return self.go_on(ahead, stop, now_ns, known);
                 }
                 Ahead::NoWay => {
                     if let Some(step) = self.go_near(now_ns, at, known, ways) {
@@ -694,7 +706,7 @@ mod tests {
     use super::*;
     use crate::Grid;
     use crate::cells::GRID_UNKNOWN;
-    use crate::explore::{Frontiers, OCCUPIED_CELL, Toward};
+    use crate::explore::{Cone, Frontiers, OCCUPIED_CELL, Toward, Views};
     use crate::test_support::{SEEN_FREE, floor, pose};
 
     type Route = fn(Pose2, Pose2) -> Option<Vec<(f64, f64)>>;
@@ -1369,6 +1381,78 @@ mod tests {
         assert_eq!(e.step(S, at, false, &known, |_, _| None), Step::Wait);
         let step = e.step(6 * S, at, false, &known, |_, _| None);
         assert_eq!(step, Step::Done(End::NoWay));
+    }
+
+    /// The pose is never twice the same, also of a base that stands. The views from where it stands are then not either.
+    #[test]
+    fn with_a_pose_that_wavers_it_comes_to_an_end_as_soon() {
+        let known = strip();
+        let cone = Cone {
+            ahead_m: 0.2,
+            near_m: 0.8,
+            far_m: 1.9,
+            half_angle_rad: 0.4,
+        };
+        let steps = |waver: f64| {
+            let toward = Toward {
+                inner: Views::new(cone).unwrap(),
+                targets: [(3.0, 3.5)].into(),
+            };
+            let mut e = Explorer::new(ExplorerParams::default(), toward).unwrap();
+            let on = pose(3.0, 2.0, 0.0);
+            let mut ways = Bold {
+                ahead: Ahead::To(on),
+                nearest: None,
+                route: |_, _| None,
+            };
+            let step = e.step_by(0, pose(2.0, 2.0, 0.0), false, &known, &mut ways);
+            assert_eq!(step, Step::Go(on));
+            ways.ahead = Ahead::NoWay;
+            (1..100).position(|k| {
+                let off = waver * f64::from(k % 3 - 1);
+                let at = pose(3.0 + 0.003 * off, 2.0 - 0.003 * off, 0.1 * off);
+                let step = e.step_by(k as u64 * S, at, false, &known, &mut ways);
+                matches!(step, Step::Done(_))
+            })
+        };
+        let still = steps(0.0).expect("an end");
+        assert!(still > 1, "one step is no round");
+        assert_eq!(steps(1.0), Some(still));
+    }
+
+    /// The patience is for a way that has closed. This one has been shut all the way to the nearest place.
+    #[test]
+    fn at_the_nearest_place_it_has_been_patient_on_the_way_there() {
+        let known = all_but_the_target();
+        let near = pose(4.0, 2.0, 0.0);
+        let over = |ahead, took_s: u64| {
+            let params = ExplorerParams {
+                patience_s: 5.0,
+                ..ExplorerParams::default()
+            };
+            let toward = Toward {
+                inner: Fixed(vec![]),
+                targets: [(5.025, 2.025)].into(),
+            };
+            let mut e = Explorer::new(params, toward).unwrap();
+            let mut ways = Bold {
+                ahead,
+                nearest: Some(near),
+                route: |_, _| None,
+            };
+            let step = e.step_by(0, pose(2.0, 2.0, 0.0), false, &known, &mut ways);
+            assert_eq!(step, Step::Go(near));
+            ways.ahead = Ahead::NoWay;
+            let mut ends = (0..30u64).map(|k| {
+                let now_ns = took_s * S + k * S / 2;
+                e.step_by(now_ns, near, false, &known, &mut ways)
+            });
+            ends.position(|s| s == Step::Done(End::Nearest)).unwrap()
+        };
+        // It tries once more what it has given up.
+        assert!(over(Ahead::Nearest(near), 20) <= 1);
+        assert!(over(Ahead::Nearest(near), 2) >= 6);
+        assert!(over(Ahead::To(near), 20) >= 10, "that way has just ended");
     }
 
     /// A planner that has a way but cannot begin it here may from a little farther back.
