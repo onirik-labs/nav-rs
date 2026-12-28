@@ -42,6 +42,10 @@ The three crates share one version; `nav-rs` is the one published to crates.io.
 
 ### Added
 
+- `planner::CurveHold`: keeps to the place that `CurveAStar` has come back with where no way leads to the
+  goal. One return more or less in a gap that is about as wide as the base makes another place the
+  nearest; `CurveHold::yields_to` says when the new one is to be taken: a gap has opened, the way left
+  is shut on two maps, or it is nearer by the map as it was.
 - `footprint::Hull` and `Footprint::Hull`: a box with its corners cut off, for a base whose wheels stand
   out from its frame. `Hull::new` makes it of the corners of its left half and refuses what is no such
   outline; in a config it is `{"Hull": {"left_m": [[x, y], ...]}}`, in Python `{"left_m": [...]}`.

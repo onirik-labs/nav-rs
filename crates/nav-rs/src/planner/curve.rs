@@ -7,6 +7,7 @@
 //! and cells the guard judges and against floor nobody has seen.
 
 mod field;
+mod hold;
 mod moves;
 mod site;
 mod straighten;
@@ -22,6 +23,7 @@ use crate::footprint::{Footprint, Points};
 use crate::{Grid, Pose2, wrap_pi};
 
 use super::{Leg, PlanError};
+pub use hold::CurveHold;
 use moves::{AHEAD, BACK, HEADINGS, LEFT, MOVES, STEP_M, change_s};
 use site::Site;
 use straighten::{Few, Kind, Straighten, onto};

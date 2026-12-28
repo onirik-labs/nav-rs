@@ -282,6 +282,11 @@ impl Site {
         !self.back_cost.is_empty()
     }
 
+    /// The way left, by the cells of the map read last, and which of the [`DISCS`] it is for.
+    pub fn measure(&self) -> (&Grid<u8>, &Field, Option<usize>) {
+        (&self.cost, &self.to_goal, self.disc)
+    }
+
     pub fn by_way(&self) -> bool {
         self.disc == Some(0) && self.short_m == 0.0
     }

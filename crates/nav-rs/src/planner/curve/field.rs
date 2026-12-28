@@ -5,6 +5,8 @@ use crate::Grid;
 /// The way is for a disc as wide as the base, or where none leads to the goal for one of 2/3 or 1/3 of
 /// that, or for a point: it then goes through the gap that lacks the least, to a third.
 pub(super) const DISCS: usize = 4;
+/// None of the [`DISCS`].
+pub(super) const NO_WAY: usize = DISCS;
 /// The disc in hand may not stand here.
 const NARROW: u8 = 1;
 /// Nor may the turn centre of the base.
@@ -110,7 +112,7 @@ impl Field {
         self.bearing.clear();
         self.bearing.resize(n, f32::NAN);
         for kind in &mut self.kind {
-            let is_narrow = disc < DISCS - 1 && *kind & NO_DISC << disc != 0;
+            let is_narrow = !Self::stands(*kind & !TAKEN, disc);
             *kind = *kind & !(NARROW | TAIL | SEEN) | if is_narrow { NARROW } else { 0 };
         }
         let Some((gx, gy)) = map.cell_of(goal.0, goal.1) else {
@@ -191,6 +193,27 @@ impl Field {
             self.open[now] = list;
             at += 1;
         }
+    }
+
+    /// Whether a cell of this kind is one where one of the [`DISCS`] may stand; the last for any after it.
+    pub fn stands(kind: u8, disc: usize) -> bool {
+        kind & TAKEN == 0 && (disc >= DISCS - 1 || kind & NO_DISC << disc == 0)
+    }
+
+    pub fn kinds(&self) -> &[u8] {
+        &self.kind
+    }
+
+    /// The way left from every cell, m, infinite where none leads on.
+    pub fn lefts(&self) -> impl Iterator<Item = f32> {
+        let all = self.parts.iter().zip(&self.way_m);
+        all.map(|(parts, m)| if *parts == NONE { f32::INFINITY } else { *m })
+    }
+
+    /// The cells of the way from cell `i` on.
+    pub fn way(&self, i: usize) -> impl Iterator<Item = usize> {
+        let next = |i: &usize| (self.next[*i] != NONE).then(|| self.next[*i] as usize);
+        std::iter::successors(Some(i), next)
     }
 
     /// The place reached that is nearest to `to` in a straight line, and how far from it that is, m.
