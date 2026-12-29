@@ -45,6 +45,7 @@ The three crates share one version; `nav-rs` is the one published to crates.io.
 
 ### Added
 
+- `explore::Explorer` is `Clone`: a caller may ask what the next step would be and not take it.
 - `explore::Ahead::Nearest`: no way leads to the target, and this is as near as the base gets. The patience of the
   explorer then runs from there on, and not anew from where the base has got to.
 - `planner::CurveHold`: keeps to the place that `CurveAStar` has come back with where no way leads to the

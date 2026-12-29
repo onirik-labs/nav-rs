@@ -121,6 +121,7 @@ pub enum Step {
     Done(End),
 }
 
+#[derive(Clone)]
 struct Current {
     goal: Pose2,
     since_ns: u64,
@@ -141,6 +142,7 @@ struct Current {
 /// [`UnknownPolicy::Forbid`](crate::costmap::UnknownPolicy::Forbid) planner and guard keep only its
 /// centre off them ([`NO_INFORMATION`](crate::costmap::NO_INFORMATION)). A caller that must not
 /// allow it marks unknown cells occupied in the copy of [`Known::floor`] it plans and guards on.
+#[derive(Clone)]
 pub struct Explorer<S> {
     params: ExplorerParams,
     strategy: S,
@@ -449,12 +451,11 @@ impl<S: Strategy> Explorer<S> {
         let near = ways.nearest(at, self.place()?)?;
         let is_here = |s: &(f64, f64)| (s.0 - at.x_m).hypot(s.1 - at.y_m) < SAME_M;
         if self.target_m(near) < from_m - SAME_M && !self.given_up.iter().any(is_here) {
+            let since_ns = *self.shut_ns.get_or_insert(now_ns);
+            let for_s = now_ns.saturating_sub(since_ns) as f64 * 1e-9;
             // Not begun, there is nothing that may have closed its way.
-            if self.since_ns.is_some() {
-                let since_ns = *self.shut_ns.get_or_insert(now_ns);
-                if now_ns.saturating_sub(since_ns) as f64 * 1e-9 < self.params.patience_s {
-                    return Some(Step::Wait);
-                }
+            if self.since_ns.is_some() && for_s < self.params.patience_s {
+                return Some(Step::Wait);
             }
             self.near = Some(spot(&near));
             return Some(self.go(near, now_ns, known, Some(from_m)));
@@ -1451,6 +1452,7 @@ mod tests {
         };
         // It tries once more what it has given up.
         assert!(over(Ahead::Nearest(near), 20) <= 1);
+        assert!(over(Ahead::NoWay, 20) <= 1);
         assert!(over(Ahead::Nearest(near), 2) >= 6);
         assert!(over(Ahead::To(near), 20) >= 10, "that way has just ended");
     }
