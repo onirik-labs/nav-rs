@@ -2,6 +2,7 @@
 //! on, what a place costs and how far it is to the goal.
 
 use std::f64::consts::PI;
+use std::ops::Range;
 
 use crate::costmap::{INSCRIBED, LETHAL, MAX_NON_INSCRIBED, NO_INFORMATION, centre_blocked};
 use crate::footprint::{Footprint, SWEEP_STEP_CELLS};
@@ -9,7 +10,7 @@ use crate::guard::TRIM_MARGIN_RAD;
 use crate::planner::{Gear, Leg, PlanError};
 use crate::{Grid, Pose2, wrap_pi};
 
-use super::field::Field;
+use super::field::{DISCS, Field};
 use super::moves::{BACK, BEND, Headings, LEFT, LOOKS, MOVES, Move, STEP_M, leg_time_s, motion};
 use super::things::{Held, Motion, Shape, Stand, Things};
 use super::{CurveFloor, CurveGoal, CurveParams, PLACE_M};
@@ -57,7 +58,10 @@ pub(super) struct Site {
     near_weight: f64,
     to_goal: Field,
     goal: (f64, f64),
-    by_way: bool,
+    /// Which of the [`DISCS`] the way left is for, `None` where none gets there.
+    disc: Option<usize>,
+    /// How far from the goal that way ends, m, where the goal is shut in.
+    short_m: f64,
 }
 
 /// A leg turns by no more than this in a piece that is looked at as one.
@@ -128,7 +132,8 @@ impl Site {
             near_weight: p.near_weight,
             to_goal: Field::default(),
             goal: (0.0, 0.0),
-            by_way: false,
+            disc: None,
+            short_m: 0.0,
         }
     }
 
@@ -224,9 +229,25 @@ impl Site {
 
         self.goal = goal.at;
         let round_m = p.footprint.circumscribed_m();
-        self.to_goal.spread(map, goal.at, goal.within_m, round_m);
         let here = map.cell_of(start.x_m, start.y_m);
-        self.by_way = here.is_some_and(|(x, y)| self.to_goal.leads(y * w + x, w));
+        let widest = |field: &mut Field, mut discs: Range<usize>, to, within_m| {
+            discs.find(|&disc| {
+                field.spread(map, to, within_m, round_m, disc);
+                here.is_some_and(|(x, y)| field.leads(y * w + x, w))
+            })
+        };
+        let field = &mut self.to_goal;
+        (self.disc, self.short_m) = (widest(field, 0..1, goal.at, goal.within_m), 0.0);
+        if self.disc.is_none() {
+            // Each of these takes as long as the map is large. Whether a point gets there from here says it for
+            // all the discs; where not, the goal is shut in, and it goes to the floor nearest to it.
+            field.spread(map, (start.x_m, start.y_m), 0.0, round_m, DISCS - 1);
+            if field.has_reached(map, goal.at, goal.within_m) {
+                self.disc = widest(field, 1..DISCS, goal.at, goal.within_m);
+            } else if let Some((to, short_m)) = field.nearest(map, goal.at) {
+                (self.disc, self.short_m) = (widest(field, 0..DISCS, to, 0.0), short_m);
+            }
+        }
 
         // A cell with a point in it counts as taken once the base stands on something.
         let on_floor = self
@@ -265,8 +286,13 @@ impl Site {
         !self.back_cost.is_empty()
     }
 
+    /// The way left, by the cells of the map read last, and which of the [`DISCS`] it is for.
+    pub fn measure(&self) -> (&Grid<u8>, &Field, Option<usize>) {
+        (&self.cost, &self.to_goal, self.disc)
+    }
+
     pub fn by_way(&self) -> bool {
-        self.by_way
+        self.disc == Some(0) && self.short_m == 0.0
     }
 
     /// Why a search that found no way has none.
@@ -290,10 +316,10 @@ impl Site {
         Some(iy * self.cost.width + ix)
     }
 
-    /// What is left to the goal, m: the way, or the straight line where no way led from the start.
+    /// What is left to the goal, m: the way, or the straight line where the start stands on no floor.
     pub fn left_m(&self, x: f64, y: f64) -> Option<f64> {
-        if self.by_way {
-            self.to_goal.left_m(self.cell(x, y)?)
+        if self.disc.is_some() {
+            Some(self.to_goal.left_m(self.cell(x, y)?)? + self.short_m)
         } else {
             Some((x - self.goal.0).hypot(y - self.goal.1))
         }
@@ -302,7 +328,7 @@ impl Site {
     /// The least time from here at heading `yaw`: along the way left, and what the base has to turn
     /// onto it first, unless it goes back along it.
     pub fn rest_s(&mut self, x: f64, y: f64, yaw: f64, left_m: f64, p: &CurveParams) -> f64 {
-        let way = self.cell(x, y).filter(|_| self.by_way);
+        let way = self.cell(x, y).filter(|_| self.disc.is_some());
         let ahead_s = way.map_or(left_m, |i| self.to_goal.dear_m(i)) / p.limits.v_max;
         let bearing = match way {
             Some(i) => self.to_goal.bearing(i, self.cost.width),
@@ -522,6 +548,37 @@ impl Site {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::footprint::REFERENCE_BOX;
+
+    /// The map is read in one go, however large it is, so it is not gone over for each of the discs.
+    #[test]
+    fn a_goal_that_is_shut_in_takes_few_looks_over_the_map() {
+        let p = CurveParams {
+            footprint: REFERENCE_BOX,
+            ..CurveParams::default()
+        };
+        let looks = |walls: &[usize]| {
+            let mut map = Grid::new(0.0, 0.0, 0.05, 120, 120, 0u8);
+            for &x in walls {
+                for y in 0..120 {
+                    map.data[y * 120 + x] = LETHAL;
+                }
+            }
+            let mut site = Site::new(&p);
+            let start = Pose2 {
+                x_m: 1.0,
+                y_m: 3.0,
+                theta_rad: 0.0,
+            };
+            let goal = CurveGoal::place((5.0, 3.0), 0.1);
+            site.read(&CurveFloor::new(&map), start, &goal, &p);
+            let left_m = site.left_m(1.0, 3.0).unwrap();
+            assert!((left_m - 4.0).abs() < 0.2, "{left_m} m");
+            site.to_goal.spreads
+        };
+        assert_eq!(looks(&[]), 1);
+        assert_eq!(looks(&[60, 61]), 3);
+    }
 
     /// The same as looking at every cell and all round it.
     #[test]

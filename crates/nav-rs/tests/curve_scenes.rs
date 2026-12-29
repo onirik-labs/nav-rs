@@ -7,8 +7,8 @@ use nav_rs::follow::{DiffDriveBase, DiffTwist};
 use nav_rs::footprint::{Footprint, Points};
 use nav_rs::guard::{Aimed, Areas, GuardParams, Verdict, guard_zoned};
 use nav_rs::planner::{
-    CurveAStar, CurveFloor, CurveGoal, CurveParams, CurveProgress, CurveUnreached, Gear, Leg,
-    PlanError,
+    CurveAStar, CurveFloor, CurveGoal, CurveHold, CurveNearest, CurveParams, CurveProgress,
+    CurveUnreached, Gear, Leg, PlanError,
 };
 use nav_rs::sim::{FLOOR_LOGIT, Noise, WALL_LOGIT};
 use nav_rs::{Grid, Pose2, wrap_pi};
@@ -640,8 +640,9 @@ fn a_goal_out_of_reach_gives_the_nearest_pose() {
     assert!(!nearest.by_way);
     let line_m = (nearest.at.x_m - 4.5).hypot(nearest.at.y_m - 3.0);
     assert!(
-        (nearest.left_m - line_m).abs() < 1e-9 && line_m < 1.9,
-        "{line_m}"
+        (nearest.left_m - line_m).abs() < 2.0 * RES && line_m < 1.9,
+        "{line_m}, {}",
+        nearest.left_m
     );
 
     let mut unseen = two_rooms(1.0);
@@ -665,6 +666,269 @@ fn a_goal_out_of_reach_gives_the_nearest_pose() {
             .unwrap_err();
         assert_eq!((u.error, u.nearest), (error, None));
     }
+}
+
+/// Out of a corridor by a door in its side, through a hall and by a second door back to right behind
+/// the corridor's end. Each door leaves the base 2.5 cm: into one it takes far longer than the way
+/// left says, and the search must not look at the whole corridor first.
+#[test]
+fn a_goal_behind_the_wall_is_found_the_long_way_round() {
+    let mut scene = Scene::new(11.0, 5.0);
+    scene.size = SLIM;
+    for y in [[0.0, 2.5], [3.6, 5.0]] {
+        scene.put([8.0, 8.1, y[0], y[1]]);
+    }
+    for x in [[0.0, 6.6], [7.2, 8.6], [9.2, 11.0]] {
+        scene.put([x[0], x[1], 1.0, 1.3]);
+    }
+    let cost = scene.cost();
+    let mut floor = CurveFloor::new(&cost);
+    floor.back = Some(&cost);
+    let start = pose(1.0, 0.55, 0.0);
+    let mut planner = CurveAStar::new(CurveParams {
+        max_states: 10_000,
+        ..params(SLIM)
+    });
+    let legs = planner.plan(&floor, start, &CurveGoal::place((8.7, 0.55), 0.1));
+    let legs = legs.unwrap_or_else(|u| panic!("{:?} left", u.nearest.map(|n| n.left_m)));
+    let least = walk(SLIM, &things(&cost, &[]), start, &legs);
+    let way_m: f64 = legs.iter().map(Leg::metres).sum();
+    println!("{} states, {way_m:.1} m, {least:.3} m", planner.states());
+    assert!(least >= 0.0 && way_m < 13.0, "{least} m, {way_m} m");
+}
+
+/// Two rooms of many made at random, a wall or three in each. Held up it takes states that lie nearer to the
+/// goal before their turn: a cheaper way to one of those has to count still, or what lies behind is never found.
+#[test]
+fn a_goal_that_is_hard_to_get_to_is_found_though_the_search_was_held_up() {
+    type Room<'a> = ([usize; 2], &'a [[f64; 4]], [f64; 3], [f64; 2]);
+    let rooms: [Room; 2] = [
+        (
+            [111, 151],
+            &[
+                [3.069, 3.169, 6.673, 9.069],
+                [3.420, 3.520, 1.319, 4.138],
+                [0.971, 1.071, 3.489, 4.156],
+            ],
+            [2.1544, 5.6959, 82.647],
+            [5.3867, 5.7175],
+        ),
+        (
+            [78, 63],
+            &[[0.731, 0.831, 0.835, 4.088]],
+            [3.0745, 0.9790, 63.893],
+            [2.0263, 0.1496],
+        ),
+    ];
+    for ([width, height], walls, [x, y, deg], [to_x, to_y]) in rooms {
+        let mut map = Grid::new(0.0, 0.0, RES, width, height, FLOOR_LOGIT);
+        for (i, [x0, x1, y0, y1]) in
+            (0..map.data.len()).flat_map(|i| walls.iter().map(move |w| (i, *w)))
+        {
+            let (x, y) = map.center(i % width, i / width);
+            if x > x0 && x < x1 && y > y0 && y < y1 {
+                map.data[i] = WALL_LOGIT;
+            }
+        }
+        let scene = Scene {
+            size: BOX,
+            map,
+            walls: Vec::new(),
+        };
+        let cost = scene.cost();
+        let mut floor = CurveFloor::new(&cost);
+        floor.back = Some(&cost);
+        let mut search = CurveAStar::new(params(BOX));
+        let legs = search.plan(
+            &floor,
+            pose(x, y, deg),
+            &CurveGoal::place((to_x, to_y), 0.1),
+        );
+        println!("{} states", search.states());
+        assert!(
+            legs.is_ok(),
+            "{width} x {height} cells: {} states",
+            search.states()
+        );
+    }
+}
+
+/// The goal lies right behind the wall, and the gap that is nearly wide enough is 3 m along it: there
+/// the base waits best, not at the wall and not at the crack in it.
+#[test]
+fn with_no_way_the_nearest_pose_is_before_the_widest_gap() {
+    let (start, goal) = (pose(1.2, 1.0, 180.0), CurveGoal::place((3.6, 0.9), 0.1));
+    let mut scene = Scene::new(6.0, 5.0);
+    for y in [[0.0, 0.85], [0.95, 3.6], [4.0, 5.0]] {
+        scene.put([3.0, 3.1, y[0], y[1]]);
+    }
+    let nearest = |scene: &Scene| {
+        let u = plan(scene, None, None, start, &goal).unwrap_err();
+        u.nearest.unwrap()
+    };
+    let near = nearest(&scene);
+    assert!(!near.by_way, "{near:?}");
+    let (x, y) = (near.at.x_m, near.at.y_m);
+    assert!(x < 3.0 && (y - 3.8).abs() < 0.5, "{near:?}");
+    assert!(near.left_m > 2.5, "{near:?}");
+    // Without that gap the crack is what there is.
+    scene.put([3.0, 3.1, 3.6, 4.0]);
+    let near = nearest(&scene);
+    assert!((near.at.y_m - 0.9).abs() < 0.4, "{near:?}");
+}
+
+/// A goal shut in on every side, beside a wall: the base goes round the wall to it, and does not wait
+/// behind the wall, though the line from there is short.
+#[test]
+fn a_goal_shut_in_is_come_near_to_on_its_own_side_of_the_wall() {
+    let mut scene = two_rooms(0.0);
+    scene.fill([3.0, 3.1, 2.7, 3.7], FLOOR_LOGIT);
+    scene.walls.retain(|w| w[0] != 3.0);
+    scene.put([3.0, 3.1, 0.0, 2.7]);
+    scene.put([3.0, 3.1, 3.7, 4.0]);
+    for [x0, x1, y0, y1] in [[3.3, 4.0, 0.4, 0.5], [3.3, 4.0, 1.1, 1.2]] {
+        scene.put([x0, x1, y0, y1]);
+    }
+    scene.put([3.3, 3.4, 0.4, 1.2]);
+    scene.put([3.9, 4.0, 0.4, 1.2]);
+    let goal = CurveGoal::place((3.65, 0.8), 0.1);
+    let u = plan(&scene, None, None, pose(1.2, 1.0, 180.0), &goal).unwrap_err();
+    let near = u.nearest.unwrap();
+    assert!(near.at.x_m > 3.1 && !near.by_way, "{near:?}");
+    assert!((0.3..1.2).contains(&near.left_m), "{near:?}");
+}
+
+/// A wall with two gaps, each too narrow for the base, the goal right behind it: `near` and `far` are how
+/// many cells they are wide, the one 1.6 m along it and the other 4.6 m.
+fn two_gaps(near: usize, far: usize) -> Scene {
+    let mut scene = Scene::new(6.0, 8.0);
+    let top = |y: f64, cells: usize| y + cells as f64 * RES;
+    for y in [[0.0, 3.25], [top(3.25, near), 6.25], [top(6.25, far), 8.0]] {
+        scene.put([3.0, 3.1, y[0], y[1]]);
+    }
+    scene
+}
+
+/// The disc that the way left is for fits a gap of 11 cells and not one of 10, the next one those of 8.
+const FITS: usize = 11;
+
+fn nearest(search: &mut CurveAStar, scene: &Scene, start: Pose2) -> CurveNearest {
+    let cost = scene.cost();
+    let goal = CurveGoal::place((3.6, 1.9), 0.1);
+    let end = search.plan(&CurveFloor::new(&cost), start, &goal);
+    end.unwrap_err().nearest.unwrap()
+}
+
+/// One cell of a gap comes and goes, and with it the nearest place: the base stays with the first.
+#[test]
+fn a_place_is_held_while_a_gap_is_wider_and_narrower_by_a_cell() {
+    let mut search = CurveAStar::new(params(BOX));
+    let start = pose(1.2, 4.5, 90.0);
+    for first in [FITS, FITS - 1] {
+        let mut hold: Option<CurveHold> = None;
+        let mut places = Vec::new();
+        for map in 0..6u64 {
+            let cells = if map % 2 == 0 {
+                first
+            } else {
+                2 * FITS - 1 - first
+            };
+            let near = nearest(&mut search, &two_gaps(cells, FITS), start);
+            places.push(near.at.y_m);
+            let new = CurveHold::new(&search, near);
+            match &mut hold {
+                Some(hold) => assert!(!hold.yields_to(&new, map), "{first}, {map}"),
+                None => hold = Some(new),
+            }
+        }
+        // By itself each search goes to the other gap.
+        assert!(
+            places.windows(2).all(|w| (w[0] - w[1]).abs() > 2.0),
+            "{places:?}"
+        );
+    }
+}
+
+/// The gap before which it waits is walled up: it goes to the other, but not for one map, on which somebody
+/// may have walked by.
+#[test]
+fn a_place_whose_gap_is_shut_is_given_up_on_the_second_map() {
+    let mut search = CurveAStar::new(params(BOX));
+    let start = pose(1.2, 4.5, 90.0);
+    let mut look = |near, far| {
+        let near = nearest(&mut search, &two_gaps(near, far), start);
+        CurveHold::new(&search, near)
+    };
+    let (both, one, other) = (look(FITS - 1, FITS), look(FITS - 1, 0), look(0, FITS));
+    assert!(both.place().at.y_m > 6.0 && one.place().at.y_m < 4.0);
+    let mut hold = both.clone();
+    assert!(!hold.yields_to(&one, 1) && !hold.yields_to(&one, 1));
+    assert!(hold.is_in_doubt());
+    assert!(!hold.yields_to(&both, 2), "they have walked on");
+    assert!(!hold.is_in_doubt());
+    assert!(!hold.yields_to(&one, 3) && hold.yields_to(&one, 4));
+    // Walled up behind its back, the gap that it does not wait for changes nothing.
+    let mut hold = both;
+    assert!(!hold.yields_to(&other, 1) && !hold.yields_to(&other, 2));
+}
+
+/// A wall across the room, between the base and the place that it is on its way to: nothing is shut there.
+#[test]
+fn a_place_that_is_cut_off_from_the_base_is_given_up_on_the_second_map() {
+    let mut search = CurveAStar::new(params(BOX));
+    let start = pose(1.2, 4.5, 90.0);
+    // The gap on its side is a cell too narrow for the disc: it is on its way to the other one.
+    let mut look = |walls: &[[f64; 2]]| {
+        let mut scene = two_gaps(FITS - 1, FITS);
+        for x in walls {
+            scene.put([x[0], x[1], 5.3, 5.4]);
+        }
+        let near = nearest(&mut search, &scene, start);
+        CurveHold::new(&search, near)
+    };
+    let (open, door, shut) = (
+        look(&[]),
+        look(&[[0.0, 1.5], [2.05, 3.0]]),
+        look(&[[0.0, 3.0]]),
+    );
+    let at = [&open, &door, &shut].map(|h| h.place().at.y_m);
+    assert!(at[0] > 6.0 && at[1] < 5.3 && at[2] < 4.0, "{at:?}");
+    let mut hold = open.clone();
+    assert!(!hold.yields_to(&shut, 1) && !hold.yields_to(&shut, 1));
+    assert!(!hold.yields_to(&open, 2), "they have walked on");
+    assert!(!hold.yields_to(&shut, 3) && hold.yields_to(&shut, 4));
+    // With a door that the base may just get through it is not.
+    let mut hold = open;
+    assert!((1..5).all(|map| !hold.yields_to(&door, map)));
+}
+
+/// A wall opens where not even a much narrower base got through, or a door that kept the base from a place
+/// nearer to the goal: it goes there at once.
+#[test]
+fn a_place_gives_way_to_one_that_was_not_there_before() {
+    let mut search = CurveAStar::new(params(BOX));
+    let mut look = |scene: &Scene, start| {
+        let near = nearest(&mut search, scene, start);
+        CurveHold::new(&search, near)
+    };
+    let start = pose(1.2, 4.5, 90.0);
+    let mut hold = look(&two_gaps(0, FITS), start);
+    let new = look(&two_gaps(FITS, FITS), start);
+    assert!(new.place().at.y_m < 4.0 && hold.yields_to(&new, 1));
+
+    // In a room of its own before all that, whose door is a cell too narrow at first.
+    let start = pose(1.0, 1.0, 90.0);
+    let mut behind = |door: f64| {
+        let mut scene = two_gaps(FITS - 1, FITS);
+        for x in [[0.0, 1.5], [1.5 + door, 3.0]] {
+            scene.put([x[0], x[1], 2.0, 2.1]);
+        }
+        look(&scene, start)
+    };
+    let (mut hold, new) = (behind(0.55), behind(0.7));
+    let (at, on) = (hold.place().at.y_m, new.place().at.y_m);
+    assert!(at < 2.2 && on > 5.0, "{at}, {on}");
+    assert!(hold.yields_to(&new, 1));
 }
 
 #[test]

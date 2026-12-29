@@ -26,7 +26,8 @@ pub(crate) use astar::near_occupied;
 pub use astar::{plan, simplify};
 pub use check::{first_blocked, path_length, plan_valid};
 pub use curve::{
-    CurveAStar, CurveFloor, CurveGoal, CurveNearest, CurveParams, CurveProgress, CurveUnreached,
+    CurveAStar, CurveFloor, CurveGoal, CurveHold, CurveNearest, CurveParams, CurveProgress,
+    CurveUnreached,
 };
 pub use leg::{Gear, Leg, legs_blocked, legs_clear, legs_of, path_of, round_corners};
 pub(crate) use spin::{LEG_YAW_TOL_RAD, both_ways};
