@@ -396,7 +396,7 @@ impl SpinTable {
         let n = cells * HEADINGS;
         let held = self.nodes.capacity();
         if n > held || held > 2 * n {
-            // Nothing in it is of use to the next plan: the old one goes first, and no copy is made. A map that grows by
+            // Nothing in it is of use to the next plan: the table goes first, and no copy is made. A map that grows by
             // a row fits in the rest.
             self.nodes = Vec::new();
             self.nodes.reserve_exact(n + n / 8);
