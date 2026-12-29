@@ -20,6 +20,8 @@ The three crates share one version; `nav-rs` is the one published to crates.io.
   `footprint::Footprint` has one, `Hull`. All three are now `#[non_exhaustive]`: a `match` on them
   outside the crate needs a wildcard arm, and the next variant breaks nothing.
 - `navigator::Planned` has a new field, `outline`: `None` keeps the navigator's own.
+- `explore::Ahead` has a new variant, `Nearest`, and is now `#[non_exhaustive]`: a `match` on it outside the
+  crate needs a wildcard arm.
 
 ### Changed
 
@@ -34,14 +36,27 @@ The three crates share one version; `nav-rs` is the one published to crates.io.
   `patience_s` 0 it ends at once, as before.
 - `explore::Explorer`, on a way over unseen floor, looks for the next goal less and less often while its
   looks show no more: the pause between two of them doubles each time.
+- `explore::Explorer`: a way to the target that opens begins the patience anew.
 
 ### Fixed
 
+- `explore::Explorer`: with a pose that wavers while the base stands, the views from where it stood were new ones at
+  each step, and with no way to any of them it went on trying them and never came to an end.
 - `navigator::Navigator`: a blocked path that clears is followed on from where the base stands; a
   controller of legs no longer begins again with the first one.
 
 ### Added
 
+- `explore::Explorer` is `Clone`: a caller may ask what the next step would be and not take it.
+- `explore::Ahead::Nearest`: no way leads to the target, and this is as near as the base gets. The patience of the
+  explorer then runs from there on, and not anew from where the base has got to. The base goes to the end of
+  it before it takes another such place, and where no better way shows there it ends as `End::Nearest`, also
+  without `Ways::nearest`.
+- `planner::CurveHold`: keeps to the place that `CurveAStar` has come back with where no way leads to the
+  goal. One return more or less in a gap that is about as wide as the base makes another place the
+  nearest; `CurveHold::yields_to` says when the new one is to be taken: a gap has opened, the way left or
+  the one from the base to the place is shut on two maps, or it is nearer by the map as it was.
+  `CurveHold::is_in_doubt` says that the last of them had it shut: then it is no place to end at yet.
 - `footprint::Hull` and `Footprint::Hull`: a box with its corners cut off, for a base whose wheels stand
   out from its frame. `Hull::new` makes it of the corners of its left half and refuses what is no such
   outline; in a config it is `{"Hull": {"left_m": [[x, y], ...]}}`, in Python `{"left_m": [...]}`.
@@ -82,7 +97,8 @@ The three crates share one version; `nav-rs` is the one published to crates.io.
   goal (`planner::CurveGoal`) is a place, a pose or any test of a pose. `plan` answers in one call;
   `begin` and `go_on` search in slices of so many states (`planner::CurveProgress`). Where it finds
   no way, `planner::CurveUnreached` holds the nearest pose and the way there
-  (`planner::CurveNearest`).
+  (`planner::CurveNearest`): nearest by the way left over the floor, and where every way is too narrow
+  by the one through the gap that lacks the least, not by the straight line through a wall.
 
 ## [0.3.0] - 2026-12-25
 
