@@ -113,11 +113,19 @@ struct Map {
     to_goal: ToGoal,
 }
 
+/// What a [`SpinAStar`] knows of each cell at each heading while it plans, 256 bytes a cell: far the most of what it
+/// holds. Planners that take turns can do with one: see [`SpinAStar::with_table`].
+#[derive(Clone, Debug, Default)]
+pub struct SpinTable {
+    nodes: Vec<Node>,
+    /// The newest plan that wrote in it.
+    plan: u32,
+}
+
 /// One plan's lists, kept for their allocations.
 #[derive(Clone, Debug, Default)]
 struct Work {
-    nodes: Vec<Node>,
-    plan: u32,
+    table: SpinTable,
     open: BinaryHeap<Reverse<u64>>,
     joins: Vec<Join>,
     /// Per cell, the headings the base can reach there, and past [`HEADINGS`] bits those among
@@ -173,6 +181,15 @@ impl SpinAStar {
         self
     }
 
+    /// Lets `plan` use `table` in place of the planner's own, which then stays empty. What it answers does not depend on
+    /// what is in there.
+    pub fn with_table<T>(&mut self, table: &mut SpinTable, plan: impl FnOnce(&mut Self) -> T) -> T {
+        std::mem::swap(&mut self.work.table, table);
+        let answer = plan(self);
+        std::mem::swap(&mut self.work.table, table);
+        answer
+    }
+
     /// The outline a leg is driven with: what may stand no nearer to its end is ahead of its nose.
     pub(super) fn legs_outline(&self) -> Footprint {
         self.opts.footprint.run_on(self.run_on_m)
@@ -181,7 +198,12 @@ impl SpinAStar {
     /// Searches begun so far.
     #[cfg(test)]
     pub(super) fn searches(&self) -> u32 {
-        self.work.plan
+        self.work.table.plan
+    }
+
+    #[cfg(test)]
+    fn table_bytes(&self) -> usize {
+        self.work.table.nodes.capacity() * size_of::<Node>()
     }
 
     /// Where a plan just refused with [`PlanError::NoPath`] looked, which was everywhere. Taken:
@@ -241,7 +263,8 @@ impl SpinAStar {
         }
         let legs_fp = self.legs_outline();
         let map = read(&mut self.map, cost, legs_fp, self.opts.cost_weight);
-        self.work.clear(cost.data.len());
+        self.work.table.clear(cost.data.len());
+        self.work.joins.clear();
         let mut run = Run {
             start,
             goal,
@@ -367,16 +390,23 @@ fn read<'a>(
     map
 }
 
-impl Work {
+impl SpinTable {
     /// Ready for a plan over `cells` cells.
     fn clear(&mut self, cells: usize) {
-        self.nodes.resize(cells * HEADINGS, Node::default());
+        let n = cells * HEADINGS;
+        let held = self.nodes.capacity();
+        if n > held || held > 2 * n {
+            // Nothing in it is of use to the next plan: the table goes first, and no copy is made. A map that grows by
+            // a row fits in the rest.
+            self.nodes = Vec::new();
+            self.nodes.reserve_exact(n + n / 8);
+        }
+        self.nodes.resize(n, Node::default());
         self.plan = self.plan.wrapping_add(1);
         if self.plan == 0 {
             self.nodes.fill(Node::default());
             self.plan = 1;
         }
-        self.joins.clear();
     }
 
     /// Node `s` of this plan, blank when it was not there.
@@ -679,7 +709,7 @@ impl Run<'_> {
         self.to_goal.aim(self.cells, target);
         self.target = self.cells.xy(target);
         let blocked = self.cells.blocked(target);
-        let nodes = self.work.nodes.len();
+        let nodes = self.work.table.nodes.len();
         self.work.open.clear();
         for i in 0..self.work.joins.len() {
             let j = self.work.joins[i];
@@ -695,7 +725,7 @@ impl Run<'_> {
                     let j = self.work.joins[state - nodes];
                     break (state, j.cell, j.bearing, j.g);
                 }
-                let n = &mut self.work.nodes[state];
+                let n = &mut self.work.table.nodes[state];
                 if !n.closed {
                     n.closed = true;
                     break (state, state / HEADINGS, heading_rad(state % HEADINGS), n.g);
@@ -761,7 +791,7 @@ impl Run<'_> {
     /// Note a turn to heading `k` of `cell` for `g`, its stop left out. `false` when one no
     /// dearer was.
     fn spin(&mut self, cell: usize, k: usize, g: f32) -> bool {
-        let n = self.work.node(cell * HEADINGS + k);
+        let n = self.work.table.node(cell * HEADINGS + k);
         let less = g < n.spun;
         if less {
             n.spun = g;
@@ -796,7 +826,7 @@ impl Run<'_> {
         }
         let g = g + self.prices.step(k, cells.cost.data[to]);
         let s = to * HEADINGS + k;
-        let n = self.work.node(s);
+        let n = self.work.table.node(s);
         if n.closed || n.g <= g {
             return;
         }
@@ -812,7 +842,7 @@ impl Run<'_> {
     fn path_to(&mut self, mut s: usize) {
         let mut path = std::mem::take(&mut self.work.path);
         path.clear();
-        let nodes = self.work.nodes.len();
+        let nodes = self.work.table.nodes.len();
         if s >= nodes {
             path.push(self.cells.center(self.work.joins[s - nodes].cell));
         } else {
@@ -820,7 +850,7 @@ impl Run<'_> {
         }
         while s < nodes {
             let k = s % HEADINGS;
-            let from = self.work.nodes[s].from;
+            let from = self.work.table.nodes[s].from;
             let (dx, dy) = STEPS[k];
             let cell = self.cells.along(s / HEADINGS, (-dx, -dy));
             if usize::from(from) != k {

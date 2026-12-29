@@ -31,7 +31,7 @@ pub use curve::{
 };
 pub use leg::{Gear, Leg, legs_blocked, legs_clear, legs_of, path_of, round_corners};
 pub(crate) use spin::{LEG_YAW_TOL_RAD, both_ways};
-pub use spin::{Nearest, SpinAStar, Unreached};
+pub use spin::{Nearest, SpinAStar, SpinTable, Unreached};
 pub use through::{Refused, SCAN_STEP_RAD, Through, Tight, TightWhy};
 pub use turning::{Turns, plan_turning};
 pub use zones::plan_with_zones;

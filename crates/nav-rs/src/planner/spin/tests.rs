@@ -399,7 +399,7 @@ fn the_way_costs_what_the_cheapest_one_does() {
         {
             continue;
         }
-        let plan = p.work.plan;
+        let plan = p.work.table.plan;
         let Map {
             cells,
             prices,
@@ -408,7 +408,7 @@ fn the_way_costs_what_the_cheapest_one_does() {
         let Some(target) = to_goal.target() else {
             continue;
         };
-        let nodes = (0..HEADINGS).map(|k| p.work.nodes[target * HEADINGS + k]);
+        let nodes = (0..HEADINGS).map(|k| p.work.table.nodes[target * HEADINGS + k]);
         let got = nodes
             .filter(|n| n.plan == plan && n.closed)
             .map(|n| n.g)
@@ -484,4 +484,59 @@ fn the_way_costs_what_the_cheapest_one_does() {
         assert!((got - want).abs() < 1e-3 * want, "{got} m, {want} m");
     }
     assert!(compared > 4, "{compared}");
+}
+
+/// Three planners that take turns with one table answer as three with their own, whatever map and outline the last one
+/// left in it.
+#[test]
+fn planners_with_one_table_plan_as_with_their_own() {
+    let boxes = [REFERENCE_BOX, LONG, REFERENCE_BOX.grown(-0.03)];
+    let rooms = [
+        walled(8.0, 0.05, &[(0.6, -1.5, 3.0, 0.8)]),
+        walled(4.0, 0.05, &[(0.5, -0.4, 0.8, 0.4)]),
+        walled(6.0, 0.05, &[(-0.6, 0.8, 1.0, 1.4)]),
+    ];
+    let mut own = boxes.map(planner);
+    let mut shared = boxes.map(planner);
+    let mut table = SpinTable::default();
+    let mut ways = 0;
+    for k in 0..36 {
+        let (i, room) = (k % 3, &rooms[k / 2 % 3]);
+        let cost = cost_of(room, boxes[i]);
+        let turn = k as f64;
+        let (start, goal) = (
+            pose(0.0, 0.0, 40.0 * turn),
+            pose(1.4 * turn.cos(), 1.4 * turn.sin(), f64::NAN),
+        );
+        let want = own[i].plan_or_nearest(&cost, start, goal);
+        let got = shared[i].with_table(&mut table, |p| p.plan_or_nearest(&cost, start, goal));
+        assert_eq!(got, want, "plan {k}");
+        ways += usize::from(want.is_ok());
+        assert_eq!(shared[i].table_bytes(), 0, "it gives the table back");
+    }
+    assert!(ways > 12, "{ways}");
+}
+
+/// The table is by far the most that a planner holds: 256 bytes a cell.
+#[test]
+fn the_table_follows_the_size_of_the_map() {
+    let mut p = planner(REFERENCE_BOX);
+    let mut bytes = |side_m: f64| {
+        let cost = cost_of(&walled(side_m, 0.05, &[]), REFERENCE_BOX);
+        p.plan(&cost, pose(0.0, 0.0, 0.0), pose(0.8, 0.8, f64::NAN))
+            .unwrap();
+        let least = cost.data.len() * HEADINGS * size_of::<Node>();
+        (p.table_bytes(), least)
+    };
+    for side_m in [4.0, 6.0, 6.1, 6.4, 9.0, 4.0, 4.1] {
+        let (held, least) = bytes(side_m);
+        assert!(
+            (least..=2 * least).contains(&held),
+            "{side_m} m: {held} for {least}"
+        );
+    }
+    // It grows by a little more than it takes, and only once for a map that grows by a row.
+    let (held, least) = bytes(12.0);
+    assert!(held <= least + least / 8, "{held} for {least}");
+    assert_eq!(bytes(12.05).0, held);
 }

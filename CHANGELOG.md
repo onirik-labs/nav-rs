@@ -36,6 +36,8 @@ The three crates share one version; `nav-rs` is the one published to crates.io.
   `patience_s` 0 it ends at once, as before.
 - `explore::Explorer`, on a way over unseen floor, looks for the next goal less and less often while its
   looks show no more: the pause between two of them doubles each time.
+- `planner::SpinAStar` gives memory back: its table of states (256 bytes a cell) is made anew where the map takes less
+  than half of it, and grows by an eighth more than it takes, no longer to twice as much.
 - `explore::Explorer`: a way to the target that opens begins the patience anew.
 
 ### Fixed
@@ -57,6 +59,7 @@ The three crates share one version; `nav-rs` is the one published to crates.io.
   nearest; `CurveHold::yields_to` says when the new one is to be taken: a gap has opened, the way left or
   the one from the base to the place is shut on two maps, or it is nearer by the map as it was.
   `CurveHold::is_in_doubt` says that the last of them had it shut: then it is no place to end at yet.
+- `planner::SpinTable` and `SpinAStar::with_table`: planners that take turns can share the table of states.
 - `footprint::Hull` and `Footprint::Hull`: a box with its corners cut off, for a base whose wheels stand
   out from its frame. `Hull::new` makes it of the corners of its left half and refuses what is no such
   outline; in a config it is `{"Hull": {"left_m": [[x, y], ...]}}`, in Python `{"left_m": [...]}`.
