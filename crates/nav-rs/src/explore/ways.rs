@@ -7,6 +7,7 @@ use crate::{Grid, Pose2};
 
 /// A way to a place over floor nobody has seen, as far as it can be driven now.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
 pub enum Ahead {
     /// This caller looks for none.
     NotAsked,
@@ -16,7 +17,9 @@ pub enum Ahead {
     Here,
     /// There is one, and it can be driven up to here.
     To(Pose2),
-    /// None, and this is as near as the base gets, by the way that it would take were it narrower.
+    /// None, and this is as near as the base gets, by the way that it would take were it narrower. Where
+    /// it does not stand still from one map to the next, see [`CurveHold`](crate::planner::CurveHold). There
+    /// it is where the base stands, and not [`Ahead::Here`].
     Nearest(Pose2),
 }
 
@@ -32,7 +35,8 @@ pub trait Ways {
         Ahead::NotAsked
     }
 
-    /// The spot nearest to `to` that a path over known floor leads to.
+    /// The spot nearest to `to` that a path over known floor leads to. Without an answer the explorer takes
+    /// that of [`Ahead::Nearest`], if it has one.
     fn nearest(&mut self, _from: Pose2, _to: Pose2) -> Option<Pose2> {
         None
     }

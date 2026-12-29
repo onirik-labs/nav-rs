@@ -2,6 +2,7 @@
 //! on, what a place costs and how far it is to the goal.
 
 use std::f64::consts::PI;
+use std::ops::Range;
 
 use crate::costmap::{INSCRIBED, LETHAL, MAX_NON_INSCRIBED, NO_INFORMATION, centre_blocked};
 use crate::footprint::{Footprint, SWEEP_STEP_CELLS};
@@ -229,19 +230,22 @@ impl Site {
         self.goal = goal.at;
         let round_m = p.footprint.circumscribed_m();
         let here = map.cell_of(start.x_m, start.y_m);
-        let widest = |field: &mut Field, to, within_m| {
-            (0..DISCS).find(|&disc| {
+        let widest = |field: &mut Field, mut discs: Range<usize>, to, within_m| {
+            discs.find(|&disc| {
                 field.spread(map, to, within_m, round_m, disc);
                 here.is_some_and(|(x, y)| field.leads(y * w + x, w))
             })
         };
         let field = &mut self.to_goal;
-        (self.disc, self.short_m) = (widest(field, goal.at, goal.within_m), 0.0);
+        (self.disc, self.short_m) = (widest(field, 0..1, goal.at, goal.within_m), 0.0);
         if self.disc.is_none() {
-            // Shut in: then to the floor nearest to it that a point gets to from here.
+            // Each of these takes as long as the map is large. Whether a point gets there from here says it for
+            // all the discs; where not, the goal is shut in, and it goes to the floor nearest to it.
             field.spread(map, (start.x_m, start.y_m), 0.0, round_m, DISCS - 1);
-            if let Some((to, short_m)) = field.nearest(map, goal.at) {
-                (self.disc, self.short_m) = (widest(field, to, 0.0), short_m);
+            if field.has_reached(map, goal.at, goal.within_m) {
+                self.disc = widest(field, 1..DISCS, goal.at, goal.within_m);
+            } else if let Some((to, short_m)) = field.nearest(map, goal.at) {
+                (self.disc, self.short_m) = (widest(field, 0..DISCS, to, 0.0), short_m);
             }
         }
 
@@ -544,6 +548,37 @@ impl Site {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::footprint::REFERENCE_BOX;
+
+    /// The map is read in one go, however large it is, so it is not gone over for each of the discs.
+    #[test]
+    fn a_goal_that_is_shut_in_takes_few_looks_over_the_map() {
+        let p = CurveParams {
+            footprint: REFERENCE_BOX,
+            ..CurveParams::default()
+        };
+        let looks = |walls: &[usize]| {
+            let mut map = Grid::new(0.0, 0.0, 0.05, 120, 120, 0u8);
+            for &x in walls {
+                for y in 0..120 {
+                    map.data[y * 120 + x] = LETHAL;
+                }
+            }
+            let mut site = Site::new(&p);
+            let start = Pose2 {
+                x_m: 1.0,
+                y_m: 3.0,
+                theta_rad: 0.0,
+            };
+            let goal = CurveGoal::place((5.0, 3.0), 0.1);
+            site.read(&CurveFloor::new(&map), start, &goal, &p);
+            let left_m = site.left_m(1.0, 3.0).unwrap();
+            assert!((left_m - 4.0).abs() < 0.2, "{left_m} m");
+            site.to_goal.spreads
+        };
+        assert_eq!(looks(&[]), 1);
+        assert_eq!(looks(&[60, 61]), 3);
+    }
 
     /// The same as looking at every cell and all round it.
     #[test]

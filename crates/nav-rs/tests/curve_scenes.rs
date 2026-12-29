@@ -697,6 +697,62 @@ fn a_goal_behind_the_wall_is_found_the_long_way_round() {
     assert!(least >= 0.0 && way_m < 13.0, "{least} m, {way_m} m");
 }
 
+/// Two rooms of many made at random, a wall or three in each. Held up it takes states that lie nearer to the
+/// goal before their turn: a cheaper way to one of those has to count still, or what lies behind is never found.
+#[test]
+fn a_goal_that_is_hard_to_get_to_is_found_though_the_search_was_held_up() {
+    type Room<'a> = ([usize; 2], &'a [[f64; 4]], [f64; 3], [f64; 2]);
+    let rooms: [Room; 2] = [
+        (
+            [111, 151],
+            &[
+                [3.069, 3.169, 6.673, 9.069],
+                [3.420, 3.520, 1.319, 4.138],
+                [0.971, 1.071, 3.489, 4.156],
+            ],
+            [2.1544, 5.6959, 82.647],
+            [5.3867, 5.7175],
+        ),
+        (
+            [78, 63],
+            &[[0.731, 0.831, 0.835, 4.088]],
+            [3.0745, 0.9790, 63.893],
+            [2.0263, 0.1496],
+        ),
+    ];
+    for ([width, height], walls, [x, y, deg], [to_x, to_y]) in rooms {
+        let mut map = Grid::new(0.0, 0.0, RES, width, height, FLOOR_LOGIT);
+        for (i, [x0, x1, y0, y1]) in
+            (0..map.data.len()).flat_map(|i| walls.iter().map(move |w| (i, *w)))
+        {
+            let (x, y) = map.center(i % width, i / width);
+            if x > x0 && x < x1 && y > y0 && y < y1 {
+                map.data[i] = WALL_LOGIT;
+            }
+        }
+        let scene = Scene {
+            size: BOX,
+            map,
+            walls: Vec::new(),
+        };
+        let cost = scene.cost();
+        let mut floor = CurveFloor::new(&cost);
+        floor.back = Some(&cost);
+        let mut search = CurveAStar::new(params(BOX));
+        let legs = search.plan(
+            &floor,
+            pose(x, y, deg),
+            &CurveGoal::place((to_x, to_y), 0.1),
+        );
+        println!("{} states", search.states());
+        assert!(
+            legs.is_ok(),
+            "{width} x {height} cells: {} states",
+            search.states()
+        );
+    }
+}
+
 /// The goal lies right behind the wall, and the gap that is nearly wide enough is 3 m along it: there
 /// the base waits best, not at the wall and not at the crack in it.
 #[test]
@@ -807,11 +863,43 @@ fn a_place_whose_gap_is_shut_is_given_up_on_the_second_map() {
     assert!(both.place().at.y_m > 6.0 && one.place().at.y_m < 4.0);
     let mut hold = both.clone();
     assert!(!hold.yields_to(&one, 1) && !hold.yields_to(&one, 1));
+    assert!(hold.is_in_doubt());
     assert!(!hold.yields_to(&both, 2), "they have walked on");
+    assert!(!hold.is_in_doubt());
     assert!(!hold.yields_to(&one, 3) && hold.yields_to(&one, 4));
     // Walled up behind its back, the gap that it does not wait for changes nothing.
     let mut hold = both;
     assert!(!hold.yields_to(&other, 1) && !hold.yields_to(&other, 2));
+}
+
+/// A wall across the room, between the base and the place that it is on its way to: nothing is shut there.
+#[test]
+fn a_place_that_is_cut_off_from_the_base_is_given_up_on_the_second_map() {
+    let mut search = CurveAStar::new(params(BOX));
+    let start = pose(1.2, 4.5, 90.0);
+    // The gap on its side is a cell too narrow for the disc: it is on its way to the other one.
+    let mut look = |walls: &[[f64; 2]]| {
+        let mut scene = two_gaps(FITS - 1, FITS);
+        for x in walls {
+            scene.put([x[0], x[1], 5.3, 5.4]);
+        }
+        let near = nearest(&mut search, &scene, start);
+        CurveHold::new(&search, near)
+    };
+    let (open, door, shut) = (
+        look(&[]),
+        look(&[[0.0, 1.5], [2.05, 3.0]]),
+        look(&[[0.0, 3.0]]),
+    );
+    let at = [&open, &door, &shut].map(|h| h.place().at.y_m);
+    assert!(at[0] > 6.0 && at[1] < 5.3 && at[2] < 4.0, "{at:?}");
+    let mut hold = open.clone();
+    assert!(!hold.yields_to(&shut, 1) && !hold.yields_to(&shut, 1));
+    assert!(!hold.yields_to(&open, 2), "they have walked on");
+    assert!(!hold.yields_to(&shut, 3) && hold.yields_to(&shut, 4));
+    // With a door that the base may just get through it is not.
+    let mut hold = open;
+    assert!((1..5).all(|map| !hold.yields_to(&door, map)));
 }
 
 /// A wall opens where not even a much narrower base got through, or a door that kept the base from a place

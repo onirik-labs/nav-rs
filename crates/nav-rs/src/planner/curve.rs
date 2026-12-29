@@ -36,6 +36,9 @@ const ONTO_RAD: f64 = 0.3;
 /// A search that has looked at so many states and got no nearer is held up at a place that costs more
 /// than the way left says, a door it has to turn into: it would first look at all the floor before it.
 const STALLED: usize = 1000;
+/// Then every other state is the one with the least left, whatever it took to get there, but only so
+/// many in all: each takes from the states allowed what a search in turn might need of them.
+const ONWARD: usize = 1000;
 /// No state.
 const NONE: u32 = u32::MAX;
 
@@ -249,6 +252,8 @@ struct State {
     /// What it still stands on: see [`site`].
     on: u8,
     is_done: bool,
+    /// Done before its turn, as one of the [`ONWARD`]: a cheaper way there still counts.
+    is_early: bool,
 }
 
 /// In [`State::by`]: the start.
@@ -324,6 +329,8 @@ pub struct CurveAStar {
     /// States looked at since the last that got nearer, and whether they ever were [`STALLED`].
     held: usize,
     is_stalled: bool,
+    /// How many it has looked at before their turn.
+    early: usize,
     gave_up: bool,
 }
 
@@ -349,6 +356,7 @@ impl CurveAStar {
             best: (0, 0.0),
             held: 0,
             is_stalled: false,
+            early: 0,
             gave_up: false,
         }
     }
@@ -421,7 +429,7 @@ impl CurveAStar {
         self.work.clear();
         self.gave_up = false;
         (self.last, self.since) = (None, 0);
-        (self.held, self.is_stalled) = (0, false);
+        (self.held, self.is_stalled, self.early) = (0, false, 0);
         let left_m = self.site.left_m(start.x_m, start.y_m).unwrap_or(0.0);
         self.best = (0, left_m);
         self.work.push(
@@ -436,6 +444,7 @@ impl CurveAStar {
                 by: FIRST,
                 on,
                 is_done: false,
+                is_early: false,
             },
             0.0,
         );
@@ -497,6 +506,12 @@ impl CurveAStar {
         }
     }
 
+    /// Where the search in hand, or the last one, began.
+    fn from(&self) -> (f64, f64) {
+        let first = self.work.states.first();
+        first.map_or((f64::NAN, f64::NAN), |s| (s.x, s.y))
+    }
+
     fn pose(&self, state: u32) -> Pose2 {
         let s = &self.work.states[state as usize];
         Pose2 {
@@ -510,8 +525,7 @@ impl CurveAStar {
     fn look(&mut self, goal: &CurveGoal) {
         self.held += 1;
         self.is_stalled |= self.held >= STALLED;
-        // Stalled, every other one is the one with the least left, whatever it took to get there.
-        let onward = (self.is_stalled && self.held.is_multiple_of(2))
+        let onward = (self.is_stalled && self.early < ONWARD && self.held.is_multiple_of(2))
             .then(|| self.work.onward.pop())
             .flatten();
         let Some(Reverse(next)) = onward.or_else(|| self.work.open.pop()) else {
@@ -529,6 +543,8 @@ impl CurveAStar {
         if std::mem::replace(&mut from.is_done, true) {
             return;
         }
+        from.is_early = onward.is_some();
+        self.early += usize::from(from.is_early);
         let from = *from;
         let at = self.pose(i);
         if goal.will_do(at) {
@@ -616,6 +632,7 @@ impl CurveAStar {
             by: by as u8,
             on,
             is_done: false,
+            is_early: false,
         };
         let yaw = self.site.headings.rad(heading);
         let rest_s = self.params.haste * self.site.rest_s(x, y, yaw, left_m, &self.params);
@@ -706,7 +723,7 @@ impl Work {
             return true;
         }
         let old = &self.states[slot.state as usize];
-        !old.is_done && time_s < old.time_s
+        (!old.is_done || old.is_early) && time_s < old.time_s
     }
 
     fn push(&mut self, key: u64, state: State, rest_s: f32) -> u32 {

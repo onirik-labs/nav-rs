@@ -30,9 +30,9 @@ use nav_rs::costmap::{
 };
 use nav_rs::denoise::{SPECK_WINDOW_MAX, SpeckFilter, denoise_keeping, with_raw_near};
 use nav_rs::explore::{
-    Cone, End, Explorer, ExplorerParams, FREE_CELL, FRONTIER_REACH_M, FloorCell, Frontier,
+    Ahead, Cone, End, Explorer, ExplorerParams, FREE_CELL, FRONTIER_REACH_M, FloorCell, Frontier,
     Frontiers, Known, MAX_FRONTIERS, OCCUPIED_CELL, Offer, Sight, Step, Strategy, Toward, Views,
-    approach_goal, decode, frontiers, is_free, known_free, nearest_free, next_goals,
+    Ways, approach_goal, decode, frontiers, is_free, known_free, nearest_free, next_goals,
     occupied_within as explore_occupied_within, unknown_m,
 };
 use nav_rs::follow::{Base, DiffDriveBase, DiffTwist, FollowParams, Follower, Limits, Phase};
@@ -74,7 +74,7 @@ use nav_rs::navigator::{
     Planned, Proposal, ResolveError, View, choice_from_name, choice_name, clear_around,
 };
 use nav_rs::planner::{
-    AStar, CurveAStar, CurveFloor, CurveGoal, CurveNearest, CurveParams, CurveProgress,
+    AStar, CurveAStar, CurveFloor, CurveGoal, CurveHold, CurveNearest, CurveParams, CurveProgress,
     CurveUnreached, Gear, Leg as PlannedLeg, Nearest, PlanError, PlanOpts, Planner, Refused,
     SCAN_STEP_RAD, SpinAStar, Through, Tight, TightWhy, TurningAStar, Turns, Unreached, ZonedAStar,
     first_blocked, legs_blocked, legs_clear, legs_of, path_length, path_of, plan, plan_turning,

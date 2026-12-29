@@ -43,6 +43,9 @@ pub(super) struct Field {
     next: Vec<u32>,
     /// Per cell, the bearing of the way from it, NaN until asked for.
     bearing: Vec<f32>,
+    /// How often it was spread out: each time goes over all the map.
+    #[cfg(test)]
+    pub spreads: usize,
 }
 
 /// The bearing of the way is that of the cell so many steps on: from one step to the next it has
@@ -102,6 +105,10 @@ impl Field {
         round_m: f64,
         disc: usize,
     ) {
+        #[cfg(test)]
+        {
+            self.spreads += 1;
+        }
         let n = map.data.len();
         self.parts.clear();
         self.parts.resize(n, NONE);
@@ -224,6 +231,20 @@ impl Field {
             ((x, y), (x - to.0).hypot(y - to.1))
         });
         places.min_by(|a, b| a.1.total_cmp(&b.1))
+    }
+
+    /// Whether it got from where it was spread to `to`, or where that is taken to what lies within `within_m`
+    /// of it: to where [`Self::spread`] begins from there.
+    pub fn has_reached(&self, map: &Grid<u8>, to: (f64, f64), within_m: f64) -> bool {
+        let Some((x, y)) = map.cell_of(to.0, to.1) else {
+            return false;
+        };
+        let i = y * map.width + x;
+        if self.kind[i] & TAKEN == 0 {
+            return self.parts[i] != NONE;
+        }
+        let nearest = self.nearest(map, to);
+        nearest.is_some_and(|(_, off_m)| off_m <= within_m)
     }
 
     /// From cell `i`, m, and `None` where no way leads from it.

@@ -358,12 +358,19 @@ impl<S: Strategy> Explorer<S> {
         Step::Go(goal)
     }
 
-    /// The seen part of a way to the target over unseen floor, up to `stop`, or as near as it gets.
-    fn go_on(&mut self, ahead: Ahead, stop: Pose2, now_ns: u64, known: &Known) -> Step {
-        self.shut_ns = match ahead {
-            Ahead::Nearest(_) => self.shut_ns.or(Some(now_ns)),
-            _ => None,
-        };
+    /// What the planner says of the way to the target over unseen floor.
+    fn look_ahead(&mut self, now_ns: u64, at: Pose2, ways: &mut impl Ways) -> Option<Ahead> {
+        let ahead = ways.ahead(at, self.place()?);
+        match ahead {
+            Ahead::Here | Ahead::To(_) => self.shut_ns = None,
+            Ahead::Nearest(_) => self.shut_ns = self.shut_ns.or(Some(now_ns)),
+            Ahead::NotAsked | Ahead::NoWay => {}
+        }
+        Some(ahead)
+    }
+
+    /// The seen part of such a way, up to `stop`, or as near as it gets.
+    fn go_on(&mut self, stop: Pose2, now_ns: u64, known: &Known) -> Step {
         let step = self.go(stop, now_ns, known, None);
         if let Some(c) = &mut self.current {
             c.rolls_ns = Some(now_ns);
@@ -401,7 +408,8 @@ impl<S: Strategy> Explorer<S> {
     }
 
     /// While the goal in hand runs: the next one, where that is only the seen part of a way and the
-    /// base has seen more of it since.
+    /// base has seen more of it since. Not a nearest place: it is an end, and a goal that is left
+    /// before the base is there is never judged, so between two of them it would go to and fro.
     fn roll(&mut self, now_ns: u64, at: Pose2, known: &Known, ways: &mut impl Ways) -> Step {
         let off = |q: &Pose2| (q.x_m - at.x_m).hypot(q.y_m - at.y_m);
         let Some((goal, place)) =
@@ -428,27 +436,27 @@ impl<S: Strategy> Explorer<S> {
         {
             return step;
         }
-        match self.place().map(|any| ways.ahead(at, any)) {
-            Some(ahead @ (Ahead::To(stop) | Ahead::Nearest(stop)))
-                if off(&stop) > off(&goal) + SAME_M =>
-            {
-                self.go_on(ahead, stop, now_ns, known)
+        match self.look_ahead(now_ns, at, ways) {
+            Some(Ahead::To(stop)) if off(&stop) > off(&goal) + SAME_M => {
+                self.go_on(stop, now_ns, known)
             }
             _ => Step::Keep,
         }
     }
 
-    /// As near to the target as a path leads; `None` where nobody can say, or before the first goal
-    /// when that is where the base stands: driven on, it may see a way.
+    /// As near to the target as a path leads, or to `ahead` where only [`Ways::ahead`] knows; `None`
+    /// where nobody can say, or before the first goal when that is where the base stands: driven on,
+    /// it may see a way.
     fn go_near(
         &mut self,
         now_ns: u64,
         at: Pose2,
+        ahead: Option<Pose2>,
         known: &Known,
         ways: &mut impl Ways,
     ) -> Option<Step> {
         let from_m = self.target_m(at);
-        let near = ways.nearest(at, self.place()?)?;
+        let near = ways.nearest(at, self.place()?).or(ahead)?;
         let is_here = |s: &(f64, f64)| (s.0 - at.x_m).hypot(s.1 - at.y_m) < SAME_M;
         if self.target_m(near) < from_m - SAME_M && !self.given_up.iter().any(is_here) {
             let since_ns = *self.shut_ns.get_or_insert(now_ns);
@@ -542,24 +550,28 @@ impl<S: Strategy> Explorer<S> {
         // Then toward it over what nobody has seen; where not even that leads there, no look helps.
         let mut most_m = f64::INFINITY;
         self.closest_m = self.closest_m.min(self.target_m(at));
-        if let Some(any) = self.place() {
-            let ahead = ways.ahead(at, any);
+        let mut nearest = None;
+        if let Some(ahead) = self.look_ahead(now_ns, at, ways) {
+            if let Ahead::Nearest(stop) = ahead {
+                nearest = Some(stop);
+            }
             // Any way round would have been found: none begins with a look from farther off, but for
             // one at what is too near here to be seen.
             most_m = self.closest_m
                 + match ahead {
                     Ahead::NotAsked => f64::INFINITY,
                     Ahead::Here => BACK_M,
+                    Ahead::Nearest(stop) if here(&stop) => BACK_M,
                     Ahead::NoWay | Ahead::To(_) | Ahead::Nearest(_) => 0.0,
                 };
             match ahead {
                 Ahead::To(stop) | Ahead::Nearest(stop)
                     if !stays(&stop) && !self.empty.iter().any(|e| same(e, &stop, same_rad)) =>
                 {
-                    return self.go_on(ahead, stop, now_ns, known);
+                    return self.go_on(stop, now_ns, known);
                 }
                 Ahead::NoWay => {
-                    if let Some(step) = self.go_near(now_ns, at, known, ways) {
+                    if let Some(step) = self.go_near(now_ns, at, nearest, known, ways) {
                         return step;
                     }
                 }
@@ -580,7 +592,7 @@ impl<S: Strategy> Explorer<S> {
             if waits && !room {
                 return Step::Wait;
             }
-            let near = self.go_near(now_ns, at, known, ways);
+            let near = self.go_near(now_ns, at, nearest, known, ways);
             return near.unwrap_or_else(|| self.stuck(End::NothingLeft, now_ns));
         }
         offers.retain(|o| led(&o.goal) && !self.no_way.iter().any(|q| one_way(q, &o.goal)));
@@ -635,7 +647,7 @@ impl<S: Strategy> Explorer<S> {
             self.no_way.extend(tried.iter().map(|(q, _)| *q));
             return Step::Keep;
         }
-        if let Some(step) = self.go_near(now_ns, at, known, ways) {
+        if let Some(step) = self.go_near(now_ns, at, nearest, known, ways) {
             return step;
         }
         if waits {
@@ -1455,6 +1467,105 @@ mod tests {
         assert!(over(Ahead::NoWay, 20) <= 1);
         assert!(over(Ahead::Nearest(near), 2) >= 6);
         assert!(over(Ahead::To(near), 20) >= 10, "that way has just ended");
+    }
+
+    /// With a patience of 5 s, and goals of no strategy.
+    fn patient() -> Explorer<Toward<Fixed>> {
+        let params = ExplorerParams {
+            patience_s: 5.0,
+            ..ExplorerParams::default()
+        };
+        let toward = Toward {
+            inner: Fixed(vec![]),
+            targets: [(5.025, 2.025)].into(),
+        };
+        Explorer::new(params, toward).unwrap()
+    }
+
+    /// On its way a way opens, and shuts again when it is there: what it has driven was no patience.
+    #[test]
+    fn a_way_that_opens_begins_the_patience_anew() {
+        let known = all_but_the_target();
+        let near = pose(4.0, 2.0, 0.0);
+        for open in [Ahead::Here, Ahead::To(pose(4.0, 2.0, 5.0))] {
+            for is_active in [false, true] {
+                let mut e = patient();
+                let mut ways = Bold {
+                    ahead: Ahead::Nearest(near),
+                    nearest: Some(near),
+                    route: |_, _| None,
+                };
+                let step = e.step_by(0, pose(2.0, 2.0, 0.0), false, &known, &mut ways);
+                assert_eq!(step, Step::Go(near));
+                ways.ahead = open;
+                e.step_by(20 * S, near, is_active, &known, &mut ways);
+                ways.ahead = Ahead::Nearest(near);
+                let end = (0..30u64).find(|k| {
+                    let now_ns = 20 * S + (k + 1) * S / 2;
+                    let step = e.step_by(now_ns, near, false, &known, &mut ways);
+                    step == Step::Done(End::Nearest)
+                });
+                assert!(end.unwrap() >= 9, "{open:?}, {is_active}: {end:?}");
+            }
+        }
+    }
+
+    /// From each of two places the other one is nearest: it has been to both, and that is the end.
+    #[test]
+    fn between_two_nearest_places_it_does_not_go_to_and_fro() {
+        let known = all_but_the_target();
+        let (a, b) = (pose(3.0, 1.0, 0.0), pose(3.0, 3.0, 0.0));
+        let (mut e, mut at) = (patient(), pose(2.0, 1.9, 0.0));
+        let (mut goals, mut end) = (Vec::new(), None);
+        for k in 0..600u64 {
+            let goal = goals.last().copied().unwrap_or(at);
+            let (dx, dy) = (goal.x_m - at.x_m, goal.y_m - at.y_m);
+            let far_m = dx.hypot(dy);
+            let part = (0.1 / far_m).min(1.0);
+            if far_m > 0.0 {
+                (at.x_m, at.y_m) = (at.x_m + part * dx, at.y_m + part * dy);
+            }
+            let mut ways = Bold {
+                ahead: Ahead::Nearest(if at.y_m < 2.0 { b } else { a }),
+                nearest: Some(if at.y_m < 2.0 { b } else { a }),
+                route: |_, _| None,
+            };
+            match e.step_by(k * S / 2, at, far_m > 0.1, &known, &mut ways) {
+                Step::Go(goal) => goals.push(goal),
+                Step::Done(why) => {
+                    end = Some(why);
+                    break;
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(end, Some(End::Nearest), "{} goals", goals.len());
+        // Once more each when the patience is over.
+        assert!(goals.len() <= 4, "{goals:?}");
+    }
+
+    /// A planner may know the nearest place by [`Ways::ahead`] alone.
+    #[test]
+    fn the_nearest_place_of_a_way_ahead_is_an_end_by_itself() {
+        let known = all_but_the_target();
+        let near = pose(4.0, 2.0, 0.0);
+        let mut e = patient();
+        let mut ways = Bold {
+            ahead: Ahead::Nearest(near),
+            nearest: None,
+            route: |_, _| None,
+        };
+        let step = e.step_by(0, pose(2.0, 2.0, 0.0), false, &known, &mut ways);
+        assert_eq!(step, Step::Go(near));
+        let mut ends = (0..30u64).filter_map(|k| {
+            let now_ns = 20 * S + k * S / 2;
+            match e.step_by(now_ns, near, false, &known, &mut ways) {
+                Step::Done(end) => Some((k, end)),
+                _ => None,
+            }
+        });
+        let (k, end) = ends.next().unwrap();
+        assert!(end == End::Nearest && k <= 1, "{end:?} after {k}");
     }
 
     /// A planner that has a way but cannot begin it here may from a little farther back.
